@@ -229,11 +229,6 @@ impl Transcript<Common> {
         tool_pairs(&self.body)
     }
 
-    /// Shed what only the source harness can vouch for, before the
-    /// transcript is written into a different one: reasoning (signed or
-    /// encrypted by the source's provider, or plain text the target's model
-    /// never wrote), and the source's model, usage and CLI version. Messages
-    /// left with no content are dropped.
     /// Each `apply_patch` call (Codex's patch envelope) whose patch only
     /// adds files and edits them by anchored hunks, as the Write and Edit
     /// calls that make the same change, for a harness without that tool.
@@ -277,7 +272,7 @@ impl Transcript<Common> {
                         content: output,
                         is_error,
                     } if split.contains_key(&tool_use_id) => {
-                        for id in split.get(&tool_use_id).into_iter().flatten() {
+                        for id in split.remove(&tool_use_id).into_iter().flatten() {
                             content.push(crate::common::Block::ToolResult {
                                 tool_use_id: id.clone(),
                                 content: output.clone(),
@@ -298,38 +293,44 @@ impl Transcript<Common> {
     /// only. A paged or truncated listing stays a read.
     pub fn directory_reads_as_listings(&mut self) {
         use crate::common::{Block, Tool, ToolOutput};
-        let reads: std::collections::HashMap<String, String> = self
-            .body
-            .iter()
-            .flat_map(|message| &message.content)
-            .filter_map(|block| match block {
-                Block::ToolUse {
-                    id,
-                    tool:
-                        Tool::Read {
-                            file_path,
-                            offset: None,
-                            limit: None,
-                        },
-                } => Some((id.clone(), file_path.clone())),
-                _ => None,
-            })
-            .collect();
-        let mut listed = std::collections::HashSet::new();
-        for block in self
-            .body
-            .iter_mut()
-            .flat_map(|message| &mut message.content)
-        {
-            let Block::ToolResult {
-                tool_use_id,
-                content: ToolOutput::Text(text),
-                is_error: false,
-            } = block
+        // Each result's call, by position: a reused id pairs a result with
+        // the latest call made under it.
+        let mut open = std::collections::HashMap::new();
+        let mut pairs = Vec::new();
+        for (m, message) in self.body.iter().enumerate() {
+            for (b, block) in message.content.iter().enumerate() {
+                match block {
+                    Block::ToolUse { id, .. } => {
+                        open.insert(id.as_str(), (m, b));
+                    }
+                    Block::ToolResult { tool_use_id, .. } => {
+                        if let Some(call) = open.remove(tool_use_id.as_str()) {
+                            pairs.push((call, (m, b)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for ((cm, cb), (rm, rb)) in pairs {
+            let Block::ToolUse {
+                tool:
+                    Tool::Read {
+                        file_path: path,
+                        offset: None,
+                        limit: None,
+                    },
+                ..
+            } = &self.body[cm].content[cb]
             else {
                 continue;
             };
-            let Some(path) = reads.get(tool_use_id.as_str()) else {
+            let Block::ToolResult {
+                content: ToolOutput::Text(text),
+                is_error: false,
+                ..
+            } = &self.body[rm].content[rb]
+            else {
                 continue;
             };
             let Some(rest) = text.strip_prefix(&format!("Read directory {path}, ")) else {
@@ -346,20 +347,18 @@ impl Transcript<Common> {
                 continue;
             }
             entries.sort_unstable();
-            *text = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
-            listed.insert(tool_use_id.clone());
-        }
-        for block in self
-            .body
-            .iter_mut()
-            .flat_map(|message| &mut message.content)
-        {
-            if let Block::ToolUse { id, tool } = block
-                && listed.contains(id.as_str())
-                && let Some(path) = reads.get(id.as_str())
+            let listing: String = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
+            let command = format!("ls -1Ap {}", crate::harness::shell_quote(path));
+            if let Block::ToolResult {
+                content: ToolOutput::Text(text),
+                ..
+            } = &mut self.body[rm].content[rb]
             {
+                *text = listing;
+            }
+            if let Block::ToolUse { tool, .. } = &mut self.body[cm].content[cb] {
                 *tool = Tool::Bash {
-                    command: format!("ls -1Ap {}", crate::harness::shell_quote(path)),
+                    command,
                     workdir: None,
                     timeout_ms: None,
                     description: None,
@@ -832,6 +831,35 @@ mod tests {
     }
 
     #[test]
+    fn split_patch_calls_leaves_a_later_call_reusing_the_id_its_own_result() {
+        let patch = "*** Begin Patch\n*** Add File: /w/new.txt\n+hello\n*** End Patch\n";
+        let bash = Tool::Bash {
+            command: "ls".into(),
+            workdir: None,
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let mut source = transcript(vec![
+            call(
+                "c1",
+                Tool::Raw {
+                    tool_name: "ApplyPatch".into(),
+                    input: serde_json::Value::String(patch.into()),
+                },
+            ),
+            result("c1", "{}"),
+            call("c1", bash.clone()),
+            result("c1", "a\n"),
+        ]);
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body[2], call("c1", bash));
+        assert_eq!(source.body[3], result("c1", "a\n"));
+    }
+
+    #[test]
     fn split_patch_calls_keeps_patches_it_cannot_express_as_edits() {
         let patch = "*** Begin Patch\n*** Delete File: /w/gone.txt\n*** End Patch\n";
         let tool = Tool::Raw {
@@ -844,6 +872,46 @@ mod tests {
         source.split_patch_calls();
 
         assert_eq!(source.body, before);
+    }
+
+    #[test]
+    fn a_directory_read_reusing_an_id_leaves_the_earlier_call_alone() {
+        let bash = Tool::Bash {
+            command: "pwd".into(),
+            workdir: None,
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let read = Tool::Read {
+            file_path: "/w".into(),
+            offset: None,
+            limit: None,
+        };
+        let mut source = transcript(vec![
+            call("c1", bash.clone()),
+            result("c1", "/w\n"),
+            call("c1", read),
+            result("c1", "Read directory /w, entries 1-1\na.txt"),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert_eq!(source.body[0], call("c1", bash));
+        assert_eq!(
+            source.body[2],
+            call(
+                "c1",
+                Tool::Bash {
+                    command: "ls -1Ap /w".into(),
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                }
+            )
+        );
+        assert_eq!(source.body[3], result("c1", "a.txt\n"));
     }
 
     #[test]
