@@ -73,9 +73,11 @@ The DB holds more than transcripts (`project`, `todo`, cost/token rollups on
 JSON text columns — the schema is relational only down to the message/part
 grain, opaque JSON below that.
 
-Discovery is one query: `session` rows where `time_archived IS NULL`, newest
-first. Since all sessions share the one file, a store `Ref` is just the
-session id. Loading a session selects its `message` rows (ordered by
+Discovery is one query: `session_v2` rows (2.x) or `session` rows (1.x)
+where `time_archived IS NULL`, newest first. Since all sessions share the one
+file, a store `Ref` is just the session id. Loading a 2.x session reads its
+`session_v2` row and its `session_message` rows in `seq` order, as described
+above. Loading a 1.x session selects its `message` rows (ordered by
 `time_created`, then id) and `part` rows (grouped by message, ordered by id),
 and assembles the same `{info, messages: [{info, parts}]}` document that
 `opencode export` emits — that export shape, not the raw rows, is txcript's
@@ -191,9 +193,10 @@ column. `from_common` never writes it.
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/core/src/database/database.ts>
 - XDG data-dir resolution:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/core/src/global.ts>
-- 2.x message and session schema (`packages/schema/src/session-message.ts`,
-  `session.ts`) and import (`packages/cli/src/commands/handlers/session/import.ts`),
-  tag v2.1.4: <https://github.com/sst/opencode/tree/v2.1.4/packages>
+- 2.x message and session schema, and the `session import` handler (tag v2.1.4):
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/schema/src/session-message.ts>
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/schema/src/session.ts>
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/cli/src/commands/handlers/session/import.ts>
 - Legacy JSON `storage/` tree and its migration:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/opencode/src/storage/storage.ts>
 
