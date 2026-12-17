@@ -1412,7 +1412,7 @@ fn msg_timestamp(info: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
 // ── store (SQLite) ─────────────────────────────────────────────────────
 
 #[cfg(feature = "opencode")]
-pub use store::OpenCodeStore;
+pub use store::{OpenCodeStore, stamp_local_model};
 
 #[cfg(feature = "opencode")]
 mod store {
@@ -1596,9 +1596,12 @@ mod store {
             use std::io::Write;
             use std::process::{Command, Stdio};
 
-            let mut body = transcript.body.clone();
-            stamp_model(&mut body, &target_model(transcript.meta.cwd.as_deref())?)?;
-            let export = serde_json::to_string(&body)?;
+            let Export::V2 { .. } = &transcript.body else {
+                return Err(unconvertible(
+                    "OpenCode 2.x cannot import a 1.x export; convert it through Common first",
+                ));
+            };
+            let export = serde_json::to_string(&transcript.body)?;
             // A randomized name plus `create_new` keeps the staging file off
             // any predictable, pre-plantable path (and never follows a
             // symlink); 0600 keeps the exported transcript private in a
@@ -1919,7 +1922,14 @@ mod store {
             .map(String::from)
     }
 
-    /// The model a saved session is stamped with: what `OpenCode` itself would
+    /// Give a converted session the model this machine's `OpenCode` would use
+    /// in its directory: `session import` needs one it can run.
+    pub fn stamp_local_model(transcript: &mut Transcript<OpenCode>) -> Result<()> {
+        let model = target_model(transcript.meta.cwd.as_deref())?;
+        stamp_model(&mut transcript.body, &model)
+    }
+
+    /// The model a converted session is stamped with: what `OpenCode` itself would
     /// use. Its own config wins (`opencode debug config`, the last document
     /// with a `provider/model` `model`, read in the directory the session is
     /// imported into), then the model picked last in the UI.

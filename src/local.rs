@@ -1101,7 +1101,8 @@ fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
         .parent()
         .ok_or_else(|| artifact_error("OpenCode database has no parent directory"))?;
     let prepared = materialize_artifacts(common, &parent.join("txcript-artifacts"))?;
-    let native = opencode::OpenCode::from_common(&prepared)?;
+    let mut native = opencode::OpenCode::from_common(&prepared)?;
+    opencode::stamp_local_model(&mut native)?;
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,
