@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::io::IsTerminal as _;
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use inquire::{Select, Text};
 use serde::Deserialize;
 use txcript::HarnessId;
-use txcript::harness::{claude_code, codex, cursor};
+use txcript::harness::{claude_code, codex, cursor, opencode};
 
 const TARGETS: [HarnessId; 4] = [
     HarnessId::ClaudeCode,
@@ -24,19 +25,14 @@ const ACCEPTED: &str = "seam accepts the resume command an agent prints, or a ba
   cursor-agent --resume <id>    cursor-agent --resume=<id>    (or `agent`)
   <id>";
 
-/// The session a pasted command names: the agent it came from (none for a
-/// bare id) and its id.
 #[derive(Debug, PartialEq)]
 struct Pasted {
     from: Option<HarnessId>,
     id: String,
 }
 
-/// The forms each agent prints or documents: Claude Code's exit hint is
-/// `claude --resume <id>` and `-r` is its short flag (`claude --help`);
-/// Codex prints `codex resume <id>`; `OpenCode` prints `opencode -s <id>`
-/// (`--session` in `opencode --help`); `cursor-agent --help` documents
-/// `--resume [chatId]`, and `agent` is the same CLI.
+/// Sources: each agent's exit hint, and `claude`, `opencode` and
+/// `cursor-agent --help`.
 fn parse_paste(input: &str) -> Result<Pasted, String> {
     let words: Vec<&str> = input.split_whitespace().collect();
     let parsed = match words.as_slice() {
@@ -148,7 +144,8 @@ pub(crate) fn run() -> Result<ExitCode, String> {
     .map_err(|e| e.to_string())?
     .index];
 
-    let catalog = catalog(target)?;
+    let dir = found.meta.cwd.as_deref().filter(|d| Path::new(d).is_dir());
+    let catalog = catalog(target, dir)?;
     let model = &catalog.models[Select::new(
         "Model:",
         catalog.models.iter().map(|m| m.label.as_str()).collect(),
@@ -161,6 +158,12 @@ pub(crate) fn run() -> Result<ExitCode, String> {
         eprintln!(
             "Cursor models carry their effort in the model id; seam sets no separate effort."
         );
+        None
+    } else if let (HarnessId::ClaudeCode, Ok(level)) =
+        (target, std::env::var("CLAUDE_CODE_EFFORT_LEVEL"))
+    {
+        // It outranks `--effort` (https://code.claude.com/docs/en/model-config).
+        eprintln!("CLAUDE_CODE_EFFORT_LEVEL={level} is set, so Claude Code runs at {level}.");
         None
     } else if model.efforts.is_empty() {
         eprintln!(
@@ -183,10 +186,14 @@ pub(crate) fn run() -> Result<ExitCode, String> {
         Some(model.efforts[picked].as_str())
     };
 
-    let resume_id = crate::prepared_resume_id(found, Some(target), None, None, None)?;
+    let picked = (target == HarnessId::OpenCode)
+        .then(|| opencode_model(&model.id, effort))
+        .transpose()?;
+    let metadata = picked.as_ref().map(|m| serde_json::json!({ "model": m }));
+    let resume_id = crate::prepared_resume_id(found, Some(target), None, None, metadata.as_ref())?;
     let extra = launch_args(target, &model.id, effort);
-    if target == HarnessId::OpenCode {
-        opencode_switch_model(&resume_id, &model.id, effort)?;
+    if let Some(picked) = &picked {
+        output(&cli(target), &opencode_switch_args(dir, &resume_id, picked))?;
     }
     crate::launch_via(
         target,
@@ -228,24 +235,32 @@ fn launch_args(target: HarnessId, model: &str, effort: Option<&str>) -> Vec<Stri
     args
 }
 
-fn catalog(target: HarnessId) -> Result<Catalog, String> {
+fn catalog(target: HarnessId, dir: Option<&str>) -> Result<Catalog, String> {
     match target {
         HarnessId::ClaudeCode => claude_catalog(),
         HarnessId::Codex => codex_catalog(),
-        HarnessId::OpenCode => opencode_catalog(),
+        HarnessId::OpenCode => opencode_catalog(dir),
         HarnessId::Cursor => cursor_catalog(),
         other => Err(format!("the picker cannot continue in {other}")),
     }
 }
 
+/// The binary the session is resumed with.
+fn cli(target: HarnessId) -> String {
+    crate::local::resume_command(target, "").0
+}
+
 /// Run `bin args` and return its stdout, or why it failed.
-fn output(bin: &str, args: &[&str]) -> Result<String, String> {
+fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, String> {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let shown = format!("{bin} {}", args.join(" "));
-    let out = Command::new(bin)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("running `{shown}`: {e}"))?;
+    let out = txcript::harness::with_cmd_shim(bin, |program| {
+        Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+    })
+    .map_err(|e| format!("running `{shown}`: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "`{shown}` failed ({}): {}",
@@ -395,8 +410,9 @@ fn codex_catalog() -> Result<Catalog, String> {
         }
         None => CodexConfig::default(),
     };
-    let listed: CodexModels = serde_json::from_str(&output("codex", &["debug", "models"])?)
-        .map_err(|e| format!("reading `codex debug models`: {e}"))?;
+    let listed: CodexModels =
+        serde_json::from_str(&output(&cli(HarnessId::Codex), &["debug", "models"])?)
+            .map_err(|e| format!("reading `codex debug models`: {e}"))?;
     Ok(codex_models(listed, &config))
 }
 
@@ -415,10 +431,11 @@ fn codex_models(listed: CodexModels, config: &CodexConfig) -> Catalog {
                 .into_iter()
                 .map(|l| l.effort)
                 .collect();
+            // Codex sends the configured effort with any model.
             let configured = config
                 .model_reasoning_effort
                 .clone()
-                .filter(|e| config.model.as_deref() == Some(&m.slug) && efforts.contains(e));
+                .filter(|e| efforts.contains(e));
             Model {
                 label: m.display_name,
                 effort: configured.or(m.default_reasoning_level),
@@ -468,11 +485,13 @@ const OPENCODE_DEFAULT_VARIANT: &str = "default";
 /// Models and their variants from `opencode api model.list` (the same models
 /// `opencode models` prints), preselecting `opencode api model.default`, the
 /// model `OpenCode` uses when a session has none of its own.
-fn opencode_catalog() -> Result<Catalog, String> {
-    let listed: OpenCodeModels = serde_json::from_str(&output("opencode", &["api", "model.list"])?)
-        .map_err(|e| format!("reading `opencode api model.list`: {e}"))?;
+fn opencode_catalog(dir: Option<&str>) -> Result<Catalog, String> {
+    let bin = cli(HarnessId::OpenCode);
+    let listed: OpenCodeModels =
+        serde_json::from_str(&output(&bin, &opencode_api(dir, &["model.list"]))?)
+            .map_err(|e| format!("reading `opencode api model.list`: {e}"))?;
     let default: OpenCodeDefault =
-        serde_json::from_str(&output("opencode", &["api", "model.default"])?)
+        serde_json::from_str(&output(&bin, &opencode_api(dir, &["model.default"]))?)
             .map_err(|e| format!("reading `opencode api model.default`: {e}"))?;
     Ok(opencode_models(listed, default.data))
 }
@@ -495,28 +514,47 @@ fn opencode_models(listed: OpenCodeModels, default: OpenCodeModel) -> Catalog {
     )
 }
 
-/// Point the session at the picked model through `OpenCode`'s own
-/// `session.switchModel` API, as its TUI does when the model is changed.
-fn opencode_switch_model(session: &str, model: &str, effort: Option<&str>) -> Result<(), String> {
+fn opencode_model(model: &str, effort: Option<&str>) -> Result<opencode::ModelRef, String> {
     let (provider, id) = model
         .split_once('/')
         .ok_or_else(|| format!("OpenCode model `{model}` is not `provider/model`"))?;
-    let mut picked = serde_json::json!({ "id": id, "providerID": provider });
-    if let Some(variant) = effort.filter(|v| *v != OPENCODE_DEFAULT_VARIANT) {
-        picked["variant"] = variant.into();
+    Ok(opencode::ModelRef {
+        id: id.to_string(),
+        provider_id: provider.to_string(),
+        variant: effort
+            .filter(|v| *v != OPENCODE_DEFAULT_VARIANT)
+            .map(String::from),
+    })
+}
+
+/// `opencode api` in the session's project: the background service it calls
+/// takes the project from `location[directory]`, not the caller's folder.
+fn opencode_api(dir: Option<&str>, args: &[&str]) -> Vec<String> {
+    let mut all = vec!["api".to_string()];
+    all.extend(args.iter().map(ToString::to_string));
+    if let Some(dir) = dir {
+        all.extend(["--param".to_string(), format!("location[directory]={dir}")]);
     }
-    output(
-        "opencode",
+    all
+}
+
+/// `OpenCode`'s own `session.switchModel` API, as its TUI calls it when the
+/// model is changed.
+fn opencode_switch_args(
+    dir: Option<&str>,
+    session: &str,
+    model: &opencode::ModelRef,
+) -> Vec<String> {
+    opencode_api(
+        dir,
         &[
-            "api",
             "session.switchModel",
             "--param",
             &format!("sessionID={session}"),
             "--data",
-            &serde_json::json!({ "model": picked }).to_string(),
+            &serde_json::json!({ "model": model }).to_string(),
         ],
     )
-    .map(drop)
 }
 
 #[derive(Deserialize, Default)]
@@ -546,7 +584,7 @@ fn cursor_catalog() -> Result<Catalog, String> {
             .map_err(|e| format!("{}: {e}", path.display()))?,
         None => CursorConfig::default(),
     };
-    let listed = output("cursor-agent", &["models"])?;
+    let listed = output(&cli(HarnessId::Cursor), &["models"])?;
     Ok(cursor_models(&listed, &config))
 }
 
@@ -684,6 +722,18 @@ mod tests {
     }
 
     #[test]
+    fn codex_preselects_the_configured_effort_without_a_configured_model() {
+        let listed: CodexModels = serde_json::from_str(
+            r#"{"models":[{"slug":"b","display_name":"B","visibility":"list","priority":1,
+                "default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#,
+        )
+        .unwrap();
+        let config: CodexConfig = toml::from_str("model_reasoning_effort = \"high\"\n").unwrap();
+        let catalog = codex_models(listed, &config);
+        assert_eq!(catalog.models[0].effort.as_deref(), Some("high"));
+    }
+
+    #[test]
     fn opencode_offers_the_model_default_then_its_variants() {
         let listed: OpenCodeModels = serde_json::from_str(
             r#"{"location":"x","data":[
@@ -702,13 +752,40 @@ mod tests {
 
     #[test]
     fn cursor_reads_the_listing_and_prefers_the_configured_model() {
-        let listed = "Available models\n\nauto - Auto (default)\ngpt-x - GPT X\n";
+        let listed = "Available models\n\ngpt-x - GPT X\nauto - Auto (default)\ngpt-y - GPT Y\n";
         let none = cursor_models(listed, &CursorConfig::default());
-        assert_eq!(none.models.len(), 2);
-        assert_eq!(none.default, 0);
+        assert_eq!(none.models.len(), 3);
+        assert_eq!(none.default, 1);
         let config: CursorConfig =
-            serde_json::from_str(r#"{"model":{"modelId":"gpt-x"},"other":1}"#).unwrap();
-        assert_eq!(cursor_models(listed, &config).default, 1);
+            serde_json::from_str(r#"{"model":{"modelId":"gpt-y"},"other":1}"#).unwrap();
+        assert_eq!(cursor_models(listed, &config).default, 2);
+    }
+
+    #[test]
+    fn opencode_switches_the_session_to_the_picked_model_and_variant() {
+        let picked = opencode_model("p/m", Some("high")).unwrap();
+        assert_eq!(
+            opencode_switch_args(Some("/a b"), "ses_1", &picked),
+            [
+                "api",
+                "session.switchModel",
+                "--param",
+                "sessionID=ses_1",
+                "--data",
+                r#"{"model":{"id":"m","providerID":"p","variant":"high"}}"#,
+                "--param",
+                "location[directory]=/a b",
+            ]
+        );
+        assert_eq!(opencode_api(None, &["model.list"]), ["api", "model.list"]);
+        let plain = opencode_model("p/m", Some(OPENCODE_DEFAULT_VARIANT)).unwrap();
+        assert_eq!(plain.variant, None);
+        assert!(opencode_model("m", None).is_err());
+    }
+
+    #[test]
+    fn models_are_listed_with_the_binary_the_session_resumes_with() {
+        assert_eq!(cli(HarnessId::Cursor), "agent");
     }
 
     #[test]

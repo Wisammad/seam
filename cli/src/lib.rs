@@ -14,7 +14,8 @@
 //!     [--no-resume]                         #   write the session but don't launch
 //!     [--metadata <spec>]                   #   harness mint options (repeatable;
 //!                                           #   key=value or JSON object; grok_bot
-//!                                           #   uses name/description)
+//!                                           #   uses name/description, opencode
+//!                                           #   model {id, providerID, variant})
 //! seam continue <file|->[#range]        # continue a Simple document (file, or stdin
 //!     --with <harness> [...]                #   for `-`) into <harness>; see
 //!                                           #   docs/formats/simple.md

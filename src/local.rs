@@ -710,7 +710,8 @@ pub struct WriteOpts<'a> {
     /// Override the harness's default on-disk root (file-backed stores).
     pub root: Option<&'a Path>,
     /// Harness-specific mint / import metadata (JSON object). Unknown keys are
-    /// ignored by harnesses that do not consume them yet.
+    /// ignored by harnesses that do not consume them yet; `OpenCode` imports
+    /// with `model` (`{id, providerID, variant}`) when given.
     pub metadata: Option<&'a serde_json::Value>,
     /// Claude Code: add the record of the instruction files Claude Code
     /// loads when a session starts, read from this machine's files, as for
@@ -921,7 +922,7 @@ pub fn write_with(
                      an alternate directory is not supported"
                 .to_string(),
         }),
-        HarnessId::OpenCode => write_opencode(common),
+        HarnessId::OpenCode => write_opencode(common, opts.metadata),
         // The desktop app reads one fixed database; a root override names an
         // alternate `User` directory rather than a session directory.
         HarnessId::CursorDesktop => write_cursor_desktop(common, root),
@@ -1095,7 +1096,10 @@ fn write_cursor_desktop(_: &Transcript<Common>, _: Option<&Path>) -> Result<Writ
 }
 
 #[cfg(feature = "opencode")]
-fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
+fn write_opencode(
+    common: &Transcript<Common>,
+    metadata: Option<&serde_json::Value>,
+) -> Result<Written> {
     let store = required(opencode::OpenCodeStore::default_db())?;
     let parent = store
         .db_path
@@ -1103,7 +1107,12 @@ fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
         .ok_or_else(|| artifact_error("OpenCode database has no parent directory"))?;
     let prepared = materialize_artifacts(common, &parent.join("txcript-artifacts"))?;
     let mut native = opencode::OpenCode::from_common(&prepared)?;
-    opencode::stamp_local_model(&mut native)?;
+    match metadata.and_then(|m| m.get("model")) {
+        Some(model) => {
+            opencode::stamp_picked_model(&mut native, &serde_json::from_value(model.clone())?)?;
+        }
+        None => opencode::stamp_local_model(&mut native)?,
+    }
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,
@@ -1112,7 +1121,7 @@ fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
 }
 
 #[cfg(not(feature = "opencode"))]
-fn write_opencode(_: &Transcript<Common>) -> Result<Written> {
+fn write_opencode(_: &Transcript<Common>, _: Option<&serde_json::Value>) -> Result<Written> {
     Err(Error::Unconvertible {
         harness: "opencode",
         detail: "opencode support not compiled in (enable the `opencode` feature)".to_string(),

@@ -291,6 +291,62 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
     );
 }
 
+#[test]
+fn bare_seam_without_a_terminal_names_the_command_to_use() {
+    let child = {
+        let _spawning = SPAWN.read().unwrap();
+        Command::new(env!("CARGO_BIN_EXE_seam"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("continue <id> --with <harness>"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_into_opencode_imports_with_a_given_model_when_none_is_configured() {
+    let env = Env::new();
+    let script = "case \"$1 $2\" in\n\
+        \"--version \") echo 'opencode v2.1.4' ;;\n\
+        \"debug config\") echo '[]' ;;\n\
+        \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; echo 'Imported session: ses_fake' ;;\n\
+        *) exit 1 ;;\n\
+        esac";
+    fake_cli(&env, "opencode", script, "");
+    let imported = env.dir("imported.json");
+    let path = format!("{}:/usr/bin:/bin", env.dir("bin").display());
+    let (ok, out) = env.run(
+        &[
+            "continue",
+            ID,
+            "--from",
+            "claude-code",
+            "--with",
+            "opencode",
+            "--metadata",
+            r#"{"model":{"id":"m","providerID":"p","variant":"high"}}"#,
+        ],
+        &[
+            ("PATH", &path),
+            ("IMPORTED", &imported.display().to_string()),
+            ("XDG_STATE_HOME", &env.dir("state").display().to_string()),
+        ],
+    );
+    assert!(ok, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
+    assert_eq!(
+        doc["info"]["model"],
+        serde_json::json!({"id": "m", "providerID": "p", "variant": "high"})
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_copy_into_opencode_1_x_names_the_version_it_needs() {
@@ -303,21 +359,29 @@ fn a_copy_into_opencode_1_x_names_the_version_it_needs() {
     );
     let ran = env.dir("ran");
     let path = format!("{}:/usr/bin:/bin", env.dir("bin").display());
-    let (ok, out) = env.run(
-        &[
-            "continue",
-            ID,
-            "--from",
-            "claude-code",
-            "--with",
-            "opencode",
-        ],
-        &[("PATH", &path), ("RAN", &ran.display().to_string())],
-    );
-    assert!(!ok, "{out}");
-    assert!(out.contains("needs OpenCode 2.x"), "{out}");
-    assert!(out.contains("`1.19.6`"), "{out}");
-    assert!(!ran.exists(), "{out}");
+    let picked = r#"{"model":{"id":"m","providerID":"p"}}"#;
+    for given in [&[][..], &["--metadata", picked][..]] {
+        let args = [
+            &[
+                "continue",
+                ID,
+                "--from",
+                "claude-code",
+                "--with",
+                "opencode",
+            ][..],
+            given,
+        ]
+        .concat();
+        let (ok, out) = env.run(
+            &args,
+            &[("PATH", &path), ("RAN", &ran.display().to_string())],
+        );
+        assert!(!ok, "{out}");
+        assert!(out.contains("needs OpenCode 2.x"), "{out}");
+        assert!(out.contains("`1.19.6`"), "{out}");
+        assert!(!ran.exists(), "{out}");
+    }
 }
 
 #[cfg(unix)]

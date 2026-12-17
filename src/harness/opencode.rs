@@ -1509,7 +1509,7 @@ fn msg_timestamp(info: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
 // ── store (SQLite) ─────────────────────────────────────────────────────
 
 #[cfg(feature = "opencode")]
-pub use store::{OpenCodeStore, stamp_local_model};
+pub use store::{OpenCodeStore, stamp_local_model, stamp_picked_model};
 
 #[cfg(feature = "opencode")]
 mod store {
@@ -2034,6 +2034,19 @@ mod store {
         require_v2()?;
         let model = target_model(transcript.meta.cwd.as_deref())?;
         stamp_model(&mut transcript.body, &model)
+    }
+
+    /// Give a converted session `model` instead of the one `OpenCode` would
+    /// pick.
+    ///
+    /// # Errors
+    ///
+    /// When the document is not a 2.x export.
+    pub fn stamp_picked_model(
+        transcript: &mut Transcript<OpenCode>,
+        model: &ModelRef,
+    ) -> Result<()> {
+        stamp_model(&mut transcript.body, model)
     }
 
     /// seam writes 2.x only: 1.x has no `session import`, and its config is

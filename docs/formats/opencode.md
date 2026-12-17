@@ -160,7 +160,9 @@ column. `from_common` never writes it.
   document to a private temp file and runs `opencode
   session import --standalone [--directory <cwd>] FILE`, which prints
   `Imported session: <id>`; any failure, including `Session already exists`
-  (stderr, exit 0), is an error. The target model is what OpenCode would use:
+  (stderr, exit 0), is an error. The target model is the `model` import option
+  (`--metadata '{"model":{"id":…,"providerID":…,"variant":…}}'`; the picker passes
+  the model you pick) when given, else what OpenCode would use:
   the last document in `opencode debug config` with a `model` (a
   `provider/model` string, or the `{providerID, model, variant}` object
   2.1.4 prints), else the first `recent` entry of `$XDG_STATE_HOME/opencode/
