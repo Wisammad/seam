@@ -42,6 +42,15 @@ pub(crate) fn shell_quote(text: &str) -> String {
     }
 }
 
+/// `path` as one shell word no command reads as an option.
+pub(crate) fn shell_path(path: &str) -> String {
+    if path.starts_with('-') {
+        shell_quote(&format!("./{path}"))
+    } else {
+        shell_quote(path)
+    }
+}
+
 /// `run` on the harness binary `bin`. npm-installed harnesses are `.cmd`
 /// shims on Windows, which `CreateProcess` won't resolve from the bare name;
 /// the explicit extension makes std route the launch through cmd.exe.

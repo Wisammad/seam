@@ -344,7 +344,7 @@ impl Transcript<Common> {
             }
             entries.sort_unstable();
             let listing: String = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
-            let command = format!("ls -1Ap {}", crate::harness::shell_quote(path));
+            let command = format!("ls -1Ap {}", crate::harness::shell_path(path));
             if let Block::ToolResult {
                 content: ToolOutput::Text(text),
                 ..
@@ -949,6 +949,26 @@ mod tests {
             )
         );
         assert_eq!(source.body[3], result("c1", "a.txt\n"));
+    }
+
+    #[test]
+    fn a_listed_directory_that_starts_with_a_dash_is_not_an_option() {
+        let read = Tool::Read {
+            file_path: "-w".into(),
+            offset: None,
+            limit: None,
+        };
+        let mut source = transcript(vec![
+            call("c1", read),
+            result("c1", "Read directory -w, entries 1-1\na.txt"),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert!(matches!(
+            &source.body[0].content[0],
+            Block::ToolUse { tool: Tool::Bash { command, .. }, .. } if command == "ls -1Ap ./-w"
+        ));
     }
 
     #[test]

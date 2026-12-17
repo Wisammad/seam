@@ -1126,7 +1126,7 @@ fn script_tool_name(name: &str) -> String {
 /// `nl -ba` prints a file the way Claude's Read shows it: every line
 /// numbered.
 fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
-    let path = super::shell_quote(path);
+    let path = super::shell_path(path);
     match (offset, limit) {
         (None, None) => format!("nl -ba {path}"),
         (start, limit) => {
@@ -1150,7 +1150,7 @@ fn glob_command(input: &Value) -> Option<String> {
     }
     let pattern = super::shell_quote(obj.get("pattern")?.as_str()?);
     Some(match obj.get("path").and_then(Value::as_str) {
-        Some(path) => format!("rg --files -g {pattern} {}", super::shell_quote(path)),
+        Some(path) => format!("rg --files -g {pattern} {}", super::shell_path(path)),
         None => format!("rg --files -g {pattern}"),
     })
 }
@@ -1190,7 +1190,7 @@ fn grep_command(input: &Value) -> Option<String> {
     }
     cmd.push(super::shell_quote(pattern));
     if let Some(path) = obj.get("path").and_then(Value::as_str) {
-        cmd.push(super::shell_quote(path));
+        cmd.push(super::shell_path(path));
     }
     let cmd = cmd.join(" ");
     Some(match head {

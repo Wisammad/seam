@@ -1226,3 +1226,24 @@ fn a_script_that_is_a_json_literal_is_written_back_unchanged() {
     let native = codex::Codex::from_common(&common).unwrap();
     assert_eq!(exec_scripts(&native)[1], "\"x\"");
 }
+
+#[test]
+fn a_path_that_starts_with_a_dash_is_not_an_option() {
+    let read = common::Tool::Read {
+        file_path: "-report".into(),
+        offset: None,
+        limit: None,
+    };
+    let glob = common::Tool::Raw {
+        tool_name: "Glob".into(),
+        input: serde_json::json!({"pattern": "*.rs", "path": "-src"}),
+    };
+    let grep = common::Tool::Raw {
+        tool_name: "Grep".into(),
+        input: serde_json::json!({"pattern": "x", "path": "-src"}),
+    };
+    for (tool, path) in [(read, "./-report"), (glob, "./-src"), (grep, "./-src")] {
+        let (script, _) = written_call(tool, "");
+        assert!(script.contains(&format!(" {path}")), "{script}");
+    }
+}

@@ -474,7 +474,7 @@ fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
             let command = if cwd == Some(dir.as_str()) {
                 command
             } else {
-                format!("cd {} && {{ {command}\n}}", super::shell_quote(&dir))
+                format!("cd {} && {{ {command}\n}}", super::shell_path(&dir))
             };
             Tool::Bash {
                 command,
@@ -2121,6 +2121,21 @@ mod shell_in_cwd_tests {
             panic!("not a shell call");
         };
         assert_eq!(command, "cd /work && { a || b # note\n}");
+    }
+
+    #[test]
+    fn a_directory_that_starts_with_a_dash_is_not_an_option() {
+        let tool = Tool::Bash {
+            command: "ls".into(),
+            workdir: Some("-work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd ./-work && { ls\n}");
     }
 }
 
