@@ -727,3 +727,32 @@ fn a_session_ending_on_an_aborted_reply_ends_interrupted() {
     };
     assert_eq!(messages.last().unwrap()["outcome"], "interrupted");
 }
+
+#[test]
+fn an_image_read_keeps_its_file_item_both_ways() {
+    let items = json!([
+        {"type": "text", "text": "Image read successfully"},
+        {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo="},
+    ]);
+    let mut common = sample_parallel_common();
+    let common::Block::ToolResult { content, .. } = common
+        .body
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .find(|b| matches!(b, common::Block::ToolResult { .. }))
+        .unwrap()
+    else {
+        panic!("no tool result");
+    };
+    *content = common::ToolOutput::Json(items.clone());
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    assert_eq!(messages[1]["content"][0]["state"]["content"], items);
+    let back = opencode::OpenCode::to_common(&native).unwrap();
+    assert!(back.body.iter().flat_map(|m| &m.content).any(|b| matches!(
+        b,
+        common::Block::ToolResult { content: common::ToolOutput::Json(v), .. } if *v == items
+    )));
+}

@@ -461,7 +461,7 @@ enum StateV2 {
     },
     Completed {
         input: Value,
-        content: Vec<ContentItem>,
+        content: Vec<Value>,
         metadata: Option<StateMeta>,
     },
     Error {
@@ -469,12 +469,6 @@ enum StateV2 {
         error: ErrorV2,
         metadata: Option<StateMeta>,
     },
-}
-
-/// A tool result item; `file` items (an image read) carry no text.
-#[derive(Deserialize)]
-struct ContentItem {
-    text: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -574,9 +568,16 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
             metadata,
         } => {
             let metadata = metadata.unwrap_or_default();
-            let texts: Vec<&str> = content.iter().filter_map(|c| c.text.as_deref()).collect();
-            let result = shell_failure(&name, &texts, &metadata)
-                .unwrap_or_else(|| (false, tool_text(&name, &texts)));
+            let texts: Option<Vec<&str>> = content.iter().map(text_item).collect();
+            let result = match texts {
+                Some(texts) => {
+                    let (is_error, text) = shell_failure(&name, &texts, &metadata)
+                        .unwrap_or_else(|| (false, tool_text(&name, &texts)));
+                    (is_error, ToolOutput::Text(text))
+                }
+                // A `file` item (an image read) has no text: keep the items.
+                None => (false, ToolOutput::Json(Value::Array(content))),
+            };
             (unwrap_wrapped(input, metadata.wrapped), Some(result))
         }
         StateV2::Error {
@@ -585,7 +586,7 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
             metadata,
         } => (
             unwrap_wrapped(input, metadata.is_some_and(|m| m.wrapped)),
-            Some((true, error.message)),
+            Some((true, ToolOutput::Text(error.message))),
         ),
     };
     let (name, input) = from_native(&name, input);
@@ -593,12 +594,19 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
         id: id.clone(),
         tool: Tool::from_canonical(&name, input),
     };
-    let result = result.map(|(is_error, text)| Block::ToolResult {
+    let result = result.map(|(is_error, content)| Block::ToolResult {
         tool_use_id: id,
-        content: ToolOutput::Text(text),
+        content,
         is_error,
     });
     (call, result)
+}
+
+/// The text of a `{"type":"text"}` result item.
+fn text_item(item: &Value) -> Option<&str> {
+    (item.get("type").and_then(Value::as_str) == Some("text"))
+        .then(|| item.get("text").and_then(Value::as_str))
+        .flatten()
 }
 
 /// Canonical text of a successful result: a `read` result is `N\tline` per
@@ -1009,6 +1017,12 @@ fn tool_part(
         }
     };
     let state = match tool {
+        _ if !is_error
+            && let ToolOutput::Json(Value::Array(items)) = output
+            && items.iter().any(|item| text_item(item).is_none()) =>
+        {
+            json!({ "status": "completed", "input": input, "content": items, "metadata": metadata })
+        }
         Tool::Bash { .. } => match if is_error {
             exit_code(&text)
         } else {
