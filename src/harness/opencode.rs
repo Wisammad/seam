@@ -2033,8 +2033,7 @@ mod store {
     }
 
     /// seam writes 2.x only: 1.x has no `session import`, and its config is
-    /// one object. 2.x prints `opencode v2.1.4` (`opencode vlocal` from a dev
-    /// build); 1.x a bare `1.19.6`.
+    /// one object. 2.1.4 prints `opencode v2.1.4`; 1.19.6 a bare `1.19.6`.
     fn require_v2() -> Result<()> {
         let output = crate::harness::with_cmd_shim("opencode", |program| {
             std::process::Command::new(program)
