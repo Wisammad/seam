@@ -799,3 +799,32 @@ fn a_result_item_opencode_has_no_shape_for_is_written_as_text() {
     let items = written_result_items(output.clone());
     assert_eq!(items, json!([{"type": "text", "text": output.to_string()}]));
 }
+
+#[test]
+fn a_reply_with_calls_that_ran_out_of_tokens_keeps_its_reason() {
+    let mut common = sample_parallel_common();
+    let replies: Vec<usize> = (0..common.body.len())
+        .filter(|&i| {
+            common.body[i]
+                .content
+                .iter()
+                .any(|b| matches!(b, common::Block::ToolUse { .. }))
+        })
+        .collect();
+    for &i in &replies {
+        common.body[i].stop_reason = Some(common::StopReason::MaxTokens);
+    }
+    let back =
+        opencode::OpenCode::to_common(&opencode::OpenCode::from_common(&common).unwrap()).unwrap();
+    let reasons: Vec<_> = back
+        .body
+        .iter()
+        .filter(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, common::Block::ToolUse { .. }))
+        })
+        .map(|m| m.stop_reason.clone())
+        .collect();
+    assert_eq!(reasons.last(), Some(&Some(common::StopReason::MaxTokens)));
+}

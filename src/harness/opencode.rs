@@ -1388,9 +1388,9 @@ fn parse_finish(s: &str) -> StopReason {
 
 fn finish_str(calls: bool, r: Option<&StopReason>) -> &'static str {
     match r {
-        _ if calls => "tool-calls",
         Some(StopReason::MaxTokens) => "length",
         Some(StopReason::Error) => "error",
+        _ if calls => "tool-calls",
         // OpenCode has no spelling for the other reasons; they all collapse to
         // "stop".
         Some(
