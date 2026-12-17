@@ -171,8 +171,6 @@ fn chunk_outcome(chunk: &Value) -> Option<Outcome> {
     })
 }
 
-// ── reading scripts ────────────────────────────────────────────────────
-
 #[derive(Debug)]
 struct Call {
     name: String,
@@ -356,7 +354,17 @@ impl Js<'_> {
     fn number(&mut self) -> Option<Value> {
         let start = self.at;
         self.keyword("-");
-        self.skip(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '_'));
+        while let Some(&c) = self.src.get(self.at) {
+            let exponent_sign = c == '-'
+                && matches!(
+                    self.at.checked_sub(1).and_then(|i| self.src.get(i)),
+                    Some('e' | 'E')
+                );
+            if !(c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '_') || exponent_sign) {
+                break;
+            }
+            self.at += 1;
+        }
         let text: String = self.src[start..self.at]
             .iter()
             .filter(|c| **c != '_')
@@ -434,8 +442,6 @@ impl Js<'_> {
 fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
-
-// ── writing scripts ────────────────────────────────────────────────────
 
 /// The `exec` input for these nested calls, one statement each, as Codex
 /// writes them: `text(await tools.exec_command({cmd:"ls"}))`.
@@ -692,5 +698,13 @@ mod tests {
         let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "1\n")];
         let decoded = split(&s, &out).unwrap_or_default();
         assert_eq!(decoded[0].args, args);
+    }
+
+    #[test]
+    fn a_negative_exponent_reads_back() {
+        let args = json!({"x": 1e-7});
+        let s = script(&[("probe", &args)]);
+        let out = vec![header(false, 0.1), text_item("ok")];
+        assert_eq!(split(&s, &out).unwrap_or_default()[0].args, args);
     }
 }

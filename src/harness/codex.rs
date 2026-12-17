@@ -390,8 +390,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             .and_then(Value::as_str)
                             .map(String::from)
                         {
-                            // A code-mode script that maps exactly onto
-                            // the tool calls it made reads as those calls.
                             if let (Some((index, script)), Some(Value::Array(items))) =
                                 (exec_calls.remove(&call_id), payload.get("output"))
                                 && let Some(decoded) = codex_exec::split(&script, items)
@@ -689,11 +687,7 @@ fn final_answers(messages: &[Message]) -> Vec<bool> {
                 tool_after |= calls;
             }
             Role::User => {
-                if msg
-                    .content
-                    .iter()
-                    .any(|b| !matches!(b, Block::ToolResult { .. }))
-                {
+                if is_prompt(msg) {
                     tool_after = false;
                 }
             }

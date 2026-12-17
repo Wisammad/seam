@@ -1008,6 +1008,32 @@ fn a_foreign_tool_name_with_a_dash_reads_back_as_a_call() {
         "found",
     );
     assert_eq!(script, "text(await tools.file_search({q:\"x\"}))\n");
+
+    let mut common = sample_common();
+    common.body[2].content = vec![common::Block::ToolUse {
+        id: "call-x".into(),
+        tool: common::Tool::Raw {
+            tool_name: "file-search".into(),
+            input: serde_json::json!({"q": "x"}),
+        },
+    }];
+    let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+    let (
+        common::Block::ToolUse { id, tool },
+        common::Block::ToolResult {
+            tool_use_id,
+            content,
+            ..
+        },
+    ) = (&back.body[2].content[0], &back.body[3].content[0])
+    else {
+        panic!("not a call and its result");
+    };
+    assert!(matches!(tool, common::Tool::Raw { tool_name, .. } if tool_name == "file_search"));
+    assert_eq!(
+        (tool_use_id, content),
+        (id, &common::ToolOutput::Text("file1\nfile2\n".into()))
+    );
 }
 
 #[test]
