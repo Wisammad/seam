@@ -5,9 +5,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::RwLock;
 
 const ID: &str = "22222222-aaaa-4aaa-8aaa-000000000001";
+
+/// A child forked while a fake CLI is open for writing keeps it open until
+/// the child runs its own program, and running the fake meanwhile fails with
+/// "Text file busy". Writing a fake excludes spawning, and `spawn` returns
+/// only once the child runs its program.
+static SPAWN: RwLock<()> = RwLock::new(());
 
 struct Env {
     home: tempfile::TempDir,
@@ -77,7 +84,16 @@ impl Env {
         for (key, value) in extra {
             cmd.env(key, value);
         }
-        let out = cmd.args(args).arg("--no-resume").output().unwrap();
+        let child = {
+            let _spawning = SPAWN.read().unwrap();
+            cmd.args(args)
+                .arg("--no-resume")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let out = child.wait_with_output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -137,6 +153,7 @@ fn fake_cli(env: &Env, name: &str, script: &str, args: &str) -> String {
     let bin = env.dir("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake = bin.join(name);
+    let _writing = SPAWN.write().unwrap();
     fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     format!("{} {args}", fake.display())
