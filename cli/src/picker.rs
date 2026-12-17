@@ -192,7 +192,8 @@ pub(crate) fn run() -> Result<ExitCode, String> {
     let metadata = picked.as_ref().map(|m| serde_json::json!({ "model": m }));
     let resume_id = crate::prepared_resume_id(found, Some(target), None, None, metadata.as_ref())?;
     let extra = launch_args(target, &model.id, effort);
-    if let Some(picked) = &picked {
+    // A copy already carries the picked model from its import.
+    if let Some(picked) = picked.as_ref().filter(|_| found.harness == target) {
         output(&cli(target), &opencode_switch_args(dir, &resume_id, picked))?;
     }
     crate::launch_via(
@@ -420,7 +421,7 @@ fn codex_models(listed: CodexModels, config: &CodexConfig) -> Catalog {
     let mut shown: Vec<CodexModel> = listed
         .models
         .into_iter()
-        .filter(|m| m.visibility == "list")
+        .filter(|m| m.visibility == "list" || config.model.as_deref() == Some(&m.slug))
         .collect();
     shown.sort_by_key(|m| m.priority);
     let models = shown
@@ -731,6 +732,24 @@ mod tests {
         let config: CodexConfig = toml::from_str("model_reasoning_effort = \"high\"\n").unwrap();
         let catalog = codex_models(listed, &config);
         assert_eq!(catalog.models[0].effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn codex_keeps_a_configured_hidden_model_with_its_efforts() {
+        let listed: CodexModels = serde_json::from_str(
+            r#"{"models":[
+                {"slug":"a","display_name":"A","visibility":"list","priority":1,"supported_reasoning_levels":[]},
+                {"slug":"h","display_name":"H","visibility":"hide","priority":2,"default_reasoning_level":"low",
+                 "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
+                {"slug":"other","display_name":"O","visibility":"hide","priority":3}
+            ]}"#,
+        )
+        .unwrap();
+        let config: CodexConfig = toml::from_str("model = \"h\"\n").unwrap();
+        let catalog = codex_models(listed, &config);
+        assert_eq!(catalog.models.len(), 2);
+        assert_eq!(catalog.models[catalog.default].id, "h");
+        assert_eq!(catalog.models[catalog.default].efforts, ["low", "high"]);
     }
 
     #[test]
