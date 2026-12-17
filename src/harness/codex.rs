@@ -115,12 +115,13 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
     // Code-mode `exec` calls awaiting their output: the queued call's index
     // and its script, so the output can split it into the calls it made.
     let mut exec_calls: HashMap<String, (usize, String)> = HashMap::new();
+    let typed = typed_prompts(lines);
 
     let model_for = |turn: &Option<String>, models: &HashMap<String, String>| {
         turn.as_ref().and_then(|t| models.get(t)).cloned()
     };
 
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         let ts = line
             .timestamp
             .as_deref()
@@ -255,7 +256,7 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             match role {
                                 // Setup preludes (<environment_context> etc.)
                                 // are harness scaffolding, not conversation.
-                                "user" if is_setup_message(content) => {}
+                                "user" if is_setup_message(content) && !typed.contains(&index) => {}
                                 "user" => {
                                     let blocks = parse_content_blocks(content);
                                     // An empty parse carries no turn.
@@ -1936,6 +1937,61 @@ fn parse_data_url_image(image_url: &str) -> Option<ImageSource> {
         media_type,
         data: data.to_string(),
     })
+}
+
+/// The lines holding a user message that Codex also records as typed, by an
+/// event right after it (`user_message`, or a `UserMessage` item since
+/// 0.17x). Text Codex injects itself, such as `AGENTS.md`, has none.
+fn typed_prompts(lines: &[Line]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut last = None;
+    for (index, line) in lines.iter().enumerate() {
+        let payload = &line.payload;
+        if line.kind == "response_item"
+            && payload.get("type").and_then(Value::as_str) == Some("message")
+            && payload.get("role").and_then(Value::as_str) == Some("user")
+        {
+            last = payload
+                .get("content")
+                .and_then(message_text)
+                .map(|text| (index, text));
+        } else if let Some(text) = typed_text(line)
+            && let Some((message, _)) = last.take().filter(|(_, prior)| *prior == text)
+        {
+            out.insert(message);
+        }
+    }
+    out
+}
+
+fn typed_text(line: &Line) -> Option<String> {
+    let payload = &line.payload;
+    if line.kind != "event_msg" {
+        return None;
+    }
+    match payload.get("type").and_then(Value::as_str)? {
+        "user_message" => payload
+            .get("message")
+            .and_then(Value::as_str)
+            .map(String::from),
+        "item_completed" => {
+            let item = payload.get("item")?;
+            (item.get("type").and_then(Value::as_str)? == "UserMessage")
+                .then(|| message_text(item.get("content")?))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The text items of a message's content, joined as Codex joins them.
+fn message_text(content: &Value) -> Option<String> {
+    let texts: Vec<&str> = content
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect();
+    Some(texts.join("\n\n"))
 }
 
 fn is_setup_message(content: &Value) -> bool {

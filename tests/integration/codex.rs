@@ -1055,6 +1055,33 @@ fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
 }
 
 #[test]
+fn a_typed_agents_md_block_is_a_prompt_and_an_injected_one_is_not() {
+    let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
+    let message = |ts: &str| {
+        serde_json::json!({"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": block}]}}).to_string()
+    };
+    let typed = |ts: &str, event: serde_json::Value| {
+        serde_json::json!({"timestamp": ts, "type": "event_msg", "payload": event}).to_string()
+    };
+    for event in [
+        serde_json::json!({"type": "user_message", "message": block}),
+        serde_json::json!({"type": "item_completed", "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": block}]}}),
+    ] {
+        let rollout = [
+            r#"{"timestamp":"2026-04-01T00:00:00Z","type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#.to_string(),
+            message("2026-04-01T00:00:01Z"),
+            message("2026-04-01T00:00:02Z"),
+            typed("2026-04-01T00:00:02Z", event),
+        ]
+        .join("\n");
+        let common =
+            codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+        assert_eq!(common.body.len(), 1, "{:?}", common.body);
+        assert_eq!(common.body[0].timestamp, ts("2026-04-01T00:00:02Z"));
+    }
+}
+
+#[test]
 fn a_model_switch_between_turns_survives_a_round_trip() {
     let mut common = sample_common();
     let mut second_prompt = common.body[0].clone();
