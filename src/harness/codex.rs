@@ -723,7 +723,7 @@ enum Nested {
     /// `exec_command`: an exit-code chunk.
     Shell,
     /// `exec_command` running `nl -ba`: Claude's `N\tline` re-numbered.
-    Read,
+    Read { limit: Option<u64> },
     /// `exec_command` running `rg`: Claude's `Found N files` header, which
     /// only a Grep file list has, dropped.
     Search { file_list: bool },
@@ -1058,7 +1058,10 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
             file_path,
             offset,
             limit,
-        } => shell(read_command(file_path, *offset, *limit), Nested::Read),
+        } => shell(
+            read_command(file_path, *offset, *limit),
+            Nested::Read { limit: *limit },
+        ),
         Tool::Write { file_path, content } => patch(apply_patch_add(file_path, content)),
         Tool::Edit {
             file_path,
@@ -1212,7 +1215,7 @@ fn exec_output(
                 _ => vec![codex_exec::text_item(&text)],
             },
         },
-        Nested::Shell | Nested::Read | Nested::Search { .. } => {
+        Nested::Shell | Nested::Read { .. } | Nested::Search { .. } => {
             let (code, out) = exit_and_output(&text, is_error);
             match code {
                 // A failure with no exit code never ran: the script raised,
@@ -1227,7 +1230,9 @@ fn exec_output(
                 ],
                 Some(code) => {
                     let out = match kind {
-                        Nested::Read if code == 0 => numbered_lines(&out).unwrap_or(out),
+                        Nested::Read { limit } if code == 0 => {
+                            numbered_lines(&out, limit).unwrap_or(out)
+                        }
                         Nested::Search { file_list } => search_output(&out, file_list),
                         _ => out,
                     };
@@ -1284,8 +1289,10 @@ fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
 }
 
 /// Claude's Read text (`N\tline`) as `nl -ba` prints it. The empty line
-/// Claude numbers after a file's last newline is not a line to `nl`.
-fn numbered_lines(text: &str) -> Option<String> {
+/// Claude numbers after a file's last newline is not a line to `nl`; a page
+/// that filled its limit ended before the file did, so its blank last line is
+/// real.
+fn numbered_lines(text: &str, limit: Option<u64>) -> Option<String> {
     let mut lines: Vec<(u64, &str)> = text
         .split('\n')
         .map(|line| {
@@ -1293,7 +1300,8 @@ fn numbered_lines(text: &str) -> Option<String> {
             Some((n.trim_start().parse().ok()?, rest))
         })
         .collect::<Option<_>>()?;
-    if lines.len() > 1 && lines.last().is_some_and(|(_, l)| l.is_empty()) {
+    let full_page = limit.is_some_and(|limit| u64::try_from(lines.len()) == Ok(limit));
+    if lines.len() > 1 && !full_page && lines.last().is_some_and(|(_, l)| l.is_empty()) {
         lines.pop();
     }
     Some(lines.iter().fold(String::new(), |mut out, (n, l)| {

@@ -1142,3 +1142,16 @@ fn a_finished_write_stdin_reads_back_as_itself() {
         );
     }
 }
+
+#[test]
+fn a_full_page_keeps_its_blank_last_line() {
+    let read = |limit| common::Tool::Read {
+        file_path: "/repo/a.txt".into(),
+        offset: Some(1),
+        limit,
+    };
+    let (_, page) = written_call(read(Some(2)), "1\tone\n2\t");
+    assert!(page[1].contains(r#"1\tone\n     2\t\n""#), "{page:?}");
+    let (_, whole) = written_call(read(None), "1\tone\n2\t");
+    assert!(whole[1].contains(r#"1\tone\n""#), "{whole:?}");
+}
