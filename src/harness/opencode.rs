@@ -450,7 +450,7 @@ enum MessageV2 {
     Assistant {
         model: Option<ModelRef>,
         #[serde(default)]
-        content: Vec<ContentV2>,
+        content: Vec<Value>,
         finish: Option<String>,
         tokens: Option<Value>,
         time: TimeV2,
@@ -563,7 +563,11 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
             tokens,
             time,
         } => {
-            let pieces = content.into_iter().filter_map(|part| match part {
+            // A part that does not parse is dropped; its message survives.
+            let parts = content
+                .into_iter()
+                .filter_map(|part| serde_json::from_value::<ContentV2>(part).ok());
+            let pieces = parts.filter_map(|part| match part {
                 ContentV2::Text { text } => {
                     (!text.trim().is_empty()).then_some(Piece::Block(Block::Text { text }))
                 }

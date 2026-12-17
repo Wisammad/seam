@@ -588,6 +588,24 @@ fn v2_write_maps_shell_read_idle_and_exit_codes() {
 }
 
 #[test]
+fn a_v2_part_that_does_not_parse_is_dropped_and_its_message_kept() {
+    let export: opencode::Export = serde_json::from_value(json!({
+        "info": { "id": "ses_2", "location": { "directory": "/repo" } },
+        "messages": [
+            { "id": "msg_1", "type": "user", "text": "look", "files": [], "time": { "created": 1_778_834_704_520_i64 } },
+            { "id": "msg_2", "type": "assistant", "finish": "stop", "time": { "created": 1_778_834_704_540_i64 },
+              "content": [
+                { "type": "tool", "id": "call_1", "name": "read", "state": { "status": "bogus" } },
+                { "type": "text", "text": "done" } ] },
+        ],
+    }))
+    .unwrap();
+    let t = opencode::OpenCode::to_common(&Transcript::new(meta(), export)).unwrap();
+    assert_eq!(t.body.len(), 2, "{:?}", t.body);
+    assert!(matches!(&t.body[1].content[..], [common::Block::Text { text }] if text == "done"));
+}
+
+#[test]
 fn v2_messages_read_to_common() {
     let export: opencode::Export = serde_json::from_value(json!({
         "info": { "id": "ses_2", "location": { "directory": "/repo" } },
