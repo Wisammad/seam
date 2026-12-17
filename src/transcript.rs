@@ -316,7 +316,11 @@ impl Transcript<Common> {
             })
             .collect();
         let mut listed = std::collections::HashSet::new();
-        for block in self.body.iter_mut().flat_map(|message| &mut message.content) {
+        for block in self
+            .body
+            .iter_mut()
+            .flat_map(|message| &mut message.content)
+        {
             let Block::ToolResult {
                 tool_use_id,
                 content: ToolOutput::Text(text),
@@ -345,7 +349,11 @@ impl Transcript<Common> {
             *text = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
             listed.insert(tool_use_id.clone());
         }
-        for block in self.body.iter_mut().flat_map(|message| &mut message.content) {
+        for block in self
+            .body
+            .iter_mut()
+            .flat_map(|message| &mut message.content)
+        {
             if let Block::ToolUse { id, tool } = block
                 && listed.contains(id.as_str())
                 && let Some(path) = reads.get(id.as_str())
@@ -747,6 +755,145 @@ mod tests {
 
     fn text(value: &str) -> Message {
         message(Role::User, vec![Block::Text { text: value.into() }])
+    }
+
+    fn call(id: &str, tool: Tool) -> Message {
+        message(
+            Role::Assistant,
+            vec![Block::ToolUse {
+                id: id.into(),
+                tool,
+            }],
+        )
+    }
+
+    fn result(id: &str, output: &str) -> Message {
+        message(
+            Role::User,
+            vec![Block::ToolResult {
+                tool_use_id: id.into(),
+                content: ToolOutput::Text(output.into()),
+                is_error: false,
+            }],
+        )
+    }
+
+    #[test]
+    fn split_patch_calls_turns_adds_and_hunks_into_writes_and_edits() {
+        let patch = "*** Begin Patch\n*** Add File: /w/new.txt\n+hello\n*** Update File: /w/a.py\n@@\n def f():\n-    return 1\n+    return 2\n*** End Patch\n";
+        let mut source = transcript(vec![
+            call(
+                "c1",
+                Tool::Raw {
+                    tool_name: "ApplyPatch".into(),
+                    input: serde_json::Value::String(patch.into()),
+                },
+            ),
+            result("c1", "{}"),
+        ]);
+
+        source.split_patch_calls();
+
+        let expected = vec![
+            message(
+                Role::Assistant,
+                vec![
+                    Block::ToolUse {
+                        id: "c1#0".into(),
+                        tool: Tool::Write {
+                            file_path: "/w/new.txt".into(),
+                            content: "hello".into(),
+                        },
+                    },
+                    Block::ToolUse {
+                        id: "c1#1".into(),
+                        tool: Tool::Edit {
+                            file_path: "/w/a.py".into(),
+                            old_string: "def f():\n    return 1".into(),
+                            new_string: "def f():\n    return 2".into(),
+                            replace_all: false,
+                        },
+                    },
+                ],
+            ),
+            message(
+                Role::User,
+                ["c1#0", "c1#1"]
+                    .into_iter()
+                    .map(|id| Block::ToolResult {
+                        tool_use_id: id.into(),
+                        content: ToolOutput::Text("{}".into()),
+                        is_error: false,
+                    })
+                    .collect(),
+            ),
+        ];
+        assert_eq!(source.body, expected);
+    }
+
+    #[test]
+    fn split_patch_calls_keeps_patches_it_cannot_express_as_edits() {
+        let patch = "*** Begin Patch\n*** Delete File: /w/gone.txt\n*** End Patch\n";
+        let tool = Tool::Raw {
+            tool_name: "ApplyPatch".into(),
+            input: serde_json::Value::String(patch.into()),
+        };
+        let mut source = transcript(vec![call("c1", tool), result("c1", "{}")]);
+        let before = source.body.clone();
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body, before);
+    }
+
+    #[test]
+    fn directory_reads_become_ls_with_entries_in_ls_order() {
+        let read = |id: &str| {
+            call(
+                id,
+                Tool::Read {
+                    file_path: "/w".into(),
+                    offset: None,
+                    limit: None,
+                },
+            )
+        };
+        let mut source = transcript(vec![
+            read("full"),
+            result(
+                "full",
+                "Read directory /w, entries 1-3\nsrc/\n.git/\nREADME.md",
+            ),
+            read("paged"),
+            result(
+                "paged",
+                "Read directory /w, entries 1-1\nsrc/\n[Output truncated. Continue reading with offset: 2]",
+            ),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert_eq!(
+            source.body[0].content,
+            vec![Block::ToolUse {
+                id: "full".into(),
+                tool: Tool::Bash {
+                    command: "ls -1Ap /w".into(),
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                },
+            }]
+        );
+        assert_eq!(source.body[1], result("full", ".git/\nREADME.md\nsrc/\n"));
+        assert!(matches!(
+            &source.body[2].content[0],
+            Block::ToolUse {
+                tool: Tool::Read { .. },
+                ..
+            }
+        ));
     }
 
     #[test]
