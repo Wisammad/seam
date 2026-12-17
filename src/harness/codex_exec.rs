@@ -56,11 +56,12 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     let texts: Vec<&str> = rest.iter().map(item_text).collect::<Option<_>>()?;
     let header = item_text(first)?;
     if header.starts_with(FAILED) {
-        // A raised script names no call; it belongs to the only one there is.
-        let [call] = <[Call; 1]>::try_from(calls(script)?).ok()?;
+        // A raised script names no call: only a script that is one call
+        // statement and nothing else raised from that call.
+        let [statement] = <[Statement; 1]>::try_from(sequence(script)?).ok()?;
         return Some(vec![Decoded {
-            name: call.name,
-            args: call.args,
+            name: statement.call.name,
+            args: statement.call.args,
             outcome: Outcome::Failed(texts.join("\n")),
         }]);
     }
@@ -69,7 +70,7 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     }
     sequence(script)
         .and_then(|statements| {
-            (statements.len() == texts.len()).then(|| {
+            (!statements.is_empty() && statements.len() == texts.len()).then(|| {
                 statements
                     .into_iter()
                     .zip(&texts)
@@ -109,7 +110,11 @@ fn decode_statement(statement: Statement, text: &str) -> Option<Decoded> {
 /// prints the chunks itself can print them in any order.
 fn fan_out(script: &str, texts: &[&str]) -> Option<Vec<Decoded>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js { src: &chars, at: 0 };
+    let mut js = Js {
+        src: &chars,
+        at: 0,
+        depth: 0,
+    };
     js.keyword("text(")?;
     js.ws();
     js.keyword("await")?;
@@ -192,7 +197,11 @@ struct Statement {
 /// A script that is nothing but `text(await tools.X(literal))` statements.
 fn sequence(script: &str) -> Option<Vec<Statement>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js { src: &chars, at: 0 };
+    let mut js = Js {
+        src: &chars,
+        at: 0,
+        depth: 0,
+    };
     let mut out = Vec::new();
     loop {
         js.skip(|c| c.is_whitespace() || c == ';');
@@ -221,26 +230,6 @@ fn sequence(script: &str) -> Option<Vec<Statement>> {
     }
 }
 
-/// Every `tools.X(literal)` call in the script, in source order. `None` when
-/// any call's argument is not a literal: its value is unknown here.
-fn calls(script: &str) -> Option<Vec<Call>> {
-    let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js { src: &chars, at: 0 };
-    let mut out = Vec::new();
-    while js.at < js.src.len() {
-        let c = js.src[js.at];
-        if matches!(c, '"' | '\'' | '`') {
-            js.at += 1;
-            js.string(c)?;
-        } else if js.starts_with("tools.") && !js.prev_is_ident() {
-            out.push(js.call()?);
-        } else {
-            js.at += 1;
-        }
-    }
-    Some(out)
-}
-
 fn without_pragma(script: &str) -> &str {
     let trimmed = script.trim_start();
     if trimmed.starts_with("// @exec:") {
@@ -255,7 +244,13 @@ fn without_pragma(script: &str) -> &str {
 struct Js<'a> {
     src: &'a [char],
     at: usize,
+    /// Open `{`/`[` literals, capped at [`MAX_DEPTH`].
+    depth: usize,
 }
+
+/// serde_json's own nesting limit: deeper literals are left unread rather
+/// than recursed into.
+const MAX_DEPTH: usize = 128;
 
 impl Js<'_> {
     fn peek(&self) -> Option<char> {
@@ -276,13 +271,6 @@ impl Js<'_> {
         word.chars()
             .enumerate()
             .all(|(i, c)| self.src.get(self.at + i) == Some(&c))
-    }
-
-    fn prev_is_ident(&self) -> bool {
-        self.at
-            .checked_sub(1)
-            .and_then(|i| self.src.get(i))
-            .is_some_and(|c| is_ident(*c) || *c == '.')
     }
 
     fn keyword(&mut self, word: &str) -> Option<()> {
@@ -321,8 +309,19 @@ impl Js<'_> {
                 self.at += 1;
                 self.string(q).map(Value::String)
             }
-            '{' => self.object(),
-            '[' => self.array(),
+            '{' | '[' if self.depth >= MAX_DEPTH => None,
+            '{' => {
+                self.depth += 1;
+                let object = self.object();
+                self.depth -= 1;
+                object
+            }
+            '[' => {
+                self.depth += 1;
+                let array = self.array();
+                self.depth -= 1;
+                array
+            }
             c if c == '-' || c.is_ascii_digit() => self.number(),
             _ => match self.ident()?.as_str() {
                 "true" => Some(Value::Bool(true)),
@@ -625,6 +624,36 @@ mod tests {
             r#"{"chunk_id":"2","exit_code":0,"output":"Y"}"#,
             r#"{"chunk_id":"1","exit_code":0,"output":"X"}"#,
         ]);
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn an_empty_script_does_not_split() {
+        let out = items(&["Script completed\nWall time 0.1 seconds\nOutput:\n"]);
+        assert_eq!(split(" ;; ", &out), None);
+    }
+
+    #[test]
+    fn deeply_nested_literals_are_left_unread() {
+        let deep = format!(
+            "text(await tools.exec_command({{cmd:\"ls\",x:{}{}}}))",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"1","exit_code":0,"output":"A"}"#,
+        ]);
+        assert_eq!(split(&deep, &out), None);
+    }
+
+    #[test]
+    fn a_script_that_failed_before_its_call_does_not_blame_the_call() {
+        let out = items(&[
+            "Script failed\nWall time 0.1 seconds\nOutput:\n",
+            "Script error:\nReferenceError: undefinedFn is not defined",
+        ]);
+        let script = "const x = undefinedFn(); text(await tools.exec_command({cmd:\"ls\"}))";
         assert_eq!(split(script, &out), None);
     }
 
