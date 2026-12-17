@@ -147,8 +147,10 @@ Writing lineage back into a rollout is not implemented yet — `from_common` nev
   reader does not retain the final line terminator. `Write` becomes an add-file patch, which
   does not encode whether the original call created or overwrote a file.
 - **`apply_patch` on read.** A lone single-hunk update maps to `Edit` and a lone file add to
-  `Write`; multi-file, multi-hunk, delete, and move patches stay a raw `ApplyPatch` with the
-  touched paths listed.
+  `Write`; multi-file, multi-hunk, delete, and move patches, and a hunk placed by a named `@@`
+  anchor, stay a raw `ApplyPatch` with the touched paths listed. The envelope is parsed once
+  (`parse_patch`, `src/common.rs`) as Codex parses it: a blank line is an empty context line,
+  the first hunk may omit `@@`, and any other line rejects the patch.
 - **Resume is picky.** `from_common` must emit `model_provider: "openai"` in `session_meta` —
   current Codex resolves a null provider to the empty name and fails resume with
   ``Model provider `` not found``. `base_instructions` may be null (defaults substitute). Foreign
