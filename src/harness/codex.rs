@@ -506,7 +506,6 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
             };
             let (content, is_error) = match call.outcome {
                 codex_exec::Outcome::Exited { code: 0, output }
-                | codex_exec::Outcome::Running { output }
                 | codex_exec::Outcome::Text(output) => (output, false),
                 // Claude's convention, which Common follows: a failed
                 // command's result leads with its exit code.

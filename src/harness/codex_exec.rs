@@ -7,7 +7,9 @@
 //! seconds\nOutput:\n`), then one item per `text()` call. `exec_command`
 //! answers with a JSON chunk `{chunk_id, wall_time_seconds, exit_code,
 //! original_token_count, output}` (`session_id` in place of `exit_code` while
-//! the command still runs); `apply_patch` answers `{}`.
+//! the command still runs); `apply_patch` answers `{}`. A script that prints
+//! only a chunk's `.output`, or a command still running, stays whole: the
+//! exit status is not in the output, or the session id has no slot.
 //!
 //! [`split`] reads a script back into the tool calls it made, each with its
 //! own result, when that can be done exactly: a plain sequence of
@@ -37,8 +39,6 @@ pub(crate) struct Decoded {
 pub(crate) enum Outcome {
     /// A command that finished with this exit code.
     Exited { code: i64, output: String },
-    /// A command still running when the call yielded.
-    Running { output: String },
     /// Any other tool's text result.
     Text(String),
     /// The script raised: the error text.
@@ -58,10 +58,10 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     if header.starts_with(FAILED) {
         // A raised script names no call: only a script that is one call
         // statement and nothing else raised from that call.
-        let [statement] = <[Statement; 1]>::try_from(sequence(script)?).ok()?;
+        let [call] = <[Call; 1]>::try_from(sequence(script)?).ok()?;
         return Some(vec![Decoded {
-            name: statement.call.name,
-            args: statement.call.args,
+            name: call.name,
+            args: call.args,
             outcome: Outcome::Failed(texts.join("\n")),
         }]);
     }
@@ -74,7 +74,7 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
                 statements
                     .into_iter()
                     .zip(&texts)
-                    .map(|(s, text)| decode_statement(s, text))
+                    .map(|(call, text)| decode_statement(call, text))
                     .collect::<Option<Vec<_>>>()
             })?
         })
@@ -88,19 +88,14 @@ fn item_text(item: &Value) -> Option<&str> {
     }
 }
 
-fn decode_statement(statement: Statement, text: &str) -> Option<Decoded> {
-    let outcome = match (statement.call.name.as_str(), statement.output_field) {
-        // `.output` hands back the command's text alone: no exit code.
-        ("exec_command" | "write_stdin", true) => Outcome::Text(text.to_string()),
-        ("exec_command" | "write_stdin", false) => {
-            chunk_outcome(&serde_json::from_str(text).ok()?)?
-        }
-        (_, true) => return None,
-        (_, false) => Outcome::Text(text.to_string()),
+fn decode_statement(call: Call, text: &str) -> Option<Decoded> {
+    let outcome = match call.name.as_str() {
+        "exec_command" | "write_stdin" => chunk_outcome(&serde_json::from_str(text).ok()?)?,
+        _ => Outcome::Text(text.to_string()),
     };
     Some(Decoded {
-        name: statement.call.name,
-        args: statement.call.args,
+        name: call.name,
+        args: call.args,
         outcome,
     })
 }
@@ -169,14 +164,10 @@ fn fan_out(script: &str, texts: &[&str]) -> Option<Vec<Decoded>> {
 
 fn chunk_outcome(chunk: &Value) -> Option<Outcome> {
     chunk.get("chunk_id")?;
-    let output = chunk.get("output")?.as_str()?.to_string();
-    match chunk.get("exit_code").and_then(Value::as_i64) {
-        Some(code) => Some(Outcome::Exited { code, output }),
-        None => chunk
-            .get("session_id")
-            .is_some()
-            .then_some(Outcome::Running { output }),
-    }
+    Some(Outcome::Exited {
+        code: chunk.get("exit_code")?.as_i64()?,
+        output: chunk.get("output")?.as_str()?.to_string(),
+    })
 }
 
 // ── reading scripts ────────────────────────────────────────────────────
@@ -187,15 +178,8 @@ struct Call {
     args: Value,
 }
 
-#[derive(Debug)]
-struct Statement {
-    call: Call,
-    /// `text((await tools.X(...)).output)`: only the command's text.
-    output_field: bool,
-}
-
 /// A script that is nothing but `text(await tools.X(literal))` statements.
-fn sequence(script: &str) -> Option<Vec<Statement>> {
+fn sequence(script: &str) -> Option<Vec<Call>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
     let mut js = Js {
         src: &chars,
@@ -210,23 +194,12 @@ fn sequence(script: &str) -> Option<Vec<Statement>> {
         }
         js.keyword("text(")?;
         js.ws();
-        let wrapped = js.keyword("(").is_some();
-        js.ws();
         js.keyword("await")?;
         js.ws();
         let call = js.call()?;
         js.ws();
-        if wrapped {
-            js.keyword(")")?;
-            js.ws();
-            js.keyword(".output")?;
-            js.ws();
-        }
         js.keyword(")")?;
-        out.push(Statement {
-            call,
-            output_field: wrapped,
-        });
+        out.push(call);
     }
 }
 
@@ -624,6 +597,26 @@ mod tests {
             r#"{"chunk_id":"2","exit_code":0,"output":"Y"}"#,
             r#"{"chunk_id":"1","exit_code":0,"output":"X"}"#,
         ]);
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn a_script_that_hides_the_exit_status_does_not_split() {
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            "boom\n",
+        ]);
+        let script = "text((await tools.exec_command({cmd:\"false\"})).output)";
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn a_command_still_running_does_not_split() {
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"1","wall_time_seconds":10.0,"session_id":7,"original_token_count":0,"output":"serving"}"#,
+        ]);
+        let script = "text(await tools.exec_command({cmd:\"npm run dev\"}))";
         assert_eq!(split(script, &out), None);
     }
 
