@@ -2042,7 +2042,8 @@ fn write_and_report(
 /// The installed version of the CLI that resumes `target`, for the
 /// harnesses whose sessions record it (`claude --version` prints `2.1.351
 /// (Claude Code)`, `codex --version` `codex-cli 0.172.0`). Asks the binary
-/// the launch runs, `TRANSCRIPT_<HARNESS>_RESUME_CMD`'s included.
+/// the launch runs, `TRANSCRIPT_<HARNESS>_RESUME_CMD`'s included, and fails
+/// unless it answers in that shape: a wrapper such as `env` prints its own.
 fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
     if !matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
         return Ok(None);
@@ -2062,10 +2063,19 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    text.split_whitespace()
-        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
-        .map(|version| Some(version.to_string()))
-        .ok_or_else(|| format!("`{bin} --version` printed no version: {}", text.trim()))
+    let line = text.trim();
+    let (version, shape) = if target == HarnessId::ClaudeCode {
+        (
+            line.strip_suffix(" (Claude Code)"),
+            "<version> (Claude Code)",
+        )
+    } else {
+        (line.strip_prefix("codex-cli "), "codex-cli <version>")
+    };
+    version
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && !v.contains(char::is_whitespace))
+        .map(|v| Some(v.to_string()))
+        .ok_or_else(|| format!("`{bin} --version` printed `{line}`, not `{shape}`"))
 }
 
 /// Exec (or print) the harness resume command for `resume_id`.

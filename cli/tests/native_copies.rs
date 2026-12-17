@@ -292,6 +292,25 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
 
 #[cfg(unix)]
 #[test]
+fn a_wrapper_version_is_not_stamped() {
+    let env = Env::new();
+    let template = fake_cli(
+        &env,
+        "fake-env",
+        "echo 'env (GNU coreutils) 9.1'",
+        "codex resume {id}",
+    );
+    let (ok, out) = env.run(
+        &["continue", ID, "--from", "claude-code", "--with", "codex"],
+        &[("TRANSCRIPT_CODEX_RESUME_CMD", &template)],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("not `codex-cli <version>`"), "{out}");
+    assert_eq!(files_under(&env.dir("codex")), Vec::<PathBuf>::new());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_version_command_that_fails_stamps_nothing() {
     let env = Env::new();
     let template = fake_cli(
