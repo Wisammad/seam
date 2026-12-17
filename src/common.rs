@@ -603,6 +603,14 @@ mod tests {
         assert!(matches!(tool, Tool::Bash { .. }));
         assert_eq!(tool.to_canonical().1, input);
     }
+
+    #[test]
+    fn a_hunk_placed_by_a_named_anchor_stays_a_patch() {
+        let bare = "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** End Patch";
+        assert!(patch_edits(bare).is_some());
+        let anchored = bare.replace("@@\n", "@@ def g():\n");
+        assert_eq!(patch_edits(&anchored), None);
+    }
 }
 
 /// One find/replace within a [`Tool::MultiEdit`].
@@ -622,7 +630,8 @@ pub struct EditOp {
 /// as the canonical calls a harness without that tool makes them with: an
 /// added file is one [`Tool::Write`], each hunk of an updated file one
 /// [`Tool::Edit`]. `None` for a delete or a move, a hunk that only inserts
-/// (an edit needs text to anchor on), or a patch that does not parse.
+/// (an edit needs text to anchor on), a hunk placed by a named `@@` anchor
+/// (an edit cannot say which match it means), or a patch that does not parse.
 #[must_use]
 pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
     enum File {
@@ -676,7 +685,10 @@ pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
         match file.as_mut()? {
             File::Add(_, lines) => lines.push(line.strip_prefix('+')?.to_string()),
             File::Update(_, hunks) => {
-                if line.starts_with("@@") {
+                if let Some(anchor) = line.strip_prefix("@@") {
+                    if !anchor.trim().is_empty() {
+                        return None;
+                    }
                     hunks.push((Vec::new(), Vec::new()));
                     continue;
                 }
