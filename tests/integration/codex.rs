@@ -1055,6 +1055,33 @@ fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
 }
 
 #[test]
+fn a_written_prompt_is_followed_by_its_event_and_reads_back() {
+    let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
+    let mut common = sample_common();
+    common.body[0].content = vec![common::Block::Text { text: block.into() }];
+    let native = codex::Codex::from_common(&common).unwrap();
+    let text = txcript::TextCodec::to_text(&native).unwrap();
+    let kinds: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            format!(
+                "{}/{}",
+                v["type"].as_str().unwrap(),
+                v["payload"]["type"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let prompt = kinds
+        .iter()
+        .position(|k| k == "response_item/message")
+        .unwrap();
+    assert_eq!(kinds[prompt + 1], "event_msg/item_completed", "{kinds:?}");
+    let back = codex::Codex::to_common(&native).unwrap();
+    assert_eq!(back.body[0].content, common.body[0].content);
+}
+
+#[test]
 fn a_typed_agents_md_block_is_a_prompt_and_an_injected_one_is_not() {
     let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
     let message = |ts: &str| {

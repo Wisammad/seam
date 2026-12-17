@@ -947,19 +947,22 @@ impl Writer<'_> {
             }
         };
         let millis = msg.timestamp.timestamp_millis();
-        self.push(
-            &msg.timestamp,
-            "event_msg",
-            json!({
-                "type": "item_completed",
-                "thread_id": self.meta.id,
-                "turn_id": self.turn,
-                "item": item,
-                "started_at_ms": millis,
-                "completed_at_ms": millis,
-            }),
-        );
-        self.push(&msg.timestamp, "response_item", payload);
+        let event = json!({
+            "type": "item_completed",
+            "thread_id": self.meta.id,
+            "turn_id": self.turn,
+            "item": item,
+            "started_at_ms": millis,
+            "completed_at_ms": millis,
+        });
+        // Codex logs a prompt's event after its message, a reply's before.
+        if msg.role == Role::User {
+            self.push(&msg.timestamp, "response_item", payload);
+            self.push(&msg.timestamp, "event_msg", event);
+        } else {
+            self.push(&msg.timestamp, "event_msg", event);
+            self.push(&msg.timestamp, "response_item", payload);
+        }
     }
 
     fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {
