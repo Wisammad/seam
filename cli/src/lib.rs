@@ -1988,12 +1988,16 @@ fn write_and_report(
     out: Option<&std::path::Path>,
     metadata: Option<&serde_json::Value>,
 ) -> Result<String, String> {
-    // A copy into another harness carries nothing only the source can vouch
-    // for, and names the version of the target CLI that will resume it.
+    // A copy into another of the agents seam makes native-looking carries
+    // nothing only the source can vouch for, and names the version of the
+    // target CLI that will resume it.
     let foreign;
-    let common = if source == target {
-        common
-    } else {
+    let native_copy = source != target
+        && matches!(
+            target,
+            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::OpenCode
+        );
+    let common = if native_copy {
         let mut copy = common.clone();
         copy.shed_source_provenance();
         if matches!(target, HarnessId::ClaudeCode | HarnessId::OpenCode) {
@@ -2010,6 +2014,8 @@ fn write_and_report(
         }
         foreign = copy;
         &foreign
+    } else {
+        common
     };
     let written = local::write_with(
         target,
@@ -2017,6 +2023,7 @@ fn write_and_report(
         local::WriteOpts {
             root: out,
             metadata,
+            startup_instructions: native_copy && out.is_none(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -2034,14 +2041,14 @@ fn write_and_report(
 
 /// The installed version of the CLI that resumes `target`, for the
 /// harnesses whose sessions record it (`claude --version` prints `2.1.351
-/// (Claude Code)`, `codex --version` `codex-cli 0.172.0`).
+/// (Claude Code)`, `codex --version` `codex-cli 0.172.0`). Asks the binary
+/// the launch runs, `TRANSCRIPT_<HARNESS>_RESUME_CMD`'s included.
 fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
-    let bin = match target {
-        HarnessId::ClaudeCode => "claude",
-        HarnessId::Codex => "codex",
-        _ => return Ok(None),
-    };
-    let output = std::process::Command::new(bin)
+    if !matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
+        return Ok(None);
+    }
+    let (bin, _) = local::resume_command(target, "");
+    let output = std::process::Command::new(&bin)
         .arg("--version")
         .output()
         .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
