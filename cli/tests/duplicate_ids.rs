@@ -58,7 +58,7 @@ impl Env {
 
     fn run(&self, args: &[&str]) -> (bool, String) {
         let empty = self.home.path().join("empty");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_txcript"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_seam"));
         cmd.env_clear()
             .env("HOME", self.home.path())
             .env("USERPROFILE", self.home.path())

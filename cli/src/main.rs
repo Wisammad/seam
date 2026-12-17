@@ -12,7 +12,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 /// The `txcript` command line: the library's commands plus the binary's own.
 #[derive(Parser)]
 #[command(
-    name = "txcript",
+    name = "seam",
     version,
     about = "List, search, and continue local AI coding sessions in any harness",
     after_help = txcript_cli::HARNESSES

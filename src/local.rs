@@ -716,7 +716,7 @@ pub struct WriteOpts<'a> {
 
 /// Persist a canonical transcript in `target`'s native, resumable format.
 /// `root` overrides the harness's default on-disk root (file-backed stores
-/// only; `OpenCode` always goes through `opencode import` into the live
+/// only; `OpenCode` always goes through `opencode session import` into the live
 /// database, so a root override for it is refused rather than silently
 /// redirected).
 ///
@@ -906,13 +906,13 @@ pub fn write_with(
                      from Simple documents, not written into them"
                 .to_string(),
         }),
-        // `opencode import` writes into the live database wherever it lives;
+        // `opencode session import` writes into the live database wherever it lives;
         // honoring a root override is impossible, and ignoring it would send
         // an "export" into the user's real store.
         HarnessId::OpenCode if root.is_some() => Err(Error::Unconvertible {
             harness: "opencode",
             detail: "opencode sessions can only be imported into the live \
-                     opencode database (via `opencode import`); writing to \
+                     opencode database (via `opencode session import`); writing to \
                      an alternate directory is not supported"
                 .to_string(),
         }),
@@ -1098,7 +1098,7 @@ fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,
-        location: "imported via `opencode import`".to_string(),
+        location: "imported via `opencode session import`".to_string(),
     })
 }
 

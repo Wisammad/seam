@@ -74,7 +74,7 @@ pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex
 /// The `txcript` binary's command line.
 #[derive(Parser)]
 #[command(
-    name = "txcript",
+    name = "seam",
     version,
     about = "List, search, and continue local AI coding sessions in any harness",
     after_help = HARNESSES
@@ -307,7 +307,7 @@ static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The program name for hints — whatever [`run_session`] was told, else
 /// `txcript`.
 pub(crate) fn program() -> &'static str {
-    PROGRAM.get().map_or("txcript", String::as_str)
+    PROGRAM.get().map_or("seam", String::as_str)
 }
 
 fn harness(s: &str) -> Result<HarnessId, txcript::Error> {
@@ -363,7 +363,7 @@ pub fn run(cli: Cli) -> ExitCode {
             // reader is gone (`… | head`), which should end quietly, not
             // panic inside clap_complete.
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut Cli::command(), "txcript", &mut script);
+            clap_complete::generate(shell, &mut Cli::command(), "seam", &mut script);
             let _ = std::io::Write::write_all(&mut std::io::stdout(), &script);
             Ok(ExitCode::SUCCESS)
         }
@@ -1917,12 +1917,12 @@ fn ensure_resumable_source(source: HarnessId, target: HarnessId) -> Result<(), S
         Err("cloud Cowork is pull-only; choose another --with harness".into())
     } else if source == HarnessId::ClaudeChat && target == HarnessId::ClaudeChat {
         Err(
-            "Claude Chat is pull-only: choose another --with harness; txcript never continues conversations in Claude"
+            "Claude Chat is pull-only: choose another --with harness; seam never continues conversations in Claude"
                 .to_string(),
         )
     } else if source == HarnessId::ChatGpt && target == HarnessId::ChatGpt {
         Err(
-            "ChatGPT is pull-only: choose another --with harness; txcript never continues conversations in ChatGPT"
+            "ChatGPT is pull-only: choose another --with harness; seam never continues conversations in ChatGPT"
                 .to_string(),
         )
     } else {
@@ -1998,6 +1998,9 @@ fn write_and_report(
         copy.shed_source_provenance();
         if matches!(target, HarnessId::ClaudeCode | HarnessId::OpenCode) {
             copy.split_patch_calls();
+        }
+        if matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
+            copy.directory_reads_as_listings();
         }
         if target == HarnessId::ClaudeCode {
             claude_code::adopt_foreign_calls(&mut copy);

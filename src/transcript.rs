@@ -292,6 +292,75 @@ impl Transcript<Common> {
         }
     }
 
+    /// Each complete directory listing `OpenCode`'s read tool returned
+    /// (`Read directory P, entries 1-N`), as the `ls -1Ap P` call that
+    /// prints the same entries, for a harness whose read tool takes files
+    /// only. A paged or truncated listing stays a read.
+    pub fn directory_reads_as_listings(&mut self) {
+        use crate::common::{Block, Tool, ToolOutput};
+        let reads: std::collections::HashMap<String, String> = self
+            .body
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                Block::ToolUse {
+                    id,
+                    tool:
+                        Tool::Read {
+                            file_path,
+                            offset: None,
+                            limit: None,
+                        },
+                } => Some((id.clone(), file_path.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut listed = std::collections::HashSet::new();
+        for block in self.body.iter_mut().flat_map(|message| &mut message.content) {
+            let Block::ToolResult {
+                tool_use_id,
+                content: ToolOutput::Text(text),
+                is_error: false,
+            } = block
+            else {
+                continue;
+            };
+            let Some(path) = reads.get(tool_use_id.as_str()) else {
+                continue;
+            };
+            let Some(rest) = text.strip_prefix(&format!("Read directory {path}, ")) else {
+                continue;
+            };
+            let mut lines = rest.split('\n');
+            let complete = match lines.next() {
+                Some("0 entries") => true,
+                Some(range) => range.strip_prefix("entries 1-").is_some(),
+                None => false,
+            };
+            let mut entries: Vec<&str> = lines.collect();
+            if !complete || entries.iter().any(|e| e.starts_with("[Output truncated")) {
+                continue;
+            }
+            entries.sort_unstable();
+            *text = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
+            listed.insert(tool_use_id.clone());
+        }
+        for block in self.body.iter_mut().flat_map(|message| &mut message.content) {
+            if let Block::ToolUse { id, tool } = block
+                && listed.contains(id.as_str())
+                && let Some(path) = reads.get(id.as_str())
+            {
+                *tool = Tool::Bash {
+                    command: format!("ls -1Ap {}", crate::harness::shell_quote(path)),
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                };
+            }
+        }
+    }
+
     /// Drop what only the source harness can vouch for, before a copy goes
     /// to another one: its reasoning blocks (signed or encrypted for its own
     /// models) and the models, usage and CLI version it recorded.

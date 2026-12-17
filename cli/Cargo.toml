@@ -17,7 +17,7 @@ name = "txcript_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "txcript"
+name = "seam"
 path = "src/main.rs"
 
 [features]
@@ -65,9 +65,9 @@ workspace = true
 
 # Prebuilt binaries are attached to every GitHub Release, one archive per
 # target with the executable at the archive root. Install without compiling:
-#   cargo binstall --git https://github.com/skillsynchq/txcript txcript-cli
+#   cargo binstall --git https://github.com/Wisammad/seam txcript-cli
 [package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/txcript-{ target }{ archive-suffix }"
+pkg-url = "{ repo }/releases/download/v{ version }/seam-{ target }{ archive-suffix }"
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
 

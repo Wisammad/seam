@@ -1329,7 +1329,7 @@ fn parse_tokens(tokens: Option<&Value>) -> Option<Usage> {
 }
 
 fn tokens_value(usage: Option<&Usage>) -> Value {
-    // `opencode import` requires the full tokens object, cache included;
+    // `opencode session import` requires the full tokens object, cache included;
     // absent counts are written as 0 (and read back as `Some(0)`).
     json!({
         "input": usage.map_or(0, |u| u.input_tokens),

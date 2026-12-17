@@ -115,4 +115,4 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo build --release --locked -p txcript-cli
-      - run: ./target/release/txcript --version
+      - run: ./target/release/seam --version

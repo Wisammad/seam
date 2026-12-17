@@ -66,7 +66,7 @@ fn write_session(root: &Path) {
 fn txcript(root: &Path) -> Command {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_txcript"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_seam"));
     cmd.env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("APPDATA", &home)
