@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 description = "CLI for listing, searching, and continuing txcript sessions."
 license = "Apache-2.0"
-repository = "https://github.com/skillsynchq/txcript"
+repository = "https://github.com/Wisammad/seam"
 # Not published: crates.io ships only the txcript library. Install the CLI
 # from git (`cargo install --git … txcript-cli`) or a local checkout.
 publish = false
