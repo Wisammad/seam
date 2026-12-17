@@ -30,6 +30,25 @@ fn meta() -> common::Meta {
 }
 
 #[test]
+fn an_empty_export_keeps_its_version_through_text() {
+    for export in [
+        opencode::Export::V2 {
+            info: json!({"id": "ses_a", "location": {"directory": "/work"}}),
+            messages: Vec::new(),
+        },
+        opencode::Export::V1 {
+            info: json!({"id": "ses_a", "directory": "/work"}),
+            messages: Vec::new(),
+        },
+    ] {
+        let native = Transcript::<opencode::OpenCode>::new(meta(), export.clone());
+        let text = txcript::TextCodec::to_text(&native).unwrap();
+        let back: Transcript<opencode::OpenCode> = txcript::TextCodec::from_text(&text).unwrap();
+        assert_eq!(back.body, export);
+    }
+}
+
+#[test]
 fn to_common_splits_parts_and_attaches_turn_usage() {
     // One user message and one assistant message whose parts mix reasoning,
     // text, a completed edit tool, and trailing text — plus bookkeeping parts
@@ -403,6 +422,21 @@ fn v2_ids_are_deterministic_and_opencode_shaped() {
         let id = m["id"].as_str().unwrap();
         assert!(id.starts_with("msg_") && id.len() == 30, "{id}");
     }
+    // `id` is the `session_message` primary key, even within one millisecond.
+    let mut same_ms = common.clone();
+    let first = same_ms.body[0].timestamp;
+    for m in &mut same_ms.body {
+        m.timestamp = first;
+    }
+    let opencode::Export::V2 {
+        messages: same_ms, ..
+    } = opencode::OpenCode::from_common(&same_ms).unwrap().body
+    else {
+        panic!("not 2.x");
+    };
+    let ids: std::collections::HashSet<&str> =
+        same_ms.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), same_ms.len());
     // An id already shaped `ses…` is kept.
     common.meta.id = session.to_string();
     let again = opencode::OpenCode::from_common(&common).unwrap().body;
@@ -554,6 +588,24 @@ fn v2_write_maps_shell_read_idle_and_exit_codes() {
 }
 
 #[test]
+fn a_v2_part_that_does_not_parse_is_dropped_and_its_message_kept() {
+    let export: opencode::Export = serde_json::from_value(json!({
+        "info": { "id": "ses_2", "location": { "directory": "/repo" } },
+        "messages": [
+            { "id": "msg_1", "type": "user", "text": "look", "files": [], "time": { "created": 1_778_834_704_520_i64 } },
+            { "id": "msg_2", "type": "assistant", "finish": "stop", "time": { "created": 1_778_834_704_540_i64 },
+              "content": [
+                { "type": "tool", "id": "call_1", "name": "read", "state": { "status": "bogus" } },
+                { "type": "text", "text": "done" } ] },
+        ],
+    }))
+    .unwrap();
+    let t = opencode::OpenCode::to_common(&Transcript::new(meta(), export)).unwrap();
+    assert_eq!(t.body.len(), 2, "{:?}", t.body);
+    assert!(matches!(&t.body[1].content[..], [common::Block::Text { text }] if text == "done"));
+}
+
+#[test]
 fn v2_messages_read_to_common() {
     let export: opencode::Export = serde_json::from_value(json!({
         "info": { "id": "ses_2", "location": { "directory": "/repo" } },
@@ -700,4 +752,181 @@ fn custom_and_mcp_tool_names_preserve_exact_casing() {
             other => panic!("expected Tool::Raw, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn a_session_ending_on_an_aborted_reply_ends_interrupted() {
+    let mut common = sample_parallel_common();
+    common.body.last_mut().unwrap().stop_reason = Some(common::StopReason::Aborted);
+    let export = opencode::OpenCode::from_common(&common).unwrap().body;
+    let opencode::Export::V2 { messages, .. } = &export else {
+        panic!("not 2.x");
+    };
+    assert_eq!(messages.last().unwrap()["outcome"], "interrupted");
+}
+
+#[test]
+fn an_aborted_reply_stays_aborted_through_opencode() {
+    let mut common = sample_parallel_common();
+    let last = common.body.len() - 1;
+    common.body[last].stop_reason = Some(common::StopReason::Aborted);
+    let mut later = common.body[0].clone();
+    later.timestamp = ts("2026-01-02T03:04:10.000Z");
+    let mut answer = common.body[last].clone();
+    answer.timestamp = ts("2026-01-02T03:04:11.000Z");
+    common.body.extend([later, answer]);
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    let outcomes: Vec<_> = messages
+        .iter()
+        .filter(|m| m["type"] == "idle")
+        .map(|m| m["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["interrupted", "interrupted"]);
+    let back = opencode::OpenCode::to_common(&native).unwrap();
+    let reasons: Vec<_> = back
+        .body
+        .iter()
+        .filter(|m| m.role == common::Role::Assistant)
+        .filter_map(|m| m.stop_reason.clone())
+        .filter(|r| *r != common::StopReason::ToolUse)
+        .collect();
+    assert_eq!(
+        reasons,
+        [common::StopReason::Aborted, common::StopReason::Aborted]
+    );
+}
+
+#[test]
+fn an_image_read_keeps_its_file_item_both_ways() {
+    let items = json!([
+        {"type": "text", "text": "Image read successfully"},
+        {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo=", "mime": "image/png"},
+    ]);
+    let mut common = sample_parallel_common();
+    let common::Block::ToolResult { content, .. } = common
+        .body
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .find(|b| matches!(b, common::Block::ToolResult { .. }))
+        .unwrap()
+    else {
+        panic!("no tool result");
+    };
+    *content = common::ToolOutput::Json(items.clone());
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    assert_eq!(messages[1]["content"][0]["state"]["content"], items);
+    let back = opencode::OpenCode::to_common(&native).unwrap();
+    assert!(back.body.iter().flat_map(|m| &m.content).any(|b| matches!(
+        b,
+        common::Block::ToolResult { content: common::ToolOutput::Json(v), .. } if *v == items
+    )));
+}
+
+/// `sample_parallel_common` with its first result replaced by `output`,
+/// written as 2.x: that call's `state.content`.
+fn written_result_items(output: serde_json::Value) -> serde_json::Value {
+    let mut common = sample_parallel_common();
+    let common::Block::ToolResult { content, .. } = common
+        .body
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .find(|b| matches!(b, common::Block::ToolResult { .. }))
+        .unwrap()
+    else {
+        panic!("no tool result");
+    };
+    *content = common::ToolOutput::Json(output);
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    messages[1]["content"][0]["state"]["content"].clone()
+}
+
+#[test]
+fn a_claude_image_result_becomes_an_opencode_file_item() {
+    let items = written_result_items(json!([
+        {"type": "text", "text": "Image read"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+    ]));
+    assert_eq!(
+        items,
+        json!([
+            {"type": "text", "text": "Image read"},
+            {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo=", "mime": "image/png"},
+        ])
+    );
+}
+
+#[test]
+fn a_result_item_opencode_has_no_shape_for_is_written_as_text() {
+    let output = json!([{"type": "tool_reference", "tool_name": "x"}]);
+    let items = written_result_items(output.clone());
+    assert_eq!(items, json!([{"type": "text", "text": output.to_string()}]));
+}
+
+#[test]
+fn a_reply_with_calls_that_ran_out_of_tokens_keeps_its_reason() {
+    let mut common = sample_parallel_common();
+    let replies: Vec<usize> = (0..common.body.len())
+        .filter(|&i| {
+            common.body[i]
+                .content
+                .iter()
+                .any(|b| matches!(b, common::Block::ToolUse { .. }))
+        })
+        .collect();
+    for &i in &replies {
+        common.body[i].stop_reason = Some(common::StopReason::MaxTokens);
+    }
+    let back =
+        opencode::OpenCode::to_common(&opencode::OpenCode::from_common(&common).unwrap()).unwrap();
+    let reasons: Vec<_> = back
+        .body
+        .iter()
+        .filter(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, common::Block::ToolUse { .. }))
+        })
+        .map(|m| m.stop_reason.clone())
+        .collect();
+    assert_eq!(reasons.last(), Some(&Some(common::StopReason::MaxTokens)));
+}
+
+#[test]
+fn an_interrupt_note_with_an_image_stays_a_user_message() {
+    let mut common = sample_parallel_common();
+    common.body.push(common::Message {
+        role: common::Role::User,
+        content: vec![
+            common::Block::Text {
+                text: "<turn_aborted>\nstopped\n</turn_aborted>".into(),
+            },
+            common::Block::Image {
+                source: common::ImageSource {
+                    source_type: "base64".into(),
+                    media_type: "image/png".into(),
+                    data: "iVBORw0KGgo=".into(),
+                },
+            },
+        ],
+        timestamp: common.meta.timestamp,
+        model: None,
+        stop_reason: None,
+        usage: None,
+    });
+    let opencode::Export::V2 { messages, .. } =
+        opencode::OpenCode::from_common(&common).unwrap().body
+    else {
+        panic!("not 2.x");
+    };
+    let user = messages.iter().rev().find(|m| m["type"] == "user").unwrap();
+    assert_eq!(user["files"][0]["data"], "iVBORw0KGgo=");
 }

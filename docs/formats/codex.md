@@ -121,17 +121,36 @@ Writing lineage back into a rollout is not implemented yet — `from_common` nev
 - **Lossiness in Common.** `encrypted_content` on reasoning items, sandbox/approval context,
   rate limits, and all display-only events don't survive `to_common`. The native `Vec<Line>`
   representation keeps every payload as raw JSON, so native ↔ disk round-trips are lossless.
-- **`apply_patch` is best-effort.** Only a lone single-hunk update maps to `Edit` and a lone file
-  add to `Write`; multi-file, multi-hunk, delete, and move patches stay as a raw `ApplyPatch`
-  with the touched paths listed. On export, `Edit` and `Write` become `apply_patch`
-  custom-tool calls, and raw `ApplyPatch` envelopes are unwrapped. Their results use
-  `custom_tool_call_output`, preserving the error flag. Patches are line-based:
+- **Code mode.** Codex 0.17x makes every tool call through one `custom_tool_call` named `exec`
+  whose input is JavaScript, and answers with a `custom_tool_call_output` whose `output` is a
+  list of `input_text` items: a status header (`Script completed|failed\nWall time N
+  seconds\nOutput:\n`), then one item per `text()` call. `exec_command` answers with a JSON
+  chunk (`chunk_id`, `wall_time_seconds`, `exit_code` or `session_id`, `original_token_count`,
+  `output`); `apply_patch` answers `{}`; a script that raised prints `Script error:\n…`.
+- **Reading code mode.** A script is read as the calls it made, each with its own result, only
+  when that is exact: a sequence of `text(await tools.X(literal))` statements, or one
+  `text(await Promise.allSettled([tools.exec_command(literal), …]))`, whose printed array is in
+  call order. Any other script (variables, loops, template strings, chunks the script prints
+  itself) stays one raw `exec` call, its output items joined into one text
+  (`src/harness/codex_exec.rs`). A split `exec_command` keeps only `cmd` and `workdir`, as a
+  top-level one does: canonical `Bash` has no place for `max_output_tokens` or
+  `yield_time_ms`, so they are dropped (keeping such scripts whole would leave about half the
+  calls in a real history unsplit).
+- **Writing code mode.** Every call becomes one `exec` script, `text(await tools.X(args))`:
+  `Bash` is `exec_command` with `cmd` and optional `workdir` (timeout, description and the
+  background flag have no slot); `Read`, `Glob` and `Grep` become the `exec_command` shell
+  commands that print the same thing (`nl -ba`, `rg --files`, `rg`); `Edit`, `MultiEdit` and
+  `Write` become `apply_patch` envelopes, and a raw `ApplyPatch` is passed through; a raw `exec`
+  is written back as the script it was; any other tool is called as `tools.<name>(input)`.
+  Results take the shapes above, with the status header first. Patches are line-based:
   `replace_all` becomes one hunk, Codex can normalize trailing blank lines, and the Common
-  reader does not retain the final line terminator. Exported `Write` calls use an add-file
-  patch, which does not encode whether the original call created or overwrote a file.
-- **Shell export.** `Bash` becomes `exec_command` with `cmd` and optional `workdir`.
-  The canonical timeout, description, and background fields have no matching fields in
-  this mapping and are omitted. Other tools keep their canonical function-call form.
+  reader does not retain the final line terminator. `Write` becomes an add-file patch, which
+  does not encode whether the original call created or overwrote a file.
+- **`apply_patch` on read.** A lone single-hunk update maps to `Edit` and a lone file add to
+  `Write`; multi-file, multi-hunk, delete, and move patches, and a hunk placed by a named `@@`
+  anchor, stay a raw `ApplyPatch` with the touched paths listed. The envelope is parsed once
+  (`parse_patch`, `src/common.rs`) as Codex parses it: a blank line is an empty context line,
+  the first hunk may omit `@@`, and any other line rejects the patch.
 - **Resume is picky.** `from_common` must emit `model_provider: "openai"` in `session_meta` —
   current Codex resolves a null provider to the empty name and fails resume with
   ``Model provider `` not found``. `base_instructions` may be null (defaults substitute). Foreign

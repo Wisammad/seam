@@ -1,4 +1,4 @@
-//! `txcript view` — inspect a session in the terminal or print compact text.
+//! `seam view` — inspect a session in the terminal or print compact text.
 //!
 //! The source is a session id or exact title, looked up like `continue`,
 //! with an optional `#range` fragment (see `fragment.rs`). A terminal gets a

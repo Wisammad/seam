@@ -7,15 +7,17 @@
 //! seconds\nOutput:\n`), then one item per `text()` call. `exec_command`
 //! answers with a JSON chunk `{chunk_id, wall_time_seconds, exit_code,
 //! original_token_count, output}` (`session_id` in place of `exit_code` while
-//! the command still runs); `apply_patch` answers `{}`.
+//! the command still runs); `apply_patch` answers `{}`. A script that prints
+//! only a chunk's `.output`, or a command still running, stays whole: the
+//! exit status is not in the output, or the session id has no slot.
 //!
 //! [`split`] reads a script back into the tool calls it made, each with its
 //! own result, when that can be done exactly: a plain sequence of
-//! `text(await tools.X(literal))` statements, or any script whose only tool
-//! calls are `exec_command` with literal arguments and whose output carries
-//! exactly one chunk per call, in call order (the `Promise.allSettled` fan
-//! out). Anything else (variables, loops over computed commands, template
-//! strings with `${}`) is left as the `exec` call it is.
+//! `text(await tools.X(literal))` statements, or one
+//! `text(await Promise.allSettled([...]))` over literal `exec_command` calls,
+//! whose printed array is in call order. Anything else (variables, loops
+//! over computed commands, template strings with `${}`) is left as the
+//! `exec` call it is.
 //!
 //! The writer side ([`script`], [`header`], [`chunk`]) renders calls the way
 //! Codex itself writes them.
@@ -38,8 +40,6 @@ pub(crate) struct Decoded {
 pub(crate) enum Outcome {
     /// A command that finished with this exit code.
     Exited { code: i64, output: String },
-    /// A command still running when the call yielded.
-    Running { output: String },
     /// Any other tool's text result.
     Text(String),
     /// The script raised: the error text.
@@ -57,8 +57,9 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     let texts: Vec<&str> = rest.iter().map(item_text).collect::<Option<_>>()?;
     let header = item_text(first)?;
     if header.starts_with(FAILED) {
-        // A raised script names no call; it belongs to the only one there is.
-        let [call] = <[Call; 1]>::try_from(calls(script)?).ok()?;
+        // A raised script names no call: only a script that is one call
+        // statement and nothing else raised from that call.
+        let [call] = <[Call; 1]>::try_from(sequence(script)?).ok()?;
         return Some(vec![Decoded {
             name: call.name,
             args: call.args,
@@ -70,11 +71,11 @@ pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     }
     sequence(script)
         .and_then(|statements| {
-            (statements.len() == texts.len()).then(|| {
+            (!statements.is_empty() && statements.len() == texts.len()).then(|| {
                 statements
                     .into_iter()
                     .zip(&texts)
-                    .map(|(s, text)| decode_statement(s, text))
+                    .map(|(call, text)| decode_statement(call, text))
                     .collect::<Option<Vec<_>>>()
             })?
         })
@@ -88,71 +89,87 @@ fn item_text(item: &Value) -> Option<&str> {
     }
 }
 
-fn decode_statement(statement: Statement, text: &str) -> Option<Decoded> {
-    let outcome = match (statement.call.name.as_str(), statement.output_field) {
-        // `.output` hands back the command's text alone: no exit code.
-        ("exec_command" | "write_stdin", true) => Outcome::Text(text.to_string()),
-        ("exec_command" | "write_stdin", false) => {
-            chunk_outcome(&serde_json::from_str(text).ok()?)?
-        }
-        (_, true) => return None,
-        (_, false) => Outcome::Text(text.to_string()),
+fn decode_statement(call: Call, text: &str) -> Option<Decoded> {
+    let outcome = match call.name.as_str() {
+        "exec_command" | "write_stdin" => chunk_outcome(&serde_json::from_str(text).ok()?)?,
+        _ => Outcome::Text(text.to_string()),
     };
     Some(Decoded {
-        name: statement.call.name,
-        args: statement.call.args,
+        name: call.name,
+        args: call.args,
         outcome,
     })
 }
 
-/// Scripts that only fan `exec_command` calls out and print every chunk:
-/// one chunk per call, in call order (`Promise.allSettled` keeps it).
+/// `text(await Promise.allSettled([tools.exec_command(literal), ...]))`: the
+/// one fan-out shape whose printed array is in call order. A script that
+/// prints the chunks itself can print them in any order.
 fn fan_out(script: &str, texts: &[&str]) -> Option<Vec<Decoded>> {
-    let calls = calls(script)?;
-    if calls.is_empty() || calls.iter().any(|c| c.name != "exec_command") {
-        return None;
-    }
-    let mut chunks = Vec::new();
-    for text in texts {
-        match serde_json::from_str::<Value>(text).ok()? {
-            Value::Array(settled) => {
-                for entry in settled {
-                    if entry.get("status").and_then(Value::as_str) != Some("fulfilled") {
-                        return None;
-                    }
-                    chunks.push(chunk_outcome(entry.get("value")?)?);
-                }
-            }
-            chunk @ Value::Object(_) => chunks.push(chunk_outcome(&chunk)?),
-            _ => return None,
+    let chars: Vec<char> = without_pragma(script).chars().collect();
+    let mut js = Js {
+        src: &chars,
+        at: 0,
+        depth: 0,
+    };
+    js.keyword("text(")?;
+    js.ws();
+    js.keyword("await")?;
+    js.ws();
+    js.keyword("Promise.allSettled(")?;
+    js.ws();
+    js.keyword("[")?;
+    let mut calls = Vec::new();
+    loop {
+        js.ws();
+        let call = js.call()?;
+        if call.name != "exec_command" {
+            return None;
+        }
+        calls.push(call);
+        js.ws();
+        if js.keyword(",").is_none() {
+            break;
         }
     }
-    (chunks.len() == calls.len()).then(|| {
-        calls
-            .into_iter()
-            .zip(chunks)
-            .map(|(call, outcome)| Decoded {
+    js.keyword("]")?;
+    js.ws();
+    js.keyword(")")?;
+    js.ws();
+    js.keyword(")")?;
+    js.skip(|c| c.is_whitespace() || c == ';');
+    if js.at < js.src.len() {
+        return None;
+    }
+    let [text] = texts else { return None };
+    let Value::Array(settled) = serde_json::from_str::<Value>(text).ok()? else {
+        return None;
+    };
+    if settled.len() != calls.len() {
+        return None;
+    }
+    calls
+        .into_iter()
+        .zip(settled)
+        .map(|(call, entry)| {
+            if entry.get("status").and_then(Value::as_str) != Some("fulfilled") {
+                return None;
+            }
+            Some(Decoded {
                 name: call.name,
                 args: call.args,
-                outcome,
+                outcome: chunk_outcome(entry.get("value")?)?,
             })
-            .collect()
-    })
+        })
+        .collect()
 }
 
 fn chunk_outcome(chunk: &Value) -> Option<Outcome> {
     chunk.get("chunk_id")?;
-    let output = chunk.get("output")?.as_str()?.to_string();
-    match chunk.get("exit_code").and_then(Value::as_i64) {
-        Some(code) => Some(Outcome::Exited { code, output }),
-        None => chunk
-            .get("session_id")
-            .is_some()
-            .then_some(Outcome::Running { output }),
-    }
+    Some(Outcome::Exited {
+        code: chunk.get("exit_code")?.as_i64()?,
+        output: chunk.get("output")?.as_str()?.to_string(),
+    })
 }
-
-// ── reading scripts ────────────────────────────────────────────────────
 
 #[derive(Debug)]
 struct Call {
@@ -160,17 +177,14 @@ struct Call {
     args: Value,
 }
 
-#[derive(Debug)]
-struct Statement {
-    call: Call,
-    /// `text((await tools.X(...)).output)`: only the command's text.
-    output_field: bool,
-}
-
 /// A script that is nothing but `text(await tools.X(literal))` statements.
-fn sequence(script: &str) -> Option<Vec<Statement>> {
+fn sequence(script: &str) -> Option<Vec<Call>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js { src: &chars, at: 0 };
+    let mut js = Js {
+        src: &chars,
+        at: 0,
+        depth: 0,
+    };
     let mut out = Vec::new();
     loop {
         js.skip(|c| c.is_whitespace() || c == ';');
@@ -179,44 +193,13 @@ fn sequence(script: &str) -> Option<Vec<Statement>> {
         }
         js.keyword("text(")?;
         js.ws();
-        let wrapped = js.keyword("(").is_some();
-        js.ws();
         js.keyword("await")?;
         js.ws();
         let call = js.call()?;
         js.ws();
-        if wrapped {
-            js.keyword(")")?;
-            js.ws();
-            js.keyword(".output")?;
-            js.ws();
-        }
         js.keyword(")")?;
-        out.push(Statement {
-            call,
-            output_field: wrapped,
-        });
+        out.push(call);
     }
-}
-
-/// Every `tools.X(literal)` call in the script, in source order. `None` when
-/// any call's argument is not a literal: its value is unknown here.
-fn calls(script: &str) -> Option<Vec<Call>> {
-    let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js { src: &chars, at: 0 };
-    let mut out = Vec::new();
-    while js.at < js.src.len() {
-        let c = js.src[js.at];
-        if matches!(c, '"' | '\'' | '`') {
-            js.at += 1;
-            js.string(c)?;
-        } else if js.starts_with("tools.") && !js.prev_is_ident() {
-            out.push(js.call()?);
-        } else {
-            js.at += 1;
-        }
-    }
-    Some(out)
 }
 
 fn without_pragma(script: &str) -> &str {
@@ -233,7 +216,13 @@ fn without_pragma(script: &str) -> &str {
 struct Js<'a> {
     src: &'a [char],
     at: usize,
+    /// Open `{`/`[` literals, capped at [`MAX_DEPTH`].
+    depth: usize,
 }
+
+/// `serde_json`'s own nesting limit: deeper literals are left unread rather
+/// than recursed into.
+const MAX_DEPTH: usize = 128;
 
 impl Js<'_> {
     fn peek(&self) -> Option<char> {
@@ -254,13 +243,6 @@ impl Js<'_> {
         word.chars()
             .enumerate()
             .all(|(i, c)| self.src.get(self.at + i) == Some(&c))
-    }
-
-    fn prev_is_ident(&self) -> bool {
-        self.at
-            .checked_sub(1)
-            .and_then(|i| self.src.get(i))
-            .is_some_and(|c| is_ident(*c) || *c == '.')
     }
 
     fn keyword(&mut self, word: &str) -> Option<()> {
@@ -299,8 +281,19 @@ impl Js<'_> {
                 self.at += 1;
                 self.string(q).map(Value::String)
             }
-            '{' => self.object(),
-            '[' => self.array(),
+            '{' | '[' if self.depth >= MAX_DEPTH => None,
+            '{' => {
+                self.depth += 1;
+                let object = self.object();
+                self.depth -= 1;
+                object
+            }
+            '[' => {
+                self.depth += 1;
+                let array = self.array();
+                self.depth -= 1;
+                array
+            }
             c if c == '-' || c.is_ascii_digit() => self.number(),
             _ => match self.ident()?.as_str() {
                 "true" => Some(Value::Bool(true)),
@@ -361,7 +354,17 @@ impl Js<'_> {
     fn number(&mut self) -> Option<Value> {
         let start = self.at;
         self.keyword("-");
-        self.skip(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '_'));
+        while let Some(&c) = self.src.get(self.at) {
+            let exponent_sign = c == '-'
+                && matches!(
+                    self.at.checked_sub(1).and_then(|i| self.src.get(i)),
+                    Some('e' | 'E')
+                );
+            if !(c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '_') || exponent_sign) {
+                break;
+            }
+            self.at += 1;
+        }
         let text: String = self.src[start..self.at]
             .iter()
             .filter(|c| **c != '_')
@@ -395,7 +398,8 @@ impl Js<'_> {
                         'v' => out.push('\u{b}'),
                         '0' => out.push('\0'),
                         // A line continuation contributes nothing.
-                        '\n' => {}
+                        '\r' if self.peek() == Some('\n') => self.at += 1,
+                        '\n' | '\r' | '\u{2028}' | '\u{2029}' => {}
                         'x' => out.push(self.hex(2)?),
                         'u' => out.push(self.unicode()?),
                         other => out.push(other),
@@ -439,8 +443,6 @@ impl Js<'_> {
 fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
-
-// ── writing scripts ────────────────────────────────────────────────────
 
 /// The `exec` input for these nested calls, one statement each, as Codex
 /// writes them: `text(await tools.exec_command({cmd:"ls"}))`.
@@ -563,7 +565,7 @@ mod tests {
         let script = "text(await Promise.allSettled([tools.exec_command({cmd:\"a\"}),tools.exec_command({cmd:'b'})]))";
         let settled = json!([
             {"status": "fulfilled", "value": {"chunk_id": "1", "exit_code": 0, "output": "A"}},
-            {"status": "fulfilled", "value": {"chunk_id": "2", "exit_code": 0, "output": "B"}},
+            {"status": "fulfilled", "value": {"chunk_id": "2", "exit_code": 2, "output": "B"}},
         ])
         .to_string();
         let out = items(&[
@@ -572,9 +574,88 @@ mod tests {
         ]);
         let decoded = split(script, &out).unwrap_or_default();
         assert_eq!(
-            decoded.iter().map(|d| d.args.clone()).collect::<Vec<_>>(),
-            vec![json!({"cmd": "a"}), json!({"cmd": "b"})]
+            decoded
+                .iter()
+                .map(|d| (d.args.clone(), d.outcome.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    json!({"cmd": "a"}),
+                    Outcome::Exited {
+                        code: 0,
+                        output: "A".into()
+                    }
+                ),
+                (
+                    json!({"cmd": "b"}),
+                    Outcome::Exited {
+                        code: 2,
+                        output: "B".into()
+                    }
+                ),
+            ]
         );
+    }
+
+    #[test]
+    fn chunks_the_script_prints_itself_do_not_split() {
+        let script = "const [a,b]=await Promise.all([tools.exec_command({cmd:\"x\"}),tools.exec_command({cmd:\"y\"})]); text(b); text(a);";
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"2","exit_code":0,"output":"Y"}"#,
+            r#"{"chunk_id":"1","exit_code":0,"output":"X"}"#,
+        ]);
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn a_script_that_hides_the_exit_status_does_not_split() {
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            "boom\n",
+        ]);
+        let script = "text((await tools.exec_command({cmd:\"false\"})).output)";
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn a_command_still_running_does_not_split() {
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"1","wall_time_seconds":10.0,"session_id":7,"original_token_count":0,"output":"serving"}"#,
+        ]);
+        let script = "text(await tools.exec_command({cmd:\"npm run dev\"}))";
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn an_empty_script_does_not_split() {
+        let out = items(&["Script completed\nWall time 0.1 seconds\nOutput:\n"]);
+        assert_eq!(split(" ;; ", &out), None);
+    }
+
+    #[test]
+    fn deeply_nested_literals_are_left_unread() {
+        let deep = format!(
+            "text(await tools.exec_command({{cmd:\"ls\",x:{}{}}}))",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"1","exit_code":0,"output":"A"}"#,
+        ]);
+        assert_eq!(split(&deep, &out), None);
+    }
+
+    #[test]
+    fn a_script_that_failed_before_its_call_does_not_blame_the_call() {
+        let out = items(&[
+            "Script failed\nWall time 0.1 seconds\nOutput:\n",
+            "Script error:\nReferenceError: undefinedFn is not defined",
+        ]);
+        let script = "const x = undefinedFn(); text(await tools.exec_command({cmd:\"ls\"}))";
+        assert_eq!(split(script, &out), None);
     }
 
     #[test]
@@ -618,5 +699,23 @@ mod tests {
         let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "1\n")];
         let decoded = split(&s, &out).unwrap_or_default();
         assert_eq!(decoded[0].args, args);
+    }
+
+    #[test]
+    fn every_line_continuation_contributes_nothing() {
+        for ending in ["\n", "\r\n", "\r", "\u{2028}"] {
+            let s = format!("text(await tools.exec_command({{cmd:\"a\\{ending}b\"}}))\n");
+            let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "")];
+            let decoded = split(&s, &out).unwrap_or_default();
+            assert_eq!(decoded[0].args, json!({"cmd": "ab"}), "{ending:?}");
+        }
+    }
+
+    #[test]
+    fn a_negative_exponent_reads_back() {
+        let args = json!({"x": 1e-7});
+        let s = script(&[("probe", &args)]);
+        let out = vec![header(false, 0.1), text_item("ok")];
+        assert_eq!(split(&s, &out).unwrap_or_default()[0].args, args);
     }
 }

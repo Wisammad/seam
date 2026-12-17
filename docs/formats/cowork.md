@@ -92,7 +92,7 @@ same conversation always yields the same files. A session id without the
   sessions it creates itself; a session written while it is running appears
   after a quit and relaunch. There is no per-session launcher or deep link —
   `claude://resume?session=` imports a Claude Code session into the app's
-  Claude Code surface, not Cowork — so `txcript continue` ends with
+  Claude Code surface, not Cowork — so `seam continue` ends with
   `open -a Claude`.
 - `audit.jsonl` is a tamper-evident chain keyed through Electron's
   `safeStorage`; txcript cannot sign entries and does not try. The app

@@ -7,36 +7,36 @@
 Discover local sessions and continue one in any harness:
 
 ```sh
-txcript list                             # local sessions across every harness
+seam list                                # local sessions across every harness
     [--from <harness>]                    #   only this harness's sessions
     [--cwd <dir>]                         #   only sessions recorded under <dir>
     [-n <N>]                              #   at most N sessions
     [--since <when>] [--until <when>]     #   bound the session start time
-txcript continue <id>[#range]            # continue <id>, then launch its harness
+seam continue <id>[#range]               # continue <id>, then launch its harness
     [--with <harness>]                    #   ...continuing in <harness> instead
     [--from <harness>]                    #   scope the id lookup to one harness
     [--out <dir>]                         #   write under <dir>; implies --no-resume
     [--no-resume]                         #   write the session but don't launch
-txcript continue <file|->[#range]        # continue a Simple document instead:
+seam continue <file|->[#range]           # continue a Simple document instead:
     --with <harness> [...]                #   a file, or stdin (`-`), from any agent
-txcript crop <id>[#range]                # interactively cut messages and save a copy
+seam crop <id>[#range]                   # interactively cut messages and save a copy
     [--with <harness>]                    #   optionally convert the cropped copy
     [--from <harness>]                    #   scope the source lookup
-txcript view <id>[#range]                # view a session; compact text when piped
+seam view <id>[#range]                   # view a session; compact text when piped
     [--from <harness>]                    #   scope the id lookup to one harness
     [--no-pager]                          #   print the terminal view directly
-txcript export <id>[#range]              # write a session as a Simple document
+seam export <id>[#range]                 # write a session as a Simple document
     [--from <harness>]                    #   scope the id lookup to one harness
     [--out <file>]                        #   write to <file> instead of stdout
 ```
 
-A session id is any unambiguous prefix of the full id, or the session's exact title. When several copies share one id (Claude Code writes a second copy when a session is resumed from another directory), the most recently modified copy is used. `txcript resume` is an alias for `continue`. `--since` and `--until` take RFC 3339 timestamps or bare `YYYY-MM-DD` dates.
+A session id is any unambiguous prefix of the full id, or the session's exact title. When several copies share one id (Claude Code writes a second copy when a session is resumed from another directory), the most recently modified copy is used. `seam resume` is an alias for `continue`. `--since` and `--until` take RFC 3339 timestamps or bare `YYYY-MM-DD` dates.
 
 `continue` writes the session where the target harness keeps its sessions, then launches that harness on it, handing over the terminal:
 
 - Same-harness: resumes the original in place.
 - Cross-harness (`--with`): rewrites the session into the target's native format. What is written is always a copy; the source session is never modified or removed.
-- A [Simple](formats/simple.md) document instead of an id — `txcript continue ./run.json --with claude_code`, or `my-agent | txcript continue - --with claude_code` — brings any agent's transcript in the same way; `--with` is required since a document has no harness of its own.
+- A [Simple](formats/simple.md) document instead of an id — `seam continue ./run.json --with claude_code`, or `my-agent | seam continue - --with claude_code` — brings any agent's transcript in the same way; `--with` is required since a document has no harness of its own.
 - The launch command is per-harness and overridable: set `TRANSCRIPT_<HARNESS>_RESUME_CMD` to a `{id}` template, e.g. `TRANSCRIPT_CODEX_RESUME_CMD="codex resume {id}"`.
 
 `view` in a terminal opens a built-in pager: `u`, `a`, `t`, and `r` hide or show user messages, assistant messages, tool calls, and reasoning; `]` and `[` jump between messages; `/` searches what is shown. Images are drawn inline on terminals that can show them (Ghostty, kitty, WezTerm, Konsole). Set `TXCRIPT_PAGER` to use an external pager instead, or pass `--no-pager` to print the view directly. Piped or redirected, `view` prints the same compact text the MCP server serves. Either way each message is numbered by a `── #N ──` rule, and `#range` selects messages by those printed ordinals, 1-based and inclusive:
@@ -51,8 +51,8 @@ A session id is any unambiguous prefix of the full id, or the session's exact ti
 `export` writes the session as a [Simple](formats/simple.md) document, to stdout or `--out <file>`. The document is the full rendering of the canonical model — everything `continue` carries between harnesses — detached from any harness's store, so it moves between machines as a file:
 
 ```sh
-txcript export 0dc114bf --out session.json       # on this machine
-txcript continue ./session.json --with claude_code   # on the other one
+seam export 0dc114bf --out session.json          # on this machine
+seam continue ./session.json --with claude_code      # on the other one
 ```
 
 The recorded working directory is kept when it exists on the importing machine and otherwise replaced by the directory `continue` runs in. `export` accepts the same `#range` suffix and `--from` scope as `view`.
@@ -60,8 +60,8 @@ The recorded working directory is kept when it exists on the importing machine a
 ### Search
 
 ```sh
-txcript query 'relay bug'                # one-shot: ranked hits, highlighted
-txcript query                            # interactive picker; Enter continues
+seam query 'relay bug'                   # one-shot: ranked hits, highlighted
+seam query                               # interactive picker; Enter continues
     [--from <harness>]                   #   search only <harness> (default: all)
     [--with <harness>]                   #   continue the pick in <harness>
     [--cwd <dir>]                        #   only sessions recorded under <dir>
@@ -85,7 +85,7 @@ Without a cache, every run re-reads every session. Pass `--cache <path>` (or set
 ### MCP server
 
 ```sh
-txcript mcp                              # stdio transport
+seam mcp                                 # stdio transport
 ```
 
 Exposes three read-only tools; their optional filters match the CLI:
@@ -104,15 +104,15 @@ Exposes three read-only tools; their optional filters match the CLI:
 ### Shell integration
 
 ```sh
-eval "$(txcript init zsh)"                      # in ~/.zshrc; or: txcript init bash
+eval "$(seam init zsh)"                         # in ~/.zshrc; or: seam init bash
 ```
 
 `init` prints completions plus a ctrl+shift+r binding that opens the picker scoped to sessions recorded in the current folder. For completions alone, `completion` covers bash, elvish, fish, powershell, and zsh:
 
 ```sh
-txcript completion zsh > ~/.zfunc/_txcript      # or wherever your fpath looks
-source <(txcript completion bash)               # bash, ad hoc
-txcript completion fish > ~/.config/fish/completions/txcript.fish
+seam completion zsh > ~/.zfunc/_seam            # or wherever your fpath looks
+source <(seam completion bash)                  # bash, ad hoc
+seam completion fish > ~/.config/fish/completions/seam.fish
 ```
 
 ## Rust crate
@@ -209,7 +209,7 @@ An empty pattern returns documents newest-first. Tool outputs are excluded by de
 
 ### Text projection
 
-`txcript::text::to_text(&common)` is the projection behind [`txcript view`](#cli): a one-way, token-conscious rendering of `Transcript<Common>` for use as LLM context. It keeps messages, reasoning text, and compact tool calls/results; replay-only payloads (encrypted reasoning, usage accounting, inline image bytes) are omitted. `to_text_fragment(&common, &span)` renders a `Span` of the body, keeping each message's ordinal in the full session.
+`txcript::text::to_text(&common)` is the projection behind [`seam view`](#cli): a one-way, token-conscious rendering of `Transcript<Common>` for use as LLM context. It keeps messages, reasoning text, and compact tool calls/results; replay-only payloads (encrypted reasoning, usage accounting, inline image bytes) are omitted. `to_text_fragment(&common, &span)` renders a `Span` of the body, keeping each message's ordinal in the full session.
 
 ## npm package
 

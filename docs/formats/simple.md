@@ -34,14 +34,14 @@ reads until it has what it needs and stops.
 
 Nowhere, deliberately. A Simple session is a document you hand to txcript
 directly — there is no managed directory, no discovery, and nothing appears
-in `txcript list`. The document itself is the session: keep it wherever you
+in `seam list`. The document itself is the session: keep it wherever you
 like, or never materialize it at all and pipe it in.
 
 Handing it over is the entire import story:
 
 ```sh
-txcript continue ./run.json --with claude_code    # a file
-my-agent --dump | txcript continue - --with claude_code    # stdin
+seam continue ./run.json --with claude_code    # a file
+my-agent --dump | seam continue - --with claude_code    # stdin
 ```
 
 txcript parses the document, rewrites it as a real session in the target
@@ -49,7 +49,7 @@ harness's own store, and launches that harness on it. From that moment the
 conversation lives in the target harness; the source document is never
 modified.
 
-A session txcript already knows is handed out the same way: `txcript export
+A session txcript already knows is handed out the same way: `seam export
 <id>` writes it as a Simple document, to stdout or `--out <file>`. Copy the
 file to another machine and `continue` it there.
 
@@ -146,7 +146,7 @@ assistant message overrides it per turn when it varies.
 
 Top-level `timestamp` (RFC 3339, when the session started), `cwd`, `title`,
 and `git_branch`. `cwd` matters more than it looks: target stores encode it
-into the session's on-disk path, and `txcript continue` launches the target
+into the session's on-disk path, and `seam continue` launches the target
 harness from it. `title` is what the target harness's listings and resume
 pickers show.
 
@@ -306,7 +306,7 @@ they survive a Simple round trip but do not cross into other harnesses.
 ````
 Target format: "Simple", txcript's interchange JSON — one JSON object.
 Any transcript in this format can be continued in Claude Code, Codex, and
-other coding agents via `txcript continue <file> --with <harness>`.
+other coding agents via `seam continue <file> --with <harness>`.
 
 type Doc = {
   messages: Msg[];                  // required; everything else optional

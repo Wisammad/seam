@@ -265,7 +265,7 @@ All must pass before you call it done:
    back, checking the cross-harness block signature.
 4. **Resume in the native app** (the only gate that catches
    missing-required-header and missing-display-log bugs): write the converted
-   session with `txcript continue <id> --with <name> --no-resume` (or `--out`
+   session with `seam continue <id> --with <name> --no-resume` (or `--out`
    plus a copy into the live root), then resume it with the harness's own CLI
    and confirm the conversation renders and the session continues. Also do the
    reverse direction: sample → `claude_code`, resume with `claude --resume`.

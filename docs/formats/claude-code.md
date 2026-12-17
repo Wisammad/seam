@@ -115,6 +115,14 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
 - **Round-trip lossiness.** Common → native regenerates lines with deterministic
   UUIDv5 entry ids: bookkeeping lines, envelope `extra` keys, and unmodeled block
   types are gone after a cross-model trip (same-harness native trips keep everything).
+  A copy from another agent written into Claude Code's store gains one record
+  Claude Code writes in a session it starts: an `attachment` line of type
+  `instructions` right after the first user prompt, listing the instruction
+  files Claude Code would load for the session's directory with their content.
+  Its `parentUuid` is that prompt, and lines that pointed at the prompt point at
+  it instead ([native.md](../native.md)). Each file is `{path, type, content}`; this
+  shape was observed in real sessions of CLI 2.1.325 through 2.1.351, recorded
+  2026-11-16 to 2026-12-17.
   Rewritten `tool_result.content` must be a string or block array — anything else
   fails a `claude --resume` load — so bare JSON is flattened to its compact text.
   Common → Claude Code removes Claude.ai's `uuid` metadata from tool-result
@@ -147,7 +155,7 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
   (`cleanupPeriodDays`), and states the entry format is internal and version-unstable.
 - No official specification of the record format exists, and Claude Code is closed
   source — no upstream permalink is possible. This document is reverse-engineered
-  from real local sessions (CLI versions 0.144 through 2.1.258) and from txcript's parser.
+  from real local sessions (CLI versions 0.144 through 2.1.351) and from txcript's parser.
 - Authoritative mapping: `src/harness/claude_code.rs`, exercised by
   `tests/integration/claude_code.rs`.
-- Last verified: 2026-09-26, against src/harness/claude_code.rs and real local sessions.
+- Last verified: 2026-12-17 for the instructions attachment, 2026-09-26 for the rest, against src/harness/claude_code.rs and real local sessions.

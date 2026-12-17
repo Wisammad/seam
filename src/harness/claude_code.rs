@@ -387,9 +387,6 @@ fn response_message_ids(session_id: &str, messages: &[Message]) -> Vec<Option<St
     ids
 }
 
-/// Claude Code's native artifact is a normal `Artifact` tool call followed
-/// by a tool result. Lower path-backed Common artifacts into that observed
-/// shape while leaving the rest of the serializer unchanged.
 /// Calls from other harnesses, as Claude Code makes them: `toolu_` ids, a
 /// shell call's working directory as a `cd`, and a successful file edit
 /// answered with Claude Code's own confirmation (the source harness's
@@ -414,9 +411,10 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                         )),
                         _ => None,
                     };
-                    if let Some(text) = confirmation {
-                        confirmations.insert(id.clone(), text);
-                    }
+                    match confirmation {
+                        Some(text) => confirmations.insert(id.clone(), text),
+                        None => confirmations.remove(id.as_str()),
+                    };
                     *tool = shell_in_cwd(tool.clone(), cwd.as_deref());
                 }
                 Block::ToolResult {
@@ -426,10 +424,10 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                 } => {
                     *tool_use_id = claude_tool_id(&session, tool_use_id);
                     if let Some(text) = confirmations
-                        .get(tool_use_id.as_str())
+                        .remove(tool_use_id.as_str())
                         .filter(|_| !*is_error)
                     {
-                        *content = ToolOutput::Text(text.clone());
+                        *content = ToolOutput::Text(text);
                     }
                 }
                 _ => {}
@@ -476,7 +474,7 @@ fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
             let command = if cwd == Some(dir.as_str()) {
                 command
             } else {
-                format!("cd {} && {command}", super::shell_quote(&dir))
+                format!("cd {} && {{ {command}\n}}", super::shell_path(&dir))
             };
             Tool::Bash {
                 command,
@@ -533,7 +531,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
     let mut out = Vec::new();
     let user = config_dir.join("CLAUDE.md");
     if user.is_file() {
-        load_instructions(&user, InstructionsKind::User, 0, &mut out)?;
+        load_instructions(&user, InstructionsKind::User, cwd, 0, &mut out)?;
     }
     let mut dirs: Vec<&Path> = cwd.ancestors().filter(|d| d.parent().is_some()).collect();
     dirs.reverse();
@@ -551,7 +549,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
         }
         for file in [dir.join("CLAUDE.md"), dir.join(".claude").join("CLAUDE.md")] {
             if file.is_file() {
-                load_instructions(&file, InstructionsKind::Project, 0, &mut out)?;
+                load_instructions(&file, InstructionsKind::Project, cwd, 0, &mut out)?;
             }
         }
     }
@@ -561,6 +559,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
 fn load_instructions(
     path: &Path,
     kind: InstructionsKind,
+    cwd: &Path,
     depth: usize,
     out: &mut Vec<Instructions>,
 ) -> Result<()> {
@@ -570,7 +569,8 @@ fn load_instructions(
     let content = strip_html_comments(&fs::read_to_string(path)?)
         .trim()
         .to_string();
-    let imports = if depth < 5 {
+    // Claude Code follows at most four hops of imports.
+    let imports = if depth < 4 {
         imported_paths(path, &content)
     } else {
         Vec::new()
@@ -581,7 +581,16 @@ fn load_instructions(
         content,
     });
     for import in imports {
-        load_instructions(&import, kind, depth + 1, out)?;
+        if kind == InstructionsKind::Project
+            && !import.canonicalize()?.starts_with(cwd.canonicalize()?)
+        {
+            return Err(unconvertible(format!(
+                "{} imports {}, outside the project: Claude Code asks before loading it, and seam cannot carry that answer",
+                path.display(),
+                import.display()
+            )));
+        }
+        load_instructions(&import, kind, cwd, depth + 1, out)?;
     }
     Ok(())
 }
@@ -596,7 +605,10 @@ fn strip_html_comments(text: &str) -> String {
             break;
         };
         rest = &rest[start + len + 3..];
-        rest = rest.strip_prefix('\n').unwrap_or(rest);
+        // Only a comment on a line of its own takes its line break with it.
+        if out.is_empty() || out.ends_with('\n') {
+            rest = rest.strip_prefix('\n').unwrap_or(rest);
+        }
     }
     out.push_str(rest);
     out
@@ -717,6 +729,9 @@ pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructi
     records.insert(index + 1, Record::Other(record));
 }
 
+/// Claude Code's native artifact is a normal `Artifact` tool call followed
+/// by a tool result. Lower path-backed Common artifacts into that observed
+/// shape while leaving the rest of the serializer unchanged.
 fn lower_artifact_messages(messages: &[Message]) -> Vec<Message> {
     let mut lowered = Vec::with_capacity(messages.len());
     for message in messages {
@@ -2087,5 +2102,102 @@ mod team_lead_prefix_tests {
             matches!(&record, Record::User(e) if e.team_name.as_deref() == Some("session-35838766") && e.agent_name.as_deref() == Some("tr-ru"))
         );
         assert_eq!(Value::from(record), value);
+    }
+}
+
+#[cfg(test)]
+mod shell_in_cwd_tests {
+    #![allow(clippy::panic)]
+
+    use super::{Tool, shell_in_cwd};
+
+    #[test]
+    fn every_branch_of_the_command_runs_only_inside_its_directory() {
+        let tool = Tool::Bash {
+            command: "a || b # note".into(),
+            workdir: Some("/work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd /work && { a || b # note\n}");
+    }
+
+    #[test]
+    fn a_directory_that_starts_with_a_dash_is_not_an_option() {
+        let tool = Tool::Bash {
+            command: "ls".into(),
+            workdir: Some("-work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd ./-work && { ls\n}");
+    }
+}
+
+#[cfg(test)]
+mod startup_instructions_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::startup_instructions;
+    use std::fs;
+
+    #[test]
+    fn imports_follow_four_hops_and_stay_inside_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        for n in 1..=5 {
+            fs::write(
+                project.join(format!("{n}.md")),
+                format!("hop {n} @{}.md", n + 1),
+            )
+            .unwrap();
+        }
+        fs::write(project.join("6.md"), "hop 6").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @1.md").unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            [
+                "root @1.md",
+                "hop 1 @2.md",
+                "hop 2 @3.md",
+                "hop 3 @4.md",
+                "hop 4 @5.md"
+            ]
+        );
+
+        fs::write(home.path().join("secret.md"), "SECRET").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @../secret.md").unwrap();
+        assert!(startup_instructions(&config, &project).is_err());
+    }
+
+    #[test]
+    fn a_comment_after_text_keeps_its_line_break() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("rules.md"), "RULES").unwrap();
+        fs::write(
+            project.join("CLAUDE.md"),
+            "<!-- own line -->\nfoo<!-- after text -->\n@rules.md\n",
+        )
+        .unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(contents, ["foo\n@rules.md", "RULES"]);
     }
 }

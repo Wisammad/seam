@@ -712,6 +712,10 @@ pub struct WriteOpts<'a> {
     /// Harness-specific mint / import metadata (JSON object). Unknown keys are
     /// ignored by harnesses that do not consume them yet.
     pub metadata: Option<&'a serde_json::Value>,
+    /// Claude Code: add the record of the instruction files Claude Code
+    /// loads when a session starts, read from this machine's files, as for
+    /// a copy from another harness that has none.
+    pub startup_instructions: bool,
 }
 
 /// Persist a canonical transcript in `target`'s native, resumable format.
@@ -733,6 +737,7 @@ pub fn write(
         WriteOpts {
             root,
             metadata: None,
+            startup_instructions: false,
         },
     )
 }
@@ -777,7 +782,7 @@ pub fn write_with(
 
     let root = opts.root;
     match target {
-        HarnessId::ClaudeCode => write_claude_code(common, root),
+        HarnessId::ClaudeCode => write_claude_code(common, root, opts.startup_instructions),
         // Live web sources are server-authoritative and have no import. Their
         // additional in-place-resume refusals live in the CLI because that
         // path deliberately bypasses `write` for existing sessions.
@@ -923,21 +928,24 @@ pub fn write_with(
     }
 }
 
-fn write_claude_code(common: &Transcript<Common>, root: Option<&Path>) -> Result<Written> {
+fn write_claude_code(
+    common: &Transcript<Common>,
+    root: Option<&Path>,
+    startup_instructions: bool,
+) -> Result<Written> {
     let store = match root {
         Some(dir) => claude_code::ClaudeStore::new(dir.to_path_buf()),
         None => required(claude_code::ClaudeStore::default_root())?,
     };
+    let files = match (startup_instructions, &common.meta.cwd, store.root.parent()) {
+        (true, Some(cwd), Some(config_dir)) => {
+            claude_code::startup_instructions(config_dir, Path::new(cwd))?
+        }
+        _ => Vec::new(),
+    };
     let prepared = materialize_artifacts_for_claude_code(common, &store.root)?;
     let mut native = claude_code::ClaudeCode::from_common(&prepared)?;
-    // Claude Code records the instructions it loads at session start; a
-    // live write reproduces that record from this machine's files.
-    if root.is_none()
-        && let (Some(cwd), Some(config_dir)) = (&common.meta.cwd, store.root.parent())
-    {
-        let files = claude_code::startup_instructions(config_dir, Path::new(cwd))?;
-        claude_code::insert_startup_instructions(&mut native.body, &files);
-    }
+    claude_code::insert_startup_instructions(&mut native.body, &files);
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,
@@ -1094,7 +1102,8 @@ fn write_opencode(common: &Transcript<Common>) -> Result<Written> {
         .parent()
         .ok_or_else(|| artifact_error("OpenCode database has no parent directory"))?;
     let prepared = materialize_artifacts(common, &parent.join("txcript-artifacts"))?;
-    let native = opencode::OpenCode::from_common(&prepared)?;
+    let mut native = opencode::OpenCode::from_common(&prepared)?;
+    opencode::stamp_local_model(&mut native)?;
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,

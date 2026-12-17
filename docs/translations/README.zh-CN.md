@@ -33,33 +33,33 @@ txcript 是一个用于转换代理会话的库。在 Claude Code 中开始对�
 
 ## 试用 CLI
 
-从[发布页面](https://github.com/skillsynchq/txcript/releases)下载适用于 macOS、Linux 或 Windows 的二进制文件，或使用 Rust 1.96 及以上版本从源码安装：
+从[发布页面](https://github.com/Wisammad/seam/releases)下载适用于 macOS、Linux 或 Windows 的二进制文件，或使用 Rust 1.96 及以上版本从源码安装：
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 找到一个 Claude Code 会话，并在 Codex 中继续：
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-使用列表中的 ID，也可以使用能唯一确定会话的 ID 前缀。txcript 会以目标代理的原生格式写入新会话，并在记录的工作目录中启动 Codex。源会话会保留。继续之前，请先安装目标代理并登录。
+使用列表中的 ID，也可以使用能唯一确定会话的 ID 前缀。seam 会以目标代理的原生格式写入新会话，并在记录的工作目录中启动 Codex。源会话会保留。继续之前，请先安装目标代理并登录。
 
 处理会话的其他方式：
 
 ```sh
-txcript query "relay bug"                # 搜索本地会话历史
-txcript view <session-id>                # 在终端中阅读对话
-txcript crop <session-id>                # 编辑或裁剪历史并保存为新副本
-txcript export <session-id> --out run.json
+seam query "relay bug"                # 搜索本地会话历史
+seam view <session-id>                # 在终端中阅读对话
+seam crop <session-id>                # 编辑或裁剪历史并保存为新副本
+seam export <session-id> --out run.json
 ```
 
-将 `run.json` 移到另一台机器，然后运行 `txcript continue ./run.json --with claude_code` 继续对话。项目文件需要单独迁移。
+将 `run.json` 移到另一台机器，然后运行 `seam continue ./run.json --with claude_code` 继续对话。项目文件需要单独迁移。
 
-运行 `txcript mcp`，即可让 MCP 客户端列出、搜索和读取过去的会话。工具均为只读。筛选条件、消息范围和 shell 集成请参阅 [CLI 参考](../usage.md#cli)。
+运行 `seam mcp`，即可让 MCP 客户端列出、搜索和读取过去的会话。工具均为只读。筛选条件、消息范围和 shell 集成请参阅 [CLI 参考](../usage.md#cli)。
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ writeFileSync("rollout.jsonl", output);
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple 也能表示推理、工具调用、结果、图片和元数据。`txcript export` 输出的就是此格式。
+Simple 也能表示推理、工具调用、结果、图片和元数据。`seam export` 输出的就是此格式。
 
 ## 哪些内容会保留
 

@@ -11,11 +11,11 @@ Reuse the signed-in Claude Desktop account on macOS, as with
 [Claude Chat](claude-chat.md):
 
 ```sh
-txcript list --from cowork_remote
-txcript view cse_YOUR_SESSION_ID --from cowork_remote
-txcript export cse_YOUR_SESSION_ID --from cowork_remote --out task.json
-txcript export 'https://claude.ai/chat/YOUR_COWORK_CHAT_UUID' --from cowork_remote --out task.json
-txcript continue cse_YOUR_SESSION_ID --from cowork_remote --with claude_code --no-resume
+seam list --from cowork_remote
+seam view cse_YOUR_SESSION_ID --from cowork_remote
+seam export cse_YOUR_SESSION_ID --from cowork_remote --out task.json
+seam export 'https://claude.ai/chat/YOUR_COWORK_CHAT_UUID' --from cowork_remote --out task.json
+seam continue cse_YOUR_SESSION_ID --from cowork_remote --with claude_code --no-resume
 ```
 
 `session_…` is accepted as an alias for `cse_…`. Full Cowork URLs, Cowork chat
@@ -32,7 +32,7 @@ Authentication has the same macOS Keychain, cookie encryption, and platform
 requirements as Claude Chat. No new login or credential environment variables
 are introduced.
 
-Aggregate local discovery, search indexing, and `txcript list` without
+Aggregate local discovery, search indexing, and `seam list` without
 `--from cowork_remote` do not contact this source. MCP listing also refuses
 cloud enumeration; `read_session` can read an explicitly selected source and
 full id. Store construction does not list sessions.

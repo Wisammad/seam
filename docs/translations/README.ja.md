@@ -33,33 +33,33 @@ txcript はエージェントのセッションを変換するライブラリで
 
 ## CLI を試す
 
-[リリース](https://github.com/skillsynchq/txcript/releases)から macOS、Linux、Windows 向けのバイナリをダウンロードするか、Rust 1.96 以降でソースからインストールしてください。
+[リリース](https://github.com/Wisammad/seam/releases)から macOS、Linux、Windows 向けのバイナリをダウンロードするか、Rust 1.96 以降でソースからインストールしてください。
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 Claude Code のセッションを探し、Codex で続けます。
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-一覧に表示された ID を指定します。一意に特定できる接頭辞でも構いません。txcript は移行先のネイティブ形式で新しいセッションを書き込み、記録された作業ディレクトリで Codex を起動します。元のセッションは保持されます。続行する前に、移行先のエージェントをインストールしてログインしてください。
+一覧に表示された ID を指定します。一意に特定できる接頭辞でも構いません。seam は移行先のネイティブ形式で新しいセッションを書き込み、記録された作業ディレクトリで Codex を起動します。元のセッションは保持されます。続行する前に、移行先のエージェントをインストールしてログインしてください。
 
 セッションは次のようにも扱えます。
 
 ```sh
-txcript query "relay bug"                # ローカルのセッション履歴を検索
-txcript view <session-id>                # ターミナルで会話を読む
-txcript crop <session-id>                # 履歴を編集・切り出して新しいコピーを作成
-txcript export <session-id> --out run.json
+seam query "relay bug"                # ローカルのセッション履歴を検索
+seam view <session-id>                # ターミナルで会話を読む
+seam crop <session-id>                # 履歴を編集・切り出して新しいコピーを作成
+seam export <session-id> --out run.json
 ```
 
-`run.json` を別のマシンに移し、`txcript continue ./run.json --with claude_code` で続けられます。プロジェクトのファイルは別途移してください。
+`run.json` を別のマシンに移し、`seam continue ./run.json --with claude_code` で続けられます。プロジェクトのファイルは別途移してください。
 
-`txcript mcp` を実行すると、MCP クライアントから過去のセッションを一覧表示・検索・閲覧できます。ツールは読み取り専用です。フィルター、メッセージ範囲、シェル連携については [CLI リファレンス](../usage.md#cli)を参照してください。
+`seam mcp` を実行すると、MCP クライアントから過去のセッションを一覧表示・検索・閲覧できます。ツールは読み取り専用です。フィルター、メッセージ範囲、シェル連携については [CLI リファレンス](../usage.md#cli)を参照してください。
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ writeFileSync("rollout.jsonl", output);
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple は推論、ツール呼び出し、結果、画像、メタデータも表現できます。`txcript export` の出力もこの形式です。
+Simple は推論、ツール呼び出し、結果、画像、メタデータも表現できます。`seam export` の出力もこの形式です。
 
 ## 引き継がれる内容
 

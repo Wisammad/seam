@@ -83,7 +83,7 @@ A minimal synthetic session:
 
 ## Continue-into / write
 
-`txcript continue --with grok_bot` mints a **new** box-harness agent on the
+`seam continue --with grok_bot` mints a **new** box-harness agent on the
 live local gateway and seeds UI history. It never launches a CLI resume
 (`--no-resume` is implied for `grok_bot`).
 
@@ -118,11 +118,11 @@ recognizes:
 Unknown keys are ignored (forward-compatible for other harnesses).
 
 ```sh
-txcript continue ./run.json --with grok_bot \
+seam continue ./run.json --with grok_bot \
   --metadata name='Relay bot' \
   --metadata description='Continued from Simple'
 
-txcript continue ./run.json --with grok_bot \
+seam continue ./run.json --with grok_bot \
   --metadata '{"name":"Relay bot","description":"from Simple","future":true}'
 ```
 

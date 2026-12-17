@@ -44,7 +44,7 @@ impl Harness for OpenCode {
 /// `OpenCode`'s export document: a session header plus its messages, in the
 /// 1.x or the 2.x shape. Only the 2.x shape is ever written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, from = "Shape")]
 pub enum Export {
     /// 1.x: each message carries its parts.
     V1 {
@@ -53,6 +53,38 @@ pub enum Export {
     },
     /// 2.x: flat messages tagged by `type` (user, assistant, idle, …).
     V2 { info: Value, messages: Vec<Value> },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Shape {
+    V1 {
+        info: Value,
+        messages: Vec<MessageRecord>,
+    },
+    V2 {
+        info: Value,
+        messages: Vec<Value>,
+    },
+}
+
+impl From<Shape> for Export {
+    fn from(shape: Shape) -> Self {
+        match shape {
+            // With no messages both shapes match; the 2.x header has
+            // `location` where the 1.x one has `directory`.
+            Shape::V1 { info, messages }
+                if messages.is_empty() && info.get("location").is_some() =>
+            {
+                Export::V2 {
+                    info,
+                    messages: Vec::new(),
+                }
+            }
+            Shape::V1 { info, messages } => Export::V1 { info, messages },
+            Shape::V2 { info, messages } => Export::V2 { info, messages },
+        }
+    }
 }
 
 impl Export {
@@ -403,8 +435,9 @@ fn parse_tool(part: &Value) -> Option<(Block, Option<Block>)> {
 // ── codec: to_common (2.x) ─────────────────────────────────────────────
 
 /// A 2.x message, by `type`. Only user and assistant turns are conversation;
-/// `idle`, `synthetic` (`OpenCode`'s own notes), `system`, `compaction`, and the
-/// `*-switched` messages are not.
+/// an `idle` only says how the turn before it ended, and `synthetic`
+/// (`OpenCode`'s own notes), `system`, `compaction`, and the `*-switched`
+/// messages are not.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum MessageV2 {
@@ -417,10 +450,13 @@ enum MessageV2 {
     Assistant {
         model: Option<ModelRef>,
         #[serde(default)]
-        content: Vec<ContentV2>,
+        content: Vec<Value>,
         finish: Option<String>,
         tokens: Option<Value>,
         time: TimeV2,
+    },
+    Idle {
+        outcome: String,
     },
     #[serde(other)]
     Other,
@@ -461,7 +497,7 @@ enum StateV2 {
     },
     Completed {
         input: Value,
-        content: Vec<ContentItem>,
+        content: Vec<Value>,
         metadata: Option<StateMeta>,
     },
     Error {
@@ -469,12 +505,6 @@ enum StateV2 {
         error: ErrorV2,
         metadata: Option<StateMeta>,
     },
-}
-
-/// A tool result item; `file` items (an image read) carry no text.
-#[derive(Deserialize)]
-struct ContentItem {
-    text: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -533,7 +563,11 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
             tokens,
             time,
         } => {
-            let pieces = content.into_iter().filter_map(|part| match part {
+            // A part that does not parse is dropped; its message survives.
+            let parts = content
+                .into_iter()
+                .filter_map(|part| serde_json::from_value::<ContentV2>(part).ok());
+            let pieces = parts.filter_map(|part| match part {
                 ContentV2::Text { text } => {
                     (!text.trim().is_empty()).then_some(Piece::Block(Block::Text { text }))
                 }
@@ -558,6 +592,17 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
                 out,
             );
         }
+        // A reply that stopped is `finish: "stop"`; the `idle` after it says
+        // whether the user interrupted it.
+        MessageV2::Idle { outcome } => {
+            if let Some(reply) = out.last_mut()
+                && outcome == "interrupted"
+                && reply.role == Role::Assistant
+                && reply.stop_reason == Some(StopReason::EndTurn)
+            {
+                reply.stop_reason = Some(StopReason::Aborted);
+            }
+        }
         MessageV2::Other => {}
     }
     Ok(())
@@ -574,9 +619,16 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
             metadata,
         } => {
             let metadata = metadata.unwrap_or_default();
-            let texts: Vec<&str> = content.iter().filter_map(|c| c.text.as_deref()).collect();
-            let result = shell_failure(&name, &texts, &metadata)
-                .unwrap_or_else(|| (false, tool_text(&name, &texts)));
+            let texts: Option<Vec<&str>> = content.iter().map(text_item).collect();
+            let result = match texts {
+                Some(texts) => {
+                    let (is_error, text) = shell_failure(&name, &texts, &metadata)
+                        .unwrap_or_else(|| (false, tool_text(&name, &texts)));
+                    (is_error, ToolOutput::Text(text))
+                }
+                // A `file` item (an image read) has no text: keep the items.
+                None => (false, ToolOutput::Json(Value::Array(content))),
+            };
             (unwrap_wrapped(input, metadata.wrapped), Some(result))
         }
         StateV2::Error {
@@ -585,7 +637,7 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
             metadata,
         } => (
             unwrap_wrapped(input, metadata.is_some_and(|m| m.wrapped)),
-            Some((true, error.message)),
+            Some((true, ToolOutput::Text(error.message))),
         ),
     };
     let (name, input) = from_native(&name, input);
@@ -593,12 +645,44 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
         id: id.clone(),
         tool: Tool::from_canonical(&name, input),
     };
-    let result = result.map(|(is_error, text)| Block::ToolResult {
+    let result = result.map(|(is_error, content)| Block::ToolResult {
         tool_use_id: id,
-        content: ToolOutput::Text(text),
+        content,
         is_error,
     });
     (call, result)
+}
+
+/// The text of a `{"type":"text"}` result item.
+fn text_item(item: &Value) -> Option<&str> {
+    (item.get("type").and_then(Value::as_str) == Some("text"))
+        .then(|| item.get("text").and_then(Value::as_str))
+        .flatten()
+}
+
+/// A result item in the shape `OpenCode` 2.x accepts (`text`, or `file` with
+/// `uri` and `mime`); an Anthropic base64 `image` block becomes a `file`.
+fn content_item(item: &Value) -> Option<Value> {
+    let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(String::from);
+    match item.get("type")?.as_str()? {
+        "text" => Some(json!({ "type": "text", "text": field(item, "text")? })),
+        "file" => {
+            let mut file =
+                json!({ "type": "file", "uri": field(item, "uri")?, "mime": field(item, "mime")? });
+            if let Some(name) = field(item, "name") {
+                file["name"] = Value::String(name);
+            }
+            Some(file)
+        }
+        "image" => {
+            let source = item.get("source")?;
+            (field(source, "type")? == "base64").then_some(())?;
+            let mime = field(source, "media_type")?;
+            let uri = format!("data:{mime};base64,{}", field(source, "data")?);
+            Some(json!({ "type": "file", "uri": uri, "mime": mime }))
+        }
+        _ => None,
+    }
 }
 
 /// Canonical text of a successful result: a `read` result is `N\tline` per
@@ -800,10 +884,12 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
     };
 
     let mut out: Vec<Value> = Vec::new();
+    let mut aborted = false;
     for (i, msg) in messages.iter().enumerate() {
         let t = msg.timestamp.timestamp_millis();
         match msg.role {
             Role::Assistant => {
+                aborted = msg.stop_reason == Some(StopReason::Aborted);
                 let content = msg
                     .content
                     .iter()
@@ -830,14 +916,15 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
                 }
                 out.push(message);
             }
-            Role::User => user_turn(&mut ids, msg, t, &mut out)?,
+            Role::User => user_turn(&mut ids, msg, t, aborted, &mut out)?,
         }
     }
     if let Some(final_message) = out.last()
         && message_type(final_message) != Some("idle")
     {
         let ended = message_type(final_message) == Some("assistant")
-            && final_message.get("finish").and_then(Value::as_str) == Some("stop");
+            && final_message.get("finish").and_then(Value::as_str) == Some("stop")
+            && last.stop_reason != Some(StopReason::Aborted);
         let end = last.timestamp.timestamp_millis();
         out.push(idle(
             &mut ids,
@@ -874,9 +961,15 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
 }
 
 /// A user turn: its text and images as one `user` message, behind an `idle`
-/// that ends the turn before it. A Codex interrupt note is an interrupted
-/// `idle` instead.
-fn user_turn(ids: &mut Ids<'_>, msg: &Message, t: i64, out: &mut Vec<Value>) -> Result<()> {
+/// that ends the turn before it (`interrupted` after an aborted reply). A
+/// Codex interrupt note is an interrupted `idle` instead.
+fn user_turn(
+    ids: &mut Ids<'_>,
+    msg: &Message,
+    t: i64,
+    aborted: bool,
+    out: &mut Vec<Value>,
+) -> Result<()> {
     let mut texts = Vec::new();
     let mut files = Vec::new();
     for block in &msg.content {
@@ -898,11 +991,15 @@ fn user_turn(ids: &mut Ids<'_>, msg: &Message, t: i64, out: &mut Vec<Value>) -> 
             Block::Thinking { .. } | Block::ToolUse { .. } | Block::ToolResult { .. } => {}
         }
     }
-    if !texts.is_empty() && texts.iter().all(|text| is_aborted_note(text)) {
+    if files.is_empty() && !texts.is_empty() && texts.iter().all(|text| is_aborted_note(text)) {
         out.push(idle(ids, "interrupted", t));
     } else if !texts.is_empty() || !files.is_empty() {
         if out.last().is_some_and(|m| message_type(m) != Some("idle")) {
-            out.push(idle(ids, "succeeded", t));
+            out.push(idle(
+                ids,
+                if aborted { "interrupted" } else { "succeeded" },
+                t,
+            ));
         }
         out.push(json!({
             "id": ids.message(t),
@@ -1008,8 +1105,15 @@ fn tool_part(
         }
     };
     let state = match tool {
+        _ if !is_error
+            && let ToolOutput::Json(Value::Array(items)) = output
+            && items.iter().any(|item| text_item(item).is_none())
+            && let Some(content) = items.iter().map(content_item).collect::<Option<Vec<_>>>() =>
+        {
+            json!({ "status": "completed", "input": input, "content": content, "metadata": metadata })
+        }
         Tool::Bash { .. } => match if is_error {
-            exit_code(&text)
+            crate::common::exit_header(&text)
         } else {
             Some((text.as_str(), 0))
         } {
@@ -1051,13 +1155,6 @@ fn tool_part(
         "time": { "created": created, "completed": at },
         "state": state,
     })
-}
-
-/// A failed Bash result's `Exit code N` header: the output after it and `N`.
-fn exit_code(text: &str) -> Option<(&str, i64)> {
-    let rest = text.strip_prefix("Exit code ")?;
-    let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
-    Some((output, code.parse().ok()?))
 }
 
 /// `path` relative to the session directory when it is inside it.
@@ -1354,9 +1451,9 @@ fn parse_finish(s: &str) -> StopReason {
 
 fn finish_str(calls: bool, r: Option<&StopReason>) -> &'static str {
     match r {
-        _ if calls => "tool-calls",
         Some(StopReason::MaxTokens) => "length",
         Some(StopReason::Error) => "error",
+        _ if calls => "tool-calls",
         // OpenCode has no spelling for the other reasons; they all collapse to
         // "stop".
         Some(
@@ -1412,7 +1509,7 @@ fn msg_timestamp(info: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
 // ── store (SQLite) ─────────────────────────────────────────────────────
 
 #[cfg(feature = "opencode")]
-pub use store::OpenCodeStore;
+pub use store::{OpenCodeStore, stamp_local_model};
 
 #[cfg(feature = "opencode")]
 mod store {
@@ -1596,9 +1693,13 @@ mod store {
             use std::io::Write;
             use std::process::{Command, Stdio};
 
-            let mut body = transcript.body.clone();
-            stamp_model(&mut body, &target_model()?)?;
-            let export = serde_json::to_string(&body)?;
+            let Export::V2 { .. } = &transcript.body else {
+                return Err(unconvertible(
+                    "OpenCode 2.x cannot import a 1.x export; convert it through Common first",
+                ));
+            };
+            require_v2()?;
+            let export = serde_json::to_string(&transcript.body)?;
             // A randomized name plus `create_new` keeps the staging file off
             // any predictable, pre-plantable path (and never follows a
             // symlink); 0600 keeps the exported transcript private in a
@@ -1616,22 +1717,24 @@ mod store {
             file.write_all(export.as_bytes())?;
             drop(file);
 
-            let mut command = Command::new("opencode");
-            command.args(["session", "import", "--standalone"]);
-            if let Some(directory) = &transcript.meta.cwd {
-                command.arg("--directory").arg(directory);
-            }
-            let output = command
-                .arg(&tmp)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| {
-                    unconvertible(format!(
-                        "running `opencode session import`: {e} (is OpenCode on PATH?)"
-                    ))
-                })?;
+            let output = crate::harness::with_cmd_shim("opencode", |program| {
+                let mut command = Command::new(program);
+                command.args(["session", "import", "--standalone"]);
+                if let Some(directory) = &transcript.meta.cwd {
+                    command.arg("--directory").arg(directory);
+                }
+                command
+                    .arg(&tmp)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .output()
+            })
+            .map_err(|e| {
+                unconvertible(format!(
+                    "running `opencode session import`: {e} (is OpenCode on PATH?)"
+                ))
+            })?;
             // The import file is left behind on failure, on purpose, for
             // debugging.
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1919,19 +2022,65 @@ mod store {
             .map(String::from)
     }
 
-    /// The model a saved session is stamped with: what `OpenCode` itself would
+    /// Give a converted session the model this machine's `OpenCode` would use
+    /// in its directory: `session import` needs one it can run.
+    ///
+    /// # Errors
+    ///
+    /// When the installed `OpenCode` is not 2.x, `opencode debug config`
+    /// cannot run or fails, no model is configured or picked, or the
+    /// document is not a 2.x export.
+    pub fn stamp_local_model(transcript: &mut Transcript<OpenCode>) -> Result<()> {
+        require_v2()?;
+        let model = target_model(transcript.meta.cwd.as_deref())?;
+        stamp_model(&mut transcript.body, &model)
+    }
+
+    /// seam writes 2.x only: 1.x has no `session import`, and its config is
+    /// one object. 2.1.4 prints `opencode v2.1.4`; 1.19.6 a bare `1.19.6`.
+    fn require_v2() -> Result<()> {
+        let output = crate::harness::with_cmd_shim("opencode", |program| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+        .map_err(|e| {
+            unconvertible(format!(
+                "running `opencode --version`: {e} (is OpenCode on PATH?)"
+            ))
+        })?;
+        let printed = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && printed.starts_with("opencode ") {
+            return Ok(());
+        }
+        Err(unconvertible(format!(
+            "writing an OpenCode session needs OpenCode 2.x; `opencode --version` printed `{}` ({})",
+            printed.trim(),
+            output.status
+        )))
+    }
+
+    /// The model a converted session is stamped with: what `OpenCode` itself would
     /// use. Its own config wins (`opencode debug config`, the last document
-    /// with a `provider/model` `model`), then the model picked last in the UI.
-    fn target_model() -> Result<ModelRef> {
-        let output = std::process::Command::new("opencode")
-            .args(["debug", "config"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| {
-                unconvertible(format!(
-                    "running `opencode debug config`: {e} (is OpenCode on PATH?)"
-                ))
-            })?;
+    /// with a `model`, read in the directory the session is imported into),
+    /// then the model picked last in the UI.
+    fn target_model(directory: Option<&str>) -> Result<ModelRef> {
+        let output = crate::harness::with_cmd_shim("opencode", |program| {
+            let mut command = std::process::Command::new(program);
+            if let Some(directory) = directory {
+                command.current_dir(directory);
+            }
+            command
+                .args(["debug", "config"])
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+        .map_err(|e| {
+            unconvertible(format!(
+                "running `opencode debug config`: {e} (is OpenCode on PATH?)"
+            ))
+        })?;
         if !output.status.success() {
             return Err(unconvertible(format!(
                 "`opencode debug config` failed ({}): {}",
@@ -1980,8 +2129,31 @@ mod store {
         entries
             .into_iter()
             .rev()
-            .find_map(|entry| entry.info?.model?.as_str().map(parse_model_ref))
+            .find_map(|entry| entry.info?.model)
+            .map(|model| match model {
+                Value::String(text) => parse_model_ref(&text),
+                // `OpenCode` 2.1.4 prints the parsed reference.
+                Value::Object(_) => {
+                    let parsed: ConfigModel = serde_json::from_value(model)?;
+                    Ok(ModelRef {
+                        id: parsed.model,
+                        provider_id: parsed.provider_id,
+                        variant: parsed.variant,
+                    })
+                }
+                other => Err(unconvertible(format!(
+                    "unrecognized model `{other}` in the OpenCode config"
+                ))),
+            })
             .transpose()
+    }
+
+    #[derive(Deserialize)]
+    struct ConfigModel {
+        #[serde(rename = "providerID")]
+        provider_id: String,
+        model: String,
+        variant: Option<String>,
     }
 
     /// `provider/model` or `provider/model#variant`, as `OpenCode` parses it.
@@ -2236,22 +2408,22 @@ mod store {
                    1778834704600,1778834704600,1778834704700);",
             )
             .unwrap();
-            // Inserted out of `seq` order on purpose.
+            // Neither insertion order nor id order is `seq` order.
             for (id, kind, seq, data) in [
                 (
-                    "msg_b",
+                    "msg_a",
                     "assistant",
                     2,
                     r#"{"agent":"build","model":{"id":"deepseek","providerID":"opencode-go"},"finish":"stop","content":[{"type":"text","text":"hi there"}],"time":{"created":1778834704540}}"#,
                 ),
                 (
-                    "msg_a",
+                    "msg_c",
                     "user",
                     1,
                     r#"{"text":"hello","files":[],"time":{"created":1778834704520}}"#,
                 ),
                 (
-                    "msg_c",
+                    "msg_b",
                     "idle",
                     3,
                     r#"{"outcome":"succeeded","time":{"created":1778834704600}}"#,
@@ -2293,7 +2465,7 @@ mod store {
             assert_eq!(info["model"]["providerID"], "opencode-go");
             assert_eq!(info["location"]["directory"], "/work");
             let ids: Vec<_> = messages.iter().map(|m| m["id"].as_str().unwrap()).collect();
-            assert_eq!(ids, ["msg_a", "msg_b", "msg_c"]);
+            assert_eq!(ids, ["msg_c", "msg_a", "msg_b"]);
             assert_eq!(messages[0]["type"], "user");
 
             let msgs = OpenCode::to_common(&native).unwrap().body;
@@ -2330,6 +2502,16 @@ mod store {
                     .is_none()
             );
             assert!(model_from_config(r#"[{"type":"document","info":{"model":"nope"}}]"#).is_err());
+            let printed = r#"[{"type":"document","path":"a","info":{"model":{"providerID":"opencode-go","model":"deepseek-v4.1-flash","variant":"fast"}}}]"#;
+            let model = model_from_config(printed).unwrap().unwrap();
+            assert_eq!(
+                (
+                    model.provider_id.as_str(),
+                    model.id.as_str(),
+                    model.variant.as_deref()
+                ),
+                ("opencode-go", "deepseek-v4.1-flash", Some("fast"))
+            );
 
             let state = r#"{"recent":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-flash"}],"favorite":[],
                 "variant":{"opencode-go/deepseek-v4.1-flash":"default"}}"#;

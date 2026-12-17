@@ -1,11 +1,11 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! `txcript query --tool-output` and the MCP `search_sessions` tool's
+//! `seam query --tool-output` and the MCP `search_sessions` tool's
 //! `tool_output` argument, end to end through the built binary.
 //!
 //! Text that only ever appeared in what a tool printed (a build error, a
 //! file's contents) used to be unreachable from both: they searched
 //! `Origin::DEFAULT`, which leaves tool output out, with no way to ask for
-//! it, while `txcript view` showed the text plainly.
+//! it, while `seam view` showed the text plainly.
 //!
 //! Every run points `HOME` and the Claude Code root at a temp dir and passes
 //! `--from claude-code`, so no real session store is ever read.

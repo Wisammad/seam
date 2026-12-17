@@ -420,16 +420,23 @@ fn opencode_keeps_the_results_of_parallel_calls_written_one_per_message() {
     assert_eq!(outputs, expected);
 
     let back = opencode::OpenCode::to_common(&native).unwrap().body;
-    let results: Vec<String> = back
-        .iter()
-        .flat_map(|m| m.content.iter())
+    let blocks = || back.iter().flat_map(|m| m.content.iter());
+    let calls: Vec<&str> = blocks()
         .filter_map(|block| match block {
-            Block::ToolResult {
-                content: ToolOutput::Text(text),
-                ..
-            } => Some(text.clone()),
+            Block::ToolUse { id, .. } => Some(id.as_str()),
             _ => None,
         })
         .collect();
-    assert_eq!(results, expected);
+    let results: Vec<(&str, String)> = blocks()
+        .filter_map(|block| match block {
+            Block::ToolResult {
+                tool_use_id,
+                content: ToolOutput::Text(text),
+                ..
+            } => Some((tool_use_id.as_str(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_ne!(calls[0], calls[1]);
+    assert_eq!(results, calls.into_iter().zip(expected).collect::<Vec<_>>());
 }

@@ -24,12 +24,15 @@ linger beside it and is then ignored):
                              their columns, not in `data`)
 ```
 
-`type` is `user`, `assistant`, `idle`, `agent-switched`, `synthetic`,
-`system`, `compaction`, `location-switched`. Messages are read in `seq`
-order. Only `user` (`text`, `files`) and `assistant` (`content`: `text`,
-`reasoning`, and `tool` parts that carry their own `state`) are conversation;
-the rest is dropped (`synthetic` is OpenCode's own "continue" note, not the
-user's words). `load` puts `id` and `type` back, so the native body is the
+`type` is `user`, `assistant`, `idle`, `agent-switched`, `model-switched`,
+`location-switched`, `synthetic`, `system`, `skill`, `shell`, `compaction`.
+Messages are read in `seq` order. Only `user` (`text`, `files`) and
+`assistant` (`content`: `text`, `reasoning`, and `tool` parts that carry their
+own `state`) are conversation; the rest is dropped (`synthetic` is OpenCode's
+own "continue" note, not the user's words), except that an `interrupted`
+`idle` after a reply that finished `stop` makes that reply aborted. A `shell` message (a command the
+user ran, with its output) is dropped too: Common has no place for a command
+the user ran. `load` puts `id` and `type` back, so the native body is the
 2.x import document `{info, messages}`.
 
 Tool names and arguments (canonical Claude name first): `Bash` is `shell`
@@ -73,9 +76,11 @@ The DB holds more than transcripts (`project`, `todo`, cost/token rollups on
 JSON text columns — the schema is relational only down to the message/part
 grain, opaque JSON below that.
 
-Discovery is one query: `session` rows where `time_archived IS NULL`, newest
-first. Since all sessions share the one file, a store `Ref` is just the
-session id. Loading a session selects its `message` rows (ordered by
+Discovery is one query: `session_v2` rows (2.x) or `session` rows (1.x)
+where `time_archived IS NULL`, newest first. Since all sessions share the one
+file, a store `Ref` is just the session id. Loading a 2.x session reads its
+`session_v2` row and its `session_message` rows in `seq` order, as described
+above. Loading a 1.x session selects its `message` rows (ordered by
 `time_created`, then id) and `part` rows (grouped by message, ordered by id),
 and assembles the same `{info, messages: [{info, parts}]}` document that
 `opencode export` emits — that export shape, not the raw rows, is txcript's
@@ -144,21 +149,28 @@ column. `from_common` never writes it.
   message per canonical assistant message with each tool result folded into
   its tool part (a `completed` state, or `error` when the tool itself failed
   or never returned), `idle` markers (`succeeded` before each later prompt and
-  at the end; `interrupted` when the transcript ends on a call or a Codex
-  `<turn_aborted>` note), agent `build`, and deterministic `ses_`/`msg_`/
+  at the end; `interrupted` after an aborted reply, or when the transcript
+  ends on a call or a Codex `<turn_aborted>` note), agent `build`, and deterministic `ses_`/`msg_`/
   `call_` ids in OpenCode's shape seeded from the source session id. Edit and
   write results are rendered as OpenCode's own boilerplate (`Edited <path>
   (1 replacement)`, `Wrote file successfully: <path>`, relative to the session
-  directory). `save` stamps the target model on `info` and every assistant
-  message, writes the document to a private temp file and runs `opencode
+  directory). seam's write path (`local::write`) stamps the target model on
+  `info` and every assistant message; `OpenCodeStore::save` writes the
+  document as given, so a direct caller supplies the model. `save` writes the
+  document to a private temp file and runs `opencode
   session import --standalone [--directory <cwd>] FILE`, which prints
   `Imported session: <id>`; any failure, including `Session already exists`
   (stderr, exit 0), is an error. The target model is what OpenCode would use:
-  the last document in `opencode debug config` with a `provider/model`
-  `model`, else the first `recent` entry of `$XDG_STATE_HOME/opencode/
+  the last document in `opencode debug config` with a `model` (a
+  `provider/model` string, or the `{providerID, model, variant}` object
+  2.1.4 prints), else the first `recent` entry of `$XDG_STATE_HOME/opencode/
   model.json` (default `~/.local/state`) with its variant; with neither,
-  `save` fails. The 1.x `opencode import` command no longer exists and is not
-  used. 2.x has no slot for images in assistant messages, so those fail the
+  the write fails. Only OpenCode 2.x is written: before any of this, `opencode
+  --version` must print `opencode v<version>` (2.x; 1.x prints a bare `1.19.6`),
+  else the write fails saying 2.x is needed. 1.x has no `session import` (1.19.6
+  offers only `session list` and `session delete`), and its `debug config` prints
+  one object, not 2.x's list of documents. The 1.x `opencode import` command is
+  not used. 2.x has no slot for images in assistant messages, so those fail the
   conversion.
 - **Delete is archive.** `delete` sets `time_archived`; rows remain and the
   session is recoverable from OpenCode's UI. Discovery filters archived rows.
@@ -191,9 +203,10 @@ column. `from_common` never writes it.
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/core/src/database/database.ts>
 - XDG data-dir resolution:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/core/src/global.ts>
-- 2.x message and session schema (`packages/schema/src/session-message.ts`,
-  `session.ts`) and import (`packages/cli/src/commands/handlers/session/import.ts`),
-  tag v2.1.4: <https://github.com/sst/opencode/tree/v2.1.4/packages>
+- 2.x message and session schema, and the `session import` handler (tag v2.1.4):
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/schema/src/session-message.ts>
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/schema/src/session.ts>
+  <https://github.com/sst/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/cli/src/commands/handlers/session/import.ts>
 - Legacy JSON `storage/` tree and its migration:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/opencode/src/storage/storage.ts>
 

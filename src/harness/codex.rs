@@ -115,12 +115,13 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
     // Code-mode `exec` calls awaiting their output: the queued call's index
     // and its script, so the output can split it into the calls it made.
     let mut exec_calls: HashMap<String, (usize, String)> = HashMap::new();
+    let typed = typed_prompts(lines);
 
     let model_for = |turn: &Option<String>, models: &HashMap<String, String>| {
         turn.as_ref().and_then(|t| models.get(t)).cloned()
     };
 
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         let ts = line
             .timestamp
             .as_deref()
@@ -255,7 +256,7 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             match role {
                                 // Setup preludes (<environment_context> etc.)
                                 // are harness scaffolding, not conversation.
-                                "user" if is_setup_message(content) => {}
+                                "user" if is_setup_message(content) && !typed.contains(&index) => {}
                                 "user" => {
                                     let blocks = parse_content_blocks(content);
                                     // An empty parse carries no turn.
@@ -363,6 +364,13 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 .unwrap_or("custom_tool")
                                 .to_string();
                             let raw_input = match payload.get("input") {
+                                // JavaScript and the patch grammar are source
+                                // text, not JSON.
+                                Some(Value::String(raw))
+                                    if matches!(raw_name.as_str(), "exec" | "apply_patch") =>
+                                {
+                                    Value::String(raw.clone())
+                                }
                                 Some(Value::String(raw)) => parse_json_string_or_raw(raw),
                                 Some(other) => other.clone(),
                                 None => Value::Object(Map::new()),
@@ -390,8 +398,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             .and_then(Value::as_str)
                             .map(String::from)
                         {
-                            // A code-mode script that maps exactly onto
-                            // the tool calls it made reads as those calls.
                             if let (Some((index, script)), Some(Value::Array(items))) =
                                 (exec_calls.remove(&call_id), payload.get("output"))
                                 && let Some(decoded) = codex_exec::split(&script, items)
@@ -506,7 +512,6 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
             };
             let (content, is_error) = match call.outcome {
                 codex_exec::Outcome::Exited { code: 0, output }
-                | codex_exec::Outcome::Running { output }
                 | codex_exec::Outcome::Text(output) => (output, false),
                 // Claude's convention, which Common follows: a failed
                 // command's result leads with its exit code.
@@ -530,6 +535,8 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
         .unzip()
 }
 
+const APPROVAL_REFUSAL: &str = "This command requires approval";
+
 /// The reason a code-mode script failed, without the wrappers Codex puts
 /// around it: `Script error:\n`, and for a command it did not start,
 /// `exec_command failed: CreateProcess { message: "Rejected(\"…\")" }`
@@ -545,7 +552,7 @@ fn failure_reason(error: &str) -> String {
         .and_then(|message| debug_unquote(message.strip_prefix("Rejected(")?.strip_suffix(')')?));
     match rejected {
         Some(text) if text.starts_with('`') && text.contains("` rejected: ") => {
-            "This command requires approval".to_string()
+            APPROVAL_REFUSAL.to_string()
         }
         Some(text) => text,
         None => error.to_string(),
@@ -645,16 +652,19 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
         last_agent_message: None,
     };
     writer.session_meta();
+    let messages = &without_user_calls(messages);
     let finals = final_answers(messages);
-    for (msg, is_final) in messages.iter().zip(finals) {
-        let prompt = msg.role == Role::User
-            && msg
-                .content
-                .iter()
-                .any(|b| !matches!(b, Block::ToolResult { .. }));
-        if prompt || writer.turn.is_none() {
+    for (i, (msg, is_final)) in messages.iter().zip(finals).enumerate() {
+        if is_prompt(msg) || writer.turn.is_none() {
             writer.end_turn(&msg.timestamp);
-            writer.start_turn(msg);
+            // The reader gives a turn's model to its last reply.
+            let model = messages[i..]
+                .iter()
+                .enumerate()
+                .take_while(|(j, m)| *j == 0 || !is_prompt(m))
+                .filter_map(|(_, m)| m.model.as_deref())
+                .last();
+            writer.start_turn(msg, model);
         }
         writer.message(msg, is_final);
     }
@@ -662,6 +672,38 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
         writer.end_turn(&last.timestamp);
     }
     writer.lines
+}
+
+/// The messages without what Codex never records: a call on a user turn (a
+/// slash command the user ran) and a result there that answers no model call.
+fn without_user_calls(messages: &[Message]) -> Vec<Message> {
+    let model_calls: HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            Block::ToolUse { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out = messages.to_vec();
+    for msg in out.iter_mut().filter(|m| m.role == Role::User) {
+        msg.content.retain(|b| match b {
+            Block::ToolUse { .. } => false,
+            Block::ToolResult { tool_use_id, .. } => model_calls.contains(tool_use_id.as_str()),
+            _ => true,
+        });
+    }
+    out.retain(|m| !m.content.is_empty());
+    out
+}
+
+fn is_prompt(msg: &Message) -> bool {
+    msg.role == Role::User
+        && msg
+            .content
+            .iter()
+            .any(|b| !matches!(b, Block::ToolResult { .. }))
 }
 
 /// Whether each message's text is the turn's final answer: an assistant
@@ -680,11 +722,7 @@ fn final_answers(messages: &[Message]) -> Vec<bool> {
                 tool_after |= calls;
             }
             Role::User => {
-                if msg
-                    .content
-                    .iter()
-                    .any(|b| !matches!(b, Block::ToolResult { .. }))
-                {
+                if is_prompt(msg) {
                     tool_after = false;
                 }
             }
@@ -718,9 +756,10 @@ enum Nested {
     /// `exec_command`: an exit-code chunk.
     Shell,
     /// `exec_command` running `nl -ba`: Claude's `N\tline` re-numbered.
-    Read,
-    /// `exec_command` running `rg`: Claude's `Found N files` header dropped.
-    Search,
+    Read { limit: Option<u64> },
+    /// `exec_command` running `rg`: Claude's `Found N files` header, which
+    /// only a Grep file list has, dropped.
+    Search { file_list: bool },
     /// `apply_patch`: `{}` on success.
     Patch,
     /// Any other nested tool: its text.
@@ -770,7 +809,7 @@ impl Writer<'_> {
         self.push(&meta.timestamp, "session_meta", payload);
     }
 
-    fn start_turn(&mut self, msg: &Message) {
+    fn start_turn(&mut self, msg: &Message, model: Option<&str>) {
         let turn_id = self.id(&format!("turn:{}", self.turns)).to_string();
         self.turns += 1;
         self.push(
@@ -787,7 +826,7 @@ impl Writer<'_> {
             "turn_id": turn_id,
             "cwd": self.meta.cwd.clone().unwrap_or_default(),
         });
-        if let Some(model) = msg.model.as_deref().or(self.meta.model.as_deref())
+        if let Some(model) = model.or(self.meta.model.as_deref())
             && let Value::Object(obj) = &mut context
         {
             obj.insert("model".into(), Value::String(model.into()));
@@ -933,7 +972,7 @@ impl Writer<'_> {
     fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {
         let call_id = self.call_id(id);
         let Some((name, args, kind)) = nested_call(tool) else {
-            // A user's slash command is no model call: keep its record.
+            // A command on an assistant turn, which no reader produces.
             let (name, input) = tool.to_canonical();
             self.push(
                 ts,
@@ -1059,7 +1098,10 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
             file_path,
             offset,
             limit,
-        } => shell(read_command(file_path, *offset, *limit), Nested::Read),
+        } => shell(
+            read_command(file_path, *offset, *limit),
+            Nested::Read { limit: *limit },
+        ),
         Tool::Write { file_path, content } => patch(apply_patch_add(file_path, content)),
         Tool::Edit {
             file_path,
@@ -1085,23 +1127,47 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
                 },
             }),
             "exec" => Some(("exec".to_string(), input.clone(), Nested::Script)),
-            "Glob" => glob_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
-            "Grep" => grep_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
-            name => Some((openai_tool_name(name), input.clone(), Nested::Plain)),
+            "write_stdin" => Some(("write_stdin".to_string(), input.clone(), Nested::Shell)),
+            "Glob" => {
+                glob_command(input).and_then(|cmd| shell(cmd, Nested::Search { file_list: false }))
+            }
+            "Grep" => {
+                let file_list = matches!(
+                    input.get("output_mode").and_then(Value::as_str),
+                    None | Some("files_with_matches")
+                );
+                grep_command(input).and_then(|cmd| shell(cmd, Nested::Search { file_list }))
+            }
+            name => Some((script_tool_name(name), input.clone(), Nested::Plain)),
         }
-        .or_else(|| Some((openai_tool_name(tool_name), input.clone(), Nested::Plain))),
+        .or_else(|| Some((script_tool_name(tool_name), input.clone(), Nested::Plain))),
+    }
+}
+
+/// A foreign tool's name as a property of the script's `tools` object:
+/// [`openai_tool_name`] keeps `-` and leading digits, which `tools.<name>`
+/// cannot spell.
+fn script_tool_name(name: &str) -> String {
+    let name = openai_tool_name(name).replace('-', "_");
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{name}")
+    } else {
+        name
     }
 }
 
 /// `nl -ba` prints a file the way Claude's Read shows it: every line
 /// numbered.
 fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
-    let path = super::shell_quote(path);
+    let path = super::shell_path(path);
     match (offset, limit) {
         (None, None) => format!("nl -ba {path}"),
         (start, limit) => {
             let start = start.unwrap_or(1).max(1);
-            let end = limit.map_or_else(|| "$".to_string(), |n| (start + n.max(1) - 1).to_string());
+            let end = limit.map_or_else(
+                || "$".to_string(),
+                |n| start.saturating_add(n.max(1) - 1).to_string(),
+            );
             format!("nl -ba {path} | sed -n '{start},{end}p'")
         }
     }
@@ -1117,7 +1183,7 @@ fn glob_command(input: &Value) -> Option<String> {
     }
     let pattern = super::shell_quote(obj.get("pattern")?.as_str()?);
     Some(match obj.get("path").and_then(Value::as_str) {
-        Some(path) => format!("rg --files -g {pattern} {}", super::shell_quote(path)),
+        Some(path) => format!("rg --files -g {pattern} {}", super::shell_path(path)),
         None => format!("rg --files -g {pattern}"),
     })
 }
@@ -1150,9 +1216,14 @@ fn grep_command(input: &Value) -> Option<String> {
             _ => return None,
         }
     }
-    cmd.push(super::shell_quote(obj.get("pattern")?.as_str()?));
+    let pattern = obj.get("pattern")?.as_str()?;
+    // rg would read a leading `-` as an option.
+    if pattern.starts_with('-') {
+        cmd.push("-e".into());
+    }
+    cmd.push(super::shell_quote(pattern));
     if let Some(path) = obj.get("path").and_then(Value::as_str) {
-        cmd.push(super::shell_quote(path));
+        cmd.push(super::shell_path(path));
     }
     let cmd = cmd.join(" ");
     Some(match head {
@@ -1174,9 +1245,17 @@ fn exec_output(
     match kind {
         Nested::Script => match output {
             ToolOutput::Json(Value::Array(items)) => items.clone(),
-            _ => vec![codex_exec::text_item(&text)],
+            // The reader joined the status header to the output; Codex reads
+            // a failure from the header standing alone as the first item.
+            _ => match script_header_end(&text) {
+                Some(end) if end < text.len() => vec![
+                    codex_exec::text_item(&text[..end]),
+                    codex_exec::text_item(&text[end..]),
+                ],
+                _ => vec![codex_exec::text_item(&text)],
+            },
         },
-        Nested::Shell | Nested::Read | Nested::Search => {
+        Nested::Shell | Nested::Read { .. } | Nested::Search { .. } => {
             let (code, out) = exit_and_output(&text, is_error);
             match code {
                 // A failure with no exit code never ran: the script raised,
@@ -1185,16 +1264,19 @@ fn exec_output(
                     codex_exec::header(true, wall),
                     codex_exec::text_item(&format!(
                         "Script error:\n{}",
-                        cmd.map_or(out.clone(), |cmd| refusal(cmd, &out))
+                        cmd.filter(|_| out == APPROVAL_REFUSAL)
+                            .map_or(out.clone(), |cmd| refusal(cmd, &out))
                     )),
                 ],
                 Some(code) => {
                     let out = match kind {
-                        Nested::Read if code == 0 => numbered_lines(&out).unwrap_or(out),
-                        Nested::Search => search_output(&out),
+                        Nested::Read { limit } if code == 0 => {
+                            numbered_lines(&out, limit).unwrap_or(out)
+                        }
+                        Nested::Search { file_list } => search_output(&out, file_list),
                         _ => out,
                     };
-                    let code = if matches!(kind, Nested::Search) && out.is_empty() {
+                    let code = if matches!(kind, Nested::Search { .. }) && out.is_empty() {
                         1
                     } else {
                         code
@@ -1240,19 +1322,17 @@ fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
     if !is_error {
         return (Some(0), text.to_string());
     }
-    let coded = text.strip_prefix("Exit code ").and_then(|rest| {
-        let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
-        Some((code.parse::<i64>().ok()?, output.to_string()))
-    });
-    match coded {
-        Some((code, output)) => (Some(code), output),
+    match crate::common::exit_header(text) {
+        Some((output, code)) => (Some(code), output.to_string()),
         None => (None, text.to_string()),
     }
 }
 
 /// Claude's Read text (`N\tline`) as `nl -ba` prints it. The empty line
-/// Claude numbers after a file's last newline is not a line to `nl`.
-fn numbered_lines(text: &str) -> Option<String> {
+/// Claude numbers after a file's last newline is not a line to `nl`; a page
+/// that filled its limit ended before the file did, so its blank last line is
+/// real.
+fn numbered_lines(text: &str, limit: Option<u64>) -> Option<String> {
     let mut lines: Vec<(u64, &str)> = text
         .split('\n')
         .map(|line| {
@@ -1260,7 +1340,8 @@ fn numbered_lines(text: &str) -> Option<String> {
             Some((n.trim_start().parse().ok()?, rest))
         })
         .collect::<Option<_>>()?;
-    if lines.len() > 1 && lines.last().is_some_and(|(_, l)| l.is_empty()) {
+    let full_page = limit.is_some_and(|limit| u64::try_from(lines.len()) == Ok(limit));
+    if lines.len() > 1 && !full_page && lines.last().is_some_and(|(_, l)| l.is_empty()) {
         lines.pop();
     }
     Some(lines.iter().fold(String::new(), |mut out, (n, l)| {
@@ -1271,15 +1352,22 @@ fn numbered_lines(text: &str) -> Option<String> {
 
 /// Claude's Grep/Glob text as rg prints it: no `Found N files` lead, and
 /// nothing at all for no match.
-fn search_output(text: &str) -> String {
+fn search_output(text: &str, file_list: bool) -> String {
     if matches!(text.trim(), "No files found" | "No matches found") {
         return String::new();
     }
     let first = text.lines().next().unwrap_or_default();
-    let found = first
-        .strip_prefix("Found ")
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(n, _)| n.parse::<u64>().is_ok());
+    let found = file_list
+        && first
+            .strip_prefix("Found ")
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(n, rest)| {
+                n.parse::<u64>().is_ok()
+                    && ["files", "file"].iter().any(|unit| {
+                        rest.strip_prefix(unit)
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(" limit: "))
+                    })
+            });
     if found {
         text.split_once('\n')
             .map_or_else(String::new, |(_, rest)| rest.to_string())
@@ -1799,184 +1887,39 @@ fn command_value_to_display(value: &Value) -> Option<String> {
     }
 }
 
-// Parser for the apply_patch envelope grammar.
-#[allow(clippy::too_many_lines)]
+/// A patch that adds one file as `Write`, one that changes one file by one
+/// hunk as `Edit` (an insert-only hunk with an empty `old_string`). Anything
+/// else, a hunk placed by a named `@@` anchor included, stays `ApplyPatch`
+/// with the paths it touches.
 fn normalize_apply_patch_input(input: Value) -> (String, Value) {
-    enum Op {
-        Add {
-            file_path: String,
-            content: String,
-        },
-        Update {
-            file_path: String,
-            old: String,
-            new: String,
-        },
-    }
-    struct Hunk {
-        old: Vec<String>,
-        new: Vec<String>,
-    }
-    enum Pending {
-        Add {
-            file_path: String,
-            lines: Vec<String>,
-        },
-        Update {
-            file_path: String,
-            hunks: Vec<Hunk>,
-            current: Option<Hunk>,
-        },
-    }
-    impl Pending {
-        fn finish(self) -> Option<Op> {
-            match self {
-                Pending::Add { file_path, lines } => Some(Op::Add {
-                    file_path,
-                    content: lines.join("\n"),
-                }),
-                Pending::Update {
-                    file_path,
-                    mut hunks,
-                    current,
-                } => {
-                    if let Some(h) = current {
-                        hunks.push(h);
-                    }
-                    // Only a single-hunk update maps onto one Edit.
-                    <[Hunk; 1]>::try_from(hunks).ok().map(|[h]| Op::Update {
-                        file_path,
-                        old: h.old.join("\n"),
-                        new: h.new.join("\n"),
-                    })
-                }
-            }
+    use crate::common::PatchFile;
+    // A non-string input is not a patch envelope; pass it through.
+    let Value::String(patch) = input else {
+        return ("ApplyPatch".to_string(), input);
+    };
+    let single =
+        crate::common::parse_patch(&patch).and_then(|files| <[PatchFile; 1]>::try_from(files).ok());
+    match &single {
+        Some([PatchFile::Add { file_path, lines }]) => (
+            "Write".to_string(),
+            json!({ "file_path": file_path, "content": lines.join("\n") }),
+        ),
+        Some([PatchFile::Update { file_path, hunks }])
+            if let [hunk] = hunks.as_slice()
+                && !hunk.anchored =>
+        {
+            (
+                "Edit".to_string(),
+                json!({ "file_path": file_path, "old_string": hunk.old.join("\n"), "new_string": hunk.new.join("\n") }),
+            )
         }
-    }
-    struct Parser {
-        ops: Vec<Op>,
-        current: Option<Pending>,
-    }
-    impl Parser {
-        /// Fold one patch line into the state; `None` means the patch does
-        /// not normalize and the caller keeps the raw envelope.
-        fn feed(&mut self, line: &str) -> Option<()> {
-            if line == "*** Begin Patch" || line == "*** End Patch" || line == "*** End of File" {
-                // Envelope framing carries no file content.
-                Some(())
-            } else if let Some(fp) = line.strip_prefix("*** Add File: ") {
-                self.flush()?;
-                self.current = Some(Pending::Add {
-                    file_path: fp.to_string(),
-                    lines: Vec::new(),
-                });
-                Some(())
-            } else if let Some(fp) = line.strip_prefix("*** Update File: ") {
-                self.flush()?;
-                self.current = Some(Pending::Update {
-                    file_path: fp.to_string(),
-                    hunks: Vec::new(),
-                    current: None,
-                });
-                Some(())
-            } else if line.starts_with("*** Delete File: ") || line.starts_with("*** Move to: ") {
-                // Deletes and moves have no Write/Edit equivalent.
-                None
-            } else {
-                match self.current.as_mut() {
-                    Some(Pending::Add { lines, .. }) => {
-                        if let Some(c) = line.strip_prefix('+') {
-                            lines.push(c.to_string());
-                        }
-                    }
-                    Some(Pending::Update { hunks, current, .. }) => {
-                        if line.starts_with("@@") {
-                            if let Some(h) = current.take() {
-                                hunks.push(h);
-                            }
-                            *current = Some(Hunk {
-                                old: Vec::new(),
-                                new: Vec::new(),
-                            });
-                        } else if let Some(h) = current.as_mut() {
-                            if let Some(c) = line.strip_prefix(' ') {
-                                h.old.push(c.to_string());
-                                h.new.push(c.to_string());
-                            } else if let Some(c) = line.strip_prefix('-') {
-                                h.old.push(c.to_string());
-                            } else if let Some(c) = line.strip_prefix('+') {
-                                h.new.push(c.to_string());
-                            }
-                        }
-                        // Update lines before the first @@ have no hunk to
-                        // join; they are envelope noise.
-                    }
-                    // Content before any file header has no home.
-                    None => {}
-                }
-                Some(())
-            }
+        _ => {
+            let files = apply_patch_file_paths(&patch);
+            (
+                "ApplyPatch".to_string(),
+                json!({ "patch": patch, "files": files }),
+            )
         }
-
-        fn flush(&mut self) -> Option<()> {
-            match self.current.take() {
-                // Nothing pending is trivially flushed.
-                None => Some(()),
-                Some(p) => {
-                    self.ops.push(p.finish()?);
-                    Some(())
-                }
-            }
-        }
-
-        fn finish(mut self) -> Option<Vec<Op>> {
-            self.flush()?;
-            Some(self.ops)
-        }
-    }
-
-    match input {
-        Value::String(patch) => {
-            let mut parser = Parser {
-                ops: Vec::new(),
-                current: None,
-            };
-            let single = patch
-                .lines()
-                .try_for_each(|line| parser.feed(line))
-                .and_then(|()| parser.finish())
-                // Only a lone Add/Update maps onto Write/Edit.
-                .and_then(|ops| <[Op; 1]>::try_from(ops).ok());
-            match single {
-                Some([Op::Add { file_path, content }]) => (
-                    "Write".to_string(),
-                    json!({ "file_path": file_path, "content": content }),
-                ),
-                Some(
-                    [
-                        Op::Update {
-                            file_path,
-                            old,
-                            new,
-                        },
-                    ],
-                ) => (
-                    "Edit".to_string(),
-                    json!({ "file_path": file_path, "old_string": old, "new_string": new }),
-                ),
-                // Multi-op, delete/move, or malformed patches keep the raw
-                // envelope with the touched paths listed.
-                None => {
-                    let files = apply_patch_file_paths(&patch);
-                    (
-                        "ApplyPatch".to_string(),
-                        json!({ "patch": patch, "files": files }),
-                    )
-                }
-            }
-        }
-        // A non-string input is not a patch envelope; pass it through.
-        other => ("ApplyPatch".to_string(), other),
     }
 }
 
@@ -2028,6 +1971,61 @@ fn parse_data_url_image(image_url: &str) -> Option<ImageSource> {
     })
 }
 
+/// The lines holding a user message that Codex also records as typed, by an
+/// event right after it (`user_message`, or a `UserMessage` item since
+/// 0.17x). Text Codex injects itself, such as `AGENTS.md`, has none.
+fn typed_prompts(lines: &[Line]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut last = None;
+    for (index, line) in lines.iter().enumerate() {
+        let payload = &line.payload;
+        if line.kind == "response_item"
+            && payload.get("type").and_then(Value::as_str) == Some("message")
+            && payload.get("role").and_then(Value::as_str) == Some("user")
+        {
+            last = payload
+                .get("content")
+                .and_then(message_text)
+                .map(|text| (index, text));
+        } else if let Some(text) = typed_text(line)
+            && let Some((message, _)) = last.take().filter(|(_, prior)| *prior == text)
+        {
+            out.insert(message);
+        }
+    }
+    out
+}
+
+fn typed_text(line: &Line) -> Option<String> {
+    let payload = &line.payload;
+    if line.kind != "event_msg" {
+        return None;
+    }
+    match payload.get("type").and_then(Value::as_str)? {
+        "user_message" => payload
+            .get("message")
+            .and_then(Value::as_str)
+            .map(String::from),
+        "item_completed" => {
+            let item = payload.get("item")?;
+            (item.get("type").and_then(Value::as_str)? == "UserMessage")
+                .then(|| message_text(item.get("content")?))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The text items of a message's content, joined as Codex joins them.
+fn message_text(content: &Value) -> Option<String> {
+    let texts: Vec<&str> = content
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect();
+    Some(texts.join("\n\n"))
+}
+
 fn is_setup_message(content: &Value) -> bool {
     // A setup message is a non-empty block array in which every block is a
     // text block whose text is setup scaffolding.
@@ -2045,10 +2043,20 @@ fn is_setup_message(content: &Value) -> bool {
     })
 }
 
+/// `# AGENTS.md instructions[ for <dir>]\n\n<INSTRUCTIONS>\n…</INSTRUCTIONS>`,
+/// the whole message, so a prompt that only quotes the heading stays.
+fn is_agents_md(text: &str) -> bool {
+    text.split_once('\n').is_some_and(|(first, rest)| {
+        (first == "# AGENTS.md instructions" || first.starts_with("# AGENTS.md instructions for "))
+            && rest.starts_with("\n<INSTRUCTIONS>\n")
+            && rest.trim_end().ends_with("</INSTRUCTIONS>")
+    })
+}
+
 fn is_setup_text(text: &str) -> bool {
     let t = text.trim_start();
     // Codex injects the project's AGENTS.md as a user message of its own.
-    t.starts_with("# AGENTS.md instructions")
+    is_agents_md(t)
         || t.starts_with("<environment_context>")
         || t.starts_with("<permissions instructions>")
         || t.starts_with("<collaboration_mode>")
@@ -2127,6 +2135,16 @@ fn parse_content_items_output(items: &[Value]) -> (ToolOutput, bool) {
                 .is_some_and(is_failed_script_header)
     });
     (content_items_output(items), is_error)
+}
+
+/// Where a leading `Script completed|failed\nWall time …\nOutput:\n`
+/// status header ends in `text`.
+fn script_header_end(text: &str) -> Option<usize> {
+    if !text.starts_with("Script completed\n") && !text.starts_with("Script failed\n") {
+        return None;
+    }
+    let end = text.find("\nOutput:\n")? + "\nOutput:\n".len();
+    (text[..end].lines().count() == 3).then_some(end)
 }
 
 /// `Script failed\nWall time <timing> seconds[ (...)]\nOutput:\n`, the

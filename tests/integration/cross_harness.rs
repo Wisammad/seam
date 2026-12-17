@@ -15,68 +15,14 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// A flat, grouping-independent fingerprint of the conversation: one line per
-/// block, in order, role-tagged, with call ids numbered by first use. Stable
-/// across harnesses that split, merge or re-mint ids. `blind_edit_results`
-/// hides an edit's result text, which Codex replaces with the `{}` `apply_patch`
-/// prints.
+/// [`super::properties::signature`], comparing a shell call by its command
+/// and a raw call by its name.
 fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut ids = std::collections::HashMap::new();
-    let mut edits = std::collections::HashSet::new();
-    let mut renumber = |id: &str| {
-        let next = ids.len() + 1;
-        ids.entry(id.to_string()).or_insert(next).to_string()
-    };
-    for msg in &t.body {
-        let role = match msg.role {
-            common::Role::User => "user",
-            common::Role::Assistant => "assistant",
-        };
-        for block in &msg.content {
-            let desc = match block {
-                common::Block::Text { text } => format!("text:{text}"),
-                common::Block::Thinking { text, .. } => format!("thinking:{text}"),
-                common::Block::ToolUse { id, tool } => {
-                    if matches!(tool, common::Tool::Edit { .. }) {
-                        edits.insert(id.clone());
-                    }
-                    let id = renumber(id);
-                    match tool {
-                        common::Tool::Edit {
-                            file_path,
-                            old_string,
-                            new_string,
-                            ..
-                        } => {
-                            format!("use:{id}:Edit:{file_path}:{old_string}->{new_string}")
-                        }
-                        common::Tool::Bash { command, .. } => format!("use:{id}:Bash:{command}"),
-                        common::Tool::Raw { tool_name, .. } => format!("use:{id}:Raw:{tool_name}"),
-                        other => format!("use:{id}:{other:?}"),
-                    }
-                }
-                common::Block::ToolResult {
-                    tool_use_id,
-                    content,
-                    is_error,
-                } => {
-                    let text = match content {
-                        _ if blind_edit_results && edits.contains(tool_use_id) => String::new(),
-                        common::ToolOutput::Text(s) => s.clone(),
-                        common::ToolOutput::Json(v) => v.to_string(),
-                    };
-                    format!("result:{}:{is_error}:{text}", renumber(tool_use_id))
-                }
-                common::Block::Image { source } => format!("image:{}", source.media_type),
-                common::Block::Artifact { artifact } => {
-                    format!("artifact:{}:{}", artifact.id, artifact.display_text())
-                }
-            };
-            out.push(format!("{role}/{desc}"));
-        }
-    }
-    out
+    super::properties::signature(t, blind_edit_results, |tool| match tool {
+        common::Tool::Bash { command, .. } => format!("Bash:{command}"),
+        common::Tool::Raw { tool_name, .. } => format!("Raw:{tool_name}"),
+        other => format!("{other:?}"),
+    })
 }
 
 /// Single-block-per-turn so every harness's grouping agrees: a user ask, an
