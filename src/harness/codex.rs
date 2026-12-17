@@ -724,8 +724,9 @@ enum Nested {
     Shell,
     /// `exec_command` running `nl -ba`: Claude's `N\tline` re-numbered.
     Read,
-    /// `exec_command` running `rg`: Claude's `Found N files` header dropped.
-    Search,
+    /// `exec_command` running `rg`: Claude's `Found N files` header, which
+    /// only a Grep file list has, dropped.
+    Search { file_list: bool },
     /// `apply_patch`: `{}` on success.
     Patch,
     /// Any other nested tool: its text.
@@ -1083,8 +1084,16 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
                 },
             }),
             "exec" => Some(("exec".to_string(), input.clone(), Nested::Script)),
-            "Glob" => glob_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
-            "Grep" => grep_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
+            "Glob" => {
+                glob_command(input).and_then(|cmd| shell(cmd, Nested::Search { file_list: false }))
+            }
+            "Grep" => {
+                let file_list = matches!(
+                    input.get("output_mode").and_then(Value::as_str),
+                    None | Some("files_with_matches")
+                );
+                grep_command(input).and_then(|cmd| shell(cmd, Nested::Search { file_list }))
+            }
             name => Some((script_tool_name(name), input.clone(), Nested::Plain)),
         }
         .or_else(|| Some((script_tool_name(tool_name), input.clone(), Nested::Plain))),
@@ -1202,7 +1211,7 @@ fn exec_output(
                 _ => vec![codex_exec::text_item(&text)],
             },
         },
-        Nested::Shell | Nested::Read | Nested::Search => {
+        Nested::Shell | Nested::Read | Nested::Search { .. } => {
             let (code, out) = exit_and_output(&text, is_error);
             match code {
                 // A failure with no exit code never ran: the script raised,
@@ -1218,10 +1227,10 @@ fn exec_output(
                 Some(code) => {
                     let out = match kind {
                         Nested::Read if code == 0 => numbered_lines(&out).unwrap_or(out),
-                        Nested::Search => search_output(&out),
+                        Nested::Search { file_list } => search_output(&out, file_list),
                         _ => out,
                     };
-                    let code = if matches!(kind, Nested::Search) && out.is_empty() {
+                    let code = if matches!(kind, Nested::Search { .. }) && out.is_empty() {
                         1
                     } else {
                         code
@@ -1294,22 +1303,22 @@ fn numbered_lines(text: &str) -> Option<String> {
 
 /// Claude's Grep/Glob text as rg prints it: no `Found N files` lead, and
 /// nothing at all for no match.
-fn search_output(text: &str) -> String {
+fn search_output(text: &str, file_list: bool) -> String {
     if matches!(text.trim(), "No files found" | "No matches found") {
         return String::new();
     }
-    // Claude's Grep heads only a file list with `Found N file(s)[ limit: …]`.
     let first = text.lines().next().unwrap_or_default();
-    let found = first
-        .strip_prefix("Found ")
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(n, rest)| {
-            n.parse::<u64>().is_ok()
-                && ["files", "file"].iter().any(|unit| {
-                    rest.strip_prefix(unit)
-                        .is_some_and(|tail| tail.is_empty() || tail.starts_with(" limit: "))
-                })
-        });
+    let found = file_list
+        && first
+            .strip_prefix("Found ")
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(n, rest)| {
+                n.parse::<u64>().is_ok()
+                    && ["files", "file"].iter().any(|unit| {
+                        rest.strip_prefix(unit)
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(" limit: "))
+                    })
+            });
     if found {
         text.split_once('\n')
             .map_or_else(String::new, |(_, rest)| rest.to_string())

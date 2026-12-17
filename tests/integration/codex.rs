@@ -964,10 +964,10 @@ fn a_content_search_keeps_a_matched_line_that_reads_like_a_count() {
             tool_name: "Grep".into(),
             input: serde_json::json!({"pattern": "Found", "output_mode": "content", "-n": false}),
         },
-        "Found 2 errors\n",
+        "Found 2 files\n",
     );
     assert!(items[1].contains(r#""exit_code":0"#), "{items:?}");
-    assert!(items[1].contains("Found 2 errors"), "{items:?}");
+    assert!(items[1].contains("Found 2 files"), "{items:?}");
 }
 
 #[test]
