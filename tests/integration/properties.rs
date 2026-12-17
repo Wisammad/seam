@@ -205,9 +205,11 @@ fn build(units: &[Unit]) -> Transcript<Common> {
 /// with call ids replaced by their 1-based order of first use. Two
 /// transcripts compare equal exactly when the same blocks appear in the same
 /// order with the same call→result pairing, regardless of how a harness
-/// groups blocks into messages or mints ids.
-fn signature(t: &Transcript<Common>) -> Vec<String> {
+/// groups blocks into messages or mints ids. `blind_edit_results` hides an
+/// edit's result text, which Codex replaces with the `{}` `apply_patch` prints.
+fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
     let mut ids = std::collections::HashMap::new();
+    let mut edits = std::collections::HashSet::new();
     let mut renumber = |id: &str| {
         let next = ids.len() + 1;
         ids.entry(id.to_string()).or_insert(next).to_string()
@@ -235,6 +237,9 @@ fn signature(t: &Transcript<Common>) -> Vec<String> {
                         } => format!("Edit:{file_path}:{old_string}->{new_string}"),
                         other => format!("{other:?}"),
                     };
+                    if matches!(tool, Tool::Edit { .. }) {
+                        edits.insert(id.clone());
+                    }
                     format!("use:{}:{desc}", renumber(id))
                 }
                 Block::ToolResult {
@@ -243,6 +248,7 @@ fn signature(t: &Transcript<Common>) -> Vec<String> {
                     is_error,
                 } => {
                     let text = match content {
+                        _ if blind_edit_results && edits.contains(tool_use_id) => String::new(),
                         ToolOutput::Text(s) => s.clone(),
                         ToolOutput::Json(v) => v.to_string(),
                     };
@@ -259,14 +265,18 @@ fn signature(t: &Transcript<Common>) -> Vec<String> {
     out
 }
 
-fn assert_fixpoint<C: Codec>(name: &str, common: &Transcript<Common>) -> Result<(), TestCaseError> {
+fn assert_fixpoint<C: Codec>(
+    name: &str,
+    common: &Transcript<Common>,
+    blind_edit_results: bool,
+) -> Result<(), TestCaseError> {
     let native = C::from_common(common)
         .map_err(|e| TestCaseError::fail(format!("{name}: from_common failed: {e}")))?;
     let back = C::to_common(&native)
         .map_err(|e| TestCaseError::fail(format!("{name}: to_common failed: {e}")))?;
     prop_assert_eq!(
-        signature(common),
-        signature(&back),
+        signature(common, blind_edit_results),
+        signature(&back, blind_edit_results),
         "{} lost conversation",
         name
     );
@@ -277,20 +287,20 @@ proptest! {
     #[test]
     fn every_codec_preserves_generated_conversations(units in arb_conversation()) {
         let common = build(&units);
-        assert_fixpoint::<claude_code::ClaudeCode>("claude_code", &common)?;
-        assert_fixpoint::<codex::Codex>("codex", &common)?;
-        assert_fixpoint::<opencode::OpenCode>("opencode", &common)?;
-        assert_fixpoint::<pi::Pi>("pi", &common)?;
-        assert_fixpoint::<campfire::Campfire>("campfire", &common)?;
-        assert_fixpoint::<cursor::Cursor>("cursor", &common)?;
-        assert_fixpoint::<cursor_desktop::CursorDesktop>("cursor_desktop", &common)?;
-        assert_fixpoint::<grok::Grok>("grok", &common)?;
-        assert_fixpoint::<grok_bot::GrokBot>("grok_bot", &common)?;
-        assert_fixpoint::<fx::Fx>("fx", &common)?;
-        assert_fixpoint::<hermes::Hermes>("hermes", &common)?;
-        assert_fixpoint::<amp::Amp>("amp", &common)?;
-        assert_fixpoint::<antigravity::Antigravity>("antigravity", &common)?;
-        assert_fixpoint::<simple::Simple>("simple", &common)?;
-        assert_fixpoint::<cowork::Cowork>("cowork", &common)?;
+        assert_fixpoint::<claude_code::ClaudeCode>("claude_code", &common, false)?;
+        assert_fixpoint::<codex::Codex>("codex", &common, true)?;
+        assert_fixpoint::<opencode::OpenCode>("opencode", &common, false)?;
+        assert_fixpoint::<pi::Pi>("pi", &common, false)?;
+        assert_fixpoint::<campfire::Campfire>("campfire", &common, false)?;
+        assert_fixpoint::<cursor::Cursor>("cursor", &common, false)?;
+        assert_fixpoint::<cursor_desktop::CursorDesktop>("cursor_desktop", &common, false)?;
+        assert_fixpoint::<grok::Grok>("grok", &common, false)?;
+        assert_fixpoint::<grok_bot::GrokBot>("grok_bot", &common, false)?;
+        assert_fixpoint::<fx::Fx>("fx", &common, false)?;
+        assert_fixpoint::<hermes::Hermes>("hermes", &common, false)?;
+        assert_fixpoint::<amp::Amp>("amp", &common, false)?;
+        assert_fixpoint::<antigravity::Antigravity>("antigravity", &common, false)?;
+        assert_fixpoint::<simple::Simple>("simple", &common, false)?;
+        assert_fixpoint::<cowork::Cowork>("cowork", &common, false)?;
     }
 }

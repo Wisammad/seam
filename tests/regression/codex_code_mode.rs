@@ -11,8 +11,10 @@ use txcript::common::{Block, ToolOutput};
 use txcript::harness::{claude_code, codex, opencode};
 use txcript::{Codec, TextCodec};
 
+// The reader only splits an exec script into canonical calls when it is plain
+// `text(await tools.x(..))` statements; control flow stays a raw `exec` call.
 const SCRIPT: &str =
-    "text(await tools.exec_command({cmd:\"cat marker.txt\",max_output_tokens:1000}));\n";
+    "for (const cmd of [\"cat marker.txt\"]) { text(await tools.exec_command({cmd})); }\n";
 const MARKER: &str = "The harbour gate code is 4471.";
 
 fn code_mode_session() -> String {
