@@ -221,7 +221,7 @@ struct Js<'a> {
     depth: usize,
 }
 
-/// serde_json's own nesting limit: deeper literals are left unread rather
+/// `serde_json`'s own nesting limit: deeper literals are left unread rather
 /// than recursed into.
 const MAX_DEPTH: usize = 128;
 
