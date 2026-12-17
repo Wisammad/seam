@@ -404,9 +404,11 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                 Block::ToolUse { id, tool } => {
                     *id = claude_tool_id(&session, id);
                     let confirmation = match &*tool {
-                        Tool::Edit { file_path, .. } | Tool::MultiEdit { file_path, .. } => Some(format!(
-                            "The file {file_path} has been updated successfully. (file state is current in your context \u{2014} no need to Read it back)"
-                        )),
+                        Tool::Edit { file_path, .. } | Tool::MultiEdit { file_path, .. } => {
+                            Some(format!(
+                                "The file {file_path} has been updated successfully. (file state is current in your context \u{2014} no need to Read it back)"
+                            ))
+                        }
                         Tool::Write { file_path, .. } => Some(format!(
                             "File created successfully at: {file_path} (file state is current in your context \u{2014} no need to Read it back)"
                         )),
@@ -423,7 +425,10 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                     is_error,
                 } => {
                     *tool_use_id = claude_tool_id(&session, tool_use_id);
-                    if let Some(text) = confirmations.get(tool_use_id.as_str()).filter(|_| !*is_error) {
+                    if let Some(text) = confirmations
+                        .get(tool_use_id.as_str())
+                        .filter(|_| !*is_error)
+                    {
                         *content = ToolOutput::Text(text.clone());
                     }
                 }
@@ -442,7 +447,11 @@ fn claude_tool_id(session: &str, id: &str) -> String {
         return id.to_string();
     }
     let seed = |salt: &str| {
-        Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("{session}:{id}:{salt}").as_bytes()).into_bytes()
+        Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{session}:{id}:{salt}").as_bytes(),
+        )
+        .into_bytes()
     };
     let tail: String = seed("a")
         .into_iter()
@@ -529,7 +538,10 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
     let mut dirs: Vec<&Path> = cwd.ancestors().filter(|d| d.parent().is_some()).collect();
     dirs.reverse();
     for dir in dirs {
-        for unsupported in [dir.join("CLAUDE.local.md"), dir.join(".claude").join("rules")] {
+        for unsupported in [
+            dir.join("CLAUDE.local.md"),
+            dir.join(".claude").join("rules"),
+        ] {
             if unsupported.exists() {
                 return Err(unconvertible(format!(
                     "{} is loaded by Claude Code at session start, and seam cannot yet write it into a converted session",
@@ -555,8 +567,14 @@ fn load_instructions(
     if out.iter().any(|loaded| loaded.path == path) {
         return Ok(());
     }
-    let content = strip_html_comments(&fs::read_to_string(path)?).trim().to_string();
-    let imports = if depth < 5 { imported_paths(path, &content) } else { Vec::new() };
+    let content = strip_html_comments(&fs::read_to_string(path)?)
+        .trim()
+        .to_string();
+    let imports = if depth < 5 {
+        imported_paths(path, &content)
+    } else {
+        Vec::new()
+    };
     out.push(Instructions {
         path: path.to_path_buf(),
         kind,
@@ -642,7 +660,14 @@ pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructi
     .to_string();
     let rendered = files
         .iter()
-        .map(|f| format!("Contents of {} ({}):\n\n{}", f.path.display(), f.kind.label(), f.content))
+        .map(|f| {
+            format!(
+                "Contents of {} ({}):\n\n{}",
+                f.path.display(),
+                f.kind.label(),
+                f.content
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut record = serde_json::json!({
@@ -664,7 +689,11 @@ pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructi
         "userType": "external",
         "sessionId": session,
     });
-    for (key, value) in [("cwd", &first.cwd), ("version", &first.version), ("gitBranch", &first.git_branch)] {
+    for (key, value) in [
+        ("cwd", &first.cwd),
+        ("version", &first.version),
+        ("gitBranch", &first.git_branch),
+    ] {
         if let Some(value) = value {
             record[key] = Value::String(value.clone());
         }

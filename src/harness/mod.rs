@@ -32,9 +32,9 @@ pub(crate) mod jsonl;
 /// single quotes.
 pub(crate) fn shell_quote(text: &str) -> String {
     if !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '@' | ':' | '+' | ','))
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '@' | ':' | '+' | ',')
+        })
     {
         text.to_string()
     } else {

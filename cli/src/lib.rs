@@ -71,7 +71,7 @@ mod view;
 pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex, opencode, pi, campfire, cursor, cursor_desktop, grok, fx, hermes, \
      amp, antigravity, simple, cowork, cowork_remote";
 
-/// The `txcript` binary's command line.
+/// The `seam` binary's command line.
 #[derive(Parser)]
 #[command(
     name = "seam",
@@ -305,7 +305,7 @@ pub struct Options {
 static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The program name for hints — whatever [`run_session`] was told, else
-/// `txcript`.
+/// `seam`.
 pub(crate) fn program() -> &'static str {
     PROGRAM.get().map_or("seam", String::as_str)
 }

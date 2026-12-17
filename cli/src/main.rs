@@ -9,7 +9,7 @@
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-/// The `txcript` command line: the library's commands plus the binary's own.
+/// The `seam` command line: the library's commands plus the binary's own.
 #[derive(Parser)]
 #[command(
     name = "seam",

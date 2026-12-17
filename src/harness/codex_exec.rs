@@ -20,8 +20,8 @@
 //! The writer side ([`script`], [`header`], [`chunk`]) renders calls the way
 //! Codex itself writes them.
 
-use std::fmt::Write as _;
 use serde_json::{Map, Number, Value, json};
+use std::fmt::Write as _;
 
 /// One nested tool call recovered from a script, with its outcome.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +92,9 @@ fn decode_statement(statement: Statement, text: &str) -> Option<Decoded> {
     let outcome = match (statement.call.name.as_str(), statement.output_field) {
         // `.output` hands back the command's text alone: no exit code.
         ("exec_command" | "write_stdin", true) => Outcome::Text(text.to_string()),
-        ("exec_command" | "write_stdin", false) => chunk_outcome(&serde_json::from_str(text).ok()?)?,
+        ("exec_command" | "write_stdin", false) => {
+            chunk_outcome(&serde_json::from_str(text).ok()?)?
+        }
         (_, true) => return None,
         (_, false) => Outcome::Text(text.to_string()),
     };
@@ -168,10 +170,7 @@ struct Statement {
 /// A script that is nothing but `text(await tools.X(literal))` statements.
 fn sequence(script: &str) -> Option<Vec<Statement>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js {
-        src: &chars,
-        at: 0,
-    };
+    let mut js = Js { src: &chars, at: 0 };
     let mut out = Vec::new();
     loop {
         js.skip(|c| c.is_whitespace() || c == ';');
@@ -204,10 +203,7 @@ fn sequence(script: &str) -> Option<Vec<Statement>> {
 /// any call's argument is not a literal: its value is unknown here.
 fn calls(script: &str) -> Option<Vec<Call>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
-    let mut js = Js {
-        src: &chars,
-        at: 0,
-    };
+    let mut js = Js { src: &chars, at: 0 };
     let mut out = Vec::new();
     while js.at < js.src.len() {
         let c = js.src[js.at];
@@ -523,7 +519,8 @@ mod tests {
 
     #[test]
     fn single_exec_command_splits_with_its_exit_code() {
-        let script = "text(await tools.exec_command({cmd:\"git status\",max_output_tokens:2000}))\n";
+        let script =
+            "text(await tools.exec_command({cmd:\"git status\",max_output_tokens:2000}))\n";
         let out = items(&[
             "Script completed\nWall time 0.2 seconds\nOutput:\n",
             r#"{"chunk_id":"c20f11","wall_time_seconds":0.1,"exit_code":1,"original_token_count":3,"output":"nope\n"}"#,
@@ -531,7 +528,10 @@ mod tests {
         let decoded = split(script, &out).unwrap_or_default();
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].name, "exec_command");
-        assert_eq!(decoded[0].args, json!({"cmd": "git status", "max_output_tokens": 2000}));
+        assert_eq!(
+            decoded[0].args,
+            json!({"cmd": "git status", "max_output_tokens": 2000})
+        );
         assert_eq!(
             decoded[0].outcome,
             Outcome::Exited {
@@ -566,7 +566,10 @@ mod tests {
             {"status": "fulfilled", "value": {"chunk_id": "2", "exit_code": 0, "output": "B"}},
         ])
         .to_string();
-        let out = items(&["Script completed\nWall time 0.1 seconds\nOutput:\n", &settled]);
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            &settled,
+        ]);
         let decoded = split(script, &out).unwrap_or_default();
         assert_eq!(
             decoded.iter().map(|d| d.args.clone()).collect::<Vec<_>>(),
@@ -580,7 +583,13 @@ mod tests {
             "Script completed\nWall time 0.1 seconds\nOutput:\n",
             r#"{"chunk_id":"1","exit_code":0,"output":"A"}"#,
         ]);
-        assert!(split("const c=\"ls\";text(await tools.exec_command({cmd:c}))", &out).is_none());
+        assert!(
+            split(
+                "const c=\"ls\";text(await tools.exec_command({cmd:c}))",
+                &out
+            )
+            .is_none()
+        );
         assert!(split("text(await tools.exec_command({cmd:`ls ${d}`}))", &out).is_none());
     }
 
@@ -590,8 +599,8 @@ mod tests {
             "Script failed\nWall time 0.1 seconds\nOutput:\n",
             "Script error:\nexec_command failed: rejected",
         ]);
-        let decoded = split("text(await tools.exec_command({cmd:\"rm -f x\"}))", &out)
-            .unwrap_or_default();
+        let decoded =
+            split("text(await tools.exec_command({cmd:\"rm -f x\"}))", &out).unwrap_or_default();
         assert_eq!(
             decoded[0].outcome,
             Outcome::Failed("Script error:\nexec_command failed: rejected".into())
@@ -602,11 +611,11 @@ mod tests {
     fn written_scripts_read_back() {
         let args = json!({"cmd": "printf 'a\\n' | \"wc\" -l", "workdir": "/tmp/x"});
         let s = script(&[("exec_command", &args)]);
-        assert_eq!(s, "text(await tools.exec_command({cmd:\"printf 'a\\\\n' | \\\"wc\\\" -l\",workdir:\"/tmp/x\"}))\n");
-        let out = vec![
-            header(false, 0.1),
-            chunk("abc123", 0.1, 0, "1\n"),
-        ];
+        assert_eq!(
+            s,
+            "text(await tools.exec_command({cmd:\"printf 'a\\\\n' | \\\"wc\\\" -l\",workdir:\"/tmp/x\"}))\n"
+        );
+        let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "1\n")];
         let decoded = split(&s, &out).unwrap_or_default();
         assert_eq!(decoded[0].args, args);
     }

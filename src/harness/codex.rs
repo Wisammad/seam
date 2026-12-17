@@ -542,9 +542,7 @@ fn failure_reason(error: &str) -> String {
         .strip_prefix("exec_command failed: CreateProcess { message: ")
         .and_then(|rest| rest.strip_suffix(" }"))
         .and_then(debug_unquote)
-        .and_then(|message| {
-            debug_unquote(message.strip_prefix("Rejected(")?.strip_suffix(')')?)
-        });
+        .and_then(|message| debug_unquote(message.strip_prefix("Rejected(")?.strip_suffix(')')?));
     match rejected {
         Some(text) if text.starts_with('`') && text.contains("` rejected: ") => {
             "This command requires approval".to_string()
@@ -892,7 +890,11 @@ impl Writer<'_> {
                 }),
             ),
             Role::Assistant => {
-                let phase = if is_final { "final_answer" } else { "commentary" };
+                let phase = if is_final {
+                    "final_answer"
+                } else {
+                    "commentary"
+                };
                 self.last_agent_message = Some(text.clone());
                 (
                     json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
@@ -998,9 +1000,9 @@ impl Writer<'_> {
     /// Codex's call id shape, `call_<32 hex>`; a foreign id maps to one
     /// derived from it, so the same session converts to the same ids.
     fn call_id(&self, id: &str) -> String {
-        let native = id
-            .strip_prefix("call_")
-            .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        let native = id.strip_prefix("call_").is_some_and(|hex| {
+            hex.len() == 32 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        });
         if native {
             id.to_string()
         } else {
@@ -1021,7 +1023,13 @@ fn text_item(role: Role, text: &str) -> Value {
 /// argument, and how its result renders. `None` for a user's slash command.
 fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
     let shell = |cmd: String, kind| Some(("exec_command".to_string(), json!({ "cmd": cmd }), kind));
-    let patch = |patch: String| Some(("apply_patch".to_string(), Value::String(patch), Nested::Patch));
+    let patch = |patch: String| {
+        Some((
+            "apply_patch".to_string(),
+            Value::String(patch),
+            Nested::Patch,
+        ))
+    };
     match tool {
         Tool::Command { .. } => None,
         Tool::Bash {
@@ -1034,7 +1042,11 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
             if let Some(dir) = workdir {
                 args.insert("workdir".into(), Value::String(dir.clone()));
             }
-            Some(("exec_command".to_string(), Value::Object(args), Nested::Shell))
+            Some((
+                "exec_command".to_string(),
+                Value::Object(args),
+                Nested::Shell,
+            ))
         }
         Tool::Read {
             file_path,
@@ -1070,13 +1082,7 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
             "Grep" => grep_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
             name => Some((openai_tool_name(name), input.clone(), Nested::Plain)),
         }
-        .or_else(|| {
-            Some((
-                openai_tool_name(tool_name),
-                input.clone(),
-                Nested::Plain,
-            ))
-        }),
+        .or_else(|| Some((openai_tool_name(tool_name), input.clone(), Nested::Plain))),
     }
 }
 
@@ -1096,7 +1102,10 @@ fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
 
 fn glob_command(input: &Value) -> Option<String> {
     let obj = input.as_object()?;
-    if obj.keys().any(|k| !matches!(k.as_str(), "pattern" | "path")) {
+    if obj
+        .keys()
+        .any(|k| !matches!(k.as_str(), "pattern" | "path"))
+    {
         return None;
     }
     let pattern = super::shell_quote(obj.get("pattern")?.as_str()?);
@@ -1178,7 +1187,11 @@ fn exec_output(
                         Nested::Search => search_output(&out),
                         _ => out,
                     };
-                    let code = if matches!(kind, Nested::Search) && out.is_empty() { 1 } else { code };
+                    let code = if matches!(kind, Nested::Search) && out.is_empty() {
+                        1
+                    } else {
+                        code
+                    };
                     vec![
                         codex_exec::header(false, wall),
                         codex_exec::chunk(chunk_id, wall, code, &out),
@@ -1194,7 +1207,10 @@ fn exec_output(
             codex_exec::text_item(&format!("Script error:\n{text}")),
         ],
         Nested::Patch | Nested::Plain => {
-            vec![codex_exec::header(false, wall), codex_exec::text_item(&text)]
+            vec![
+                codex_exec::header(false, wall),
+                codex_exec::text_item(&text),
+            ]
         }
     }
 }
@@ -1203,7 +1219,10 @@ fn exec_output(
 /// levels of Rust debug quoting, after the command as `bash -lc` ran it.
 fn refusal(cmd: &str, reason: &str) -> String {
     let quoted = format!("'{}'", cmd.replace('\'', "'\"'\"'"));
-    let rejected = format!("Rejected({:?})", format!("`/bin/bash -lc {quoted}` rejected: {reason}"));
+    let rejected = format!(
+        "Rejected({:?})",
+        format!("`/bin/bash -lc {quoted}` rejected: {reason}")
+    );
     format!("exec_command failed: CreateProcess {{ message: {rejected:?} }}")
 }
 
@@ -1255,7 +1274,8 @@ fn search_output(text: &str) -> String {
         .and_then(|rest| rest.split_once(' '))
         .is_some_and(|(n, _)| n.parse::<u64>().is_ok());
     if found {
-        text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_string())
+        text.split_once('\n')
+            .map_or_else(String::new, |(_, rest)| rest.to_string())
     } else {
         text.to_string()
     }
@@ -1288,7 +1308,6 @@ fn apply_patch_add(file_path: &str, content: &str) -> String {
     patch.push("*** End Patch".to_string());
     patch.join("\n")
 }
-
 
 /// The `OpenAI` API validates replayed function-call names with `[A-Za-z0-9_-]+`.
 /// Foreign harnesses permit broader names, so replace unsupported characters

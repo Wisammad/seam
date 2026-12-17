@@ -654,7 +654,10 @@ pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
     let mut out = Vec::new();
     let mut file: Option<File> = None;
     for line in patch.lines() {
-        if matches!(line, "*** Begin Patch" | "*** End Patch" | "*** End of File") {
+        if matches!(
+            line,
+            "*** Begin Patch" | "*** End Patch" | "*** End of File"
+        ) {
             continue;
         }
         let header = line
