@@ -232,13 +232,27 @@ impl Transcript<Common> {
     /// Each `apply_patch` call (Codex's patch envelope) whose patch only
     /// adds files and edits them by anchored hunks, as the Write and Edit
     /// calls that make the same change, for a harness without that tool.
-    /// The call's result answers each of them.
+    /// The call's result answers each of them. A patch that failed or has no
+    /// result stays whole: its one result cannot say which parts applied.
     pub fn split_patch_calls(&mut self) {
+        let succeeded: std::collections::HashSet<(usize, usize)> = block_pairs(&self.body)
+            .into_iter()
+            .filter(|&(_, (m, b))| {
+                matches!(
+                    self.body[m].content[b],
+                    crate::common::Block::ToolResult {
+                        is_error: false,
+                        ..
+                    }
+                )
+            })
+            .map(|(call, _)| call)
+            .collect();
         let mut split: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
-        for message in &mut self.body {
+        for (m, message) in self.body.iter_mut().enumerate() {
             let mut content = Vec::with_capacity(message.content.len());
-            for block in std::mem::take(&mut message.content) {
+            for (b, block) in std::mem::take(&mut message.content).into_iter().enumerate() {
                 match block {
                     crate::common::Block::ToolUse {
                         id,
@@ -249,7 +263,7 @@ impl Transcript<Common> {
                             .or(Some(&input))
                             .and_then(serde_json::Value::as_str)
                             .and_then(crate::common::patch_edits)
-                            .filter(|edits| !edits.is_empty());
+                            .filter(|edits| !edits.is_empty() && succeeded.contains(&(m, b)));
                         let Some(edits) = edits else {
                             content.push(crate::common::Block::ToolUse {
                                 id,
@@ -293,25 +307,7 @@ impl Transcript<Common> {
     /// only. A paged or truncated listing stays a read.
     pub fn directory_reads_as_listings(&mut self) {
         use crate::common::{Block, Tool, ToolOutput};
-        // Each result's call, by position: a reused id pairs a result with
-        // the latest call made under it.
-        let mut open = std::collections::HashMap::new();
-        let mut pairs = Vec::new();
-        for (m, message) in self.body.iter().enumerate() {
-            for (b, block) in message.content.iter().enumerate() {
-                match block {
-                    Block::ToolUse { id, .. } => {
-                        open.insert(id.as_str(), (m, b));
-                    }
-                    Block::ToolResult { tool_use_id, .. } => {
-                        if let Some(call) = open.remove(tool_use_id.as_str()) {
-                            pairs.push((call, (m, b)));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let pairs = block_pairs(&self.body);
         for ((cm, cb), (rm, rb)) in pairs {
             let Block::ToolUse {
                 tool:
@@ -383,6 +379,29 @@ impl Transcript<Common> {
         self.meta.model = None;
         self.meta.cli_version = None;
     }
+}
+
+/// Each tool result's call, as (message, block) positions: a reused id pairs
+/// a result with the latest call made under it.
+fn block_pairs(body: &[Message]) -> Vec<((usize, usize), (usize, usize))> {
+    let mut open = HashMap::new();
+    let mut pairs = Vec::new();
+    for (m, message) in body.iter().enumerate() {
+        for (b, block) in message.content.iter().enumerate() {
+            match block {
+                crate::common::Block::ToolUse { id, .. } => {
+                    open.insert(id.as_str(), (m, b));
+                }
+                crate::common::Block::ToolResult { tool_use_id, .. } => {
+                    if let Some(call) = open.remove(tool_use_id.as_str()) {
+                        pairs.push((call, (m, b)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pairs
 }
 
 fn tool_pairs(body: &[Message]) -> std::result::Result<Vec<(usize, usize)>, CropError> {
@@ -828,6 +847,24 @@ mod tests {
             ),
         ];
         assert_eq!(source.body, expected);
+    }
+
+    #[test]
+    fn a_failed_patch_stays_one_call() {
+        let patch = "*** Begin Patch\n*** Add File: /w/a.txt\n+a\n*** Add File: /w/b.txt\n+b\n*** End Patch\n";
+        let apply = Tool::Raw {
+            tool_name: "ApplyPatch".into(),
+            input: serde_json::Value::String(patch.into()),
+        };
+        let mut failed = result("c1", "b.txt: permission denied");
+        if let Block::ToolResult { is_error, .. } = &mut failed.content[0] {
+            *is_error = true;
+        }
+        let mut source = transcript(vec![call("c1", apply.clone()), failed.clone()]);
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body, [call("c1", apply), failed]);
     }
 
     #[test]
