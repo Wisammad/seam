@@ -1597,7 +1597,7 @@ mod store {
             use std::process::{Command, Stdio};
 
             let mut body = transcript.body.clone();
-            stamp_model(&mut body, &target_model()?)?;
+            stamp_model(&mut body, &target_model(transcript.meta.cwd.as_deref())?)?;
             let export = serde_json::to_string(&body)?;
             // A randomized name plus `create_new` keeps the staging file off
             // any predictable, pre-plantable path (and never follows a
@@ -1921,9 +1921,14 @@ mod store {
 
     /// The model a saved session is stamped with: what `OpenCode` itself would
     /// use. Its own config wins (`opencode debug config`, the last document
-    /// with a `provider/model` `model`), then the model picked last in the UI.
-    fn target_model() -> Result<ModelRef> {
-        let output = std::process::Command::new("opencode")
+    /// with a `provider/model` `model`, read in the directory the session is
+    /// imported into), then the model picked last in the UI.
+    fn target_model(directory: Option<&str>) -> Result<ModelRef> {
+        let mut command = std::process::Command::new("opencode");
+        if let Some(directory) = directory {
+            command.current_dir(directory);
+        }
+        let output = command
             .args(["debug", "config"])
             .stdin(std::process::Stdio::null())
             .output()

@@ -122,15 +122,15 @@ fn a_copy_into_pi_keeps_its_reasoning() {
     assert!(written_text(&env.dir("pi")).contains("PLAIN-REASONING"));
 }
 
-/// A `TRANSCRIPT_<HARNESS>_RESUME_CMD` naming a fake CLI that prints
-/// `version` for `--version`.
+/// A fake CLI in `bin` running the shell `script`; returns the
+/// `TRANSCRIPT_<HARNESS>_RESUME_CMD` that names it with `args`.
 #[cfg(unix)]
-fn fake_cli(env: &Env, name: &str, version: &str, args: &str) -> String {
+fn fake_cli(env: &Env, name: &str, script: &str, args: &str) -> String {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = env.dir("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake = bin.join(name);
-    fs::write(&fake, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+    fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     format!("{} {args}", fake.display())
 }
@@ -139,7 +139,7 @@ fn fake_cli(env: &Env, name: &str, version: &str, args: &str) -> String {
 #[test]
 fn the_version_stamp_asks_the_binary_the_resume_command_names() {
     let env = Env::new();
-    let template = fake_cli(&env, "fake-codex", "codex-cli 9.9.9", "resume {id}");
+    let template = fake_cli(&env, "fake-codex", "echo 'codex-cli 9.9.9'", "resume {id}");
     let (ok, out) = env.run(
         &["continue", ID, "--from", "claude-code", "--with", "codex"],
         &[("TRANSCRIPT_CODEX_RESUME_CMD", &template)],
@@ -178,7 +178,7 @@ fn a_copy_into_claude_code_records_its_startup_instructions_after_the_first_prom
     let template = fake_cli(
         &env,
         "fake-claude",
-        "2.1.351 (Claude Code)",
+        "echo '2.1.351 (Claude Code)'",
         "--resume {id}",
     );
     let (ok, out) = env.run(
@@ -215,4 +215,37 @@ fn a_copy_into_claude_code_records_its_startup_instructions_after_the_first_prom
         .map(|f| f["content"].as_str().unwrap())
         .collect();
     assert_eq!(contents, ["USER-RULES", "PROJECT-RULES"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_into_opencode_takes_the_model_its_project_configures() {
+    let env = Env::new();
+    let script = "case \"$1 $2\" in\n\
+        \"debug config\") printf '[{\"type\":\"document\",\"path\":\"c\",\"info\":{\"model\":\"p/%s\"}}]' \"$(basename \"$PWD\")\" ;;\n\
+        \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; echo 'Imported session: ses_fake' ;;\n\
+        *) exit 1 ;;\n\
+        esac";
+    fake_cli(&env, "opencode", script, "");
+    let bin = env.dir("bin");
+    let imported = env.dir("imported.json");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let (ok, out) = env.run(
+        &[
+            "continue",
+            ID,
+            "--from",
+            "claude-code",
+            "--with",
+            "opencode",
+        ],
+        &[
+            ("PATH", &path),
+            ("IMPORTED", &imported.display().to_string()),
+        ],
+    );
+    assert!(ok, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
+    assert_eq!(doc["info"]["model"]["id"], "project");
 }
