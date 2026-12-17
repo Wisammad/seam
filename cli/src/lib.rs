@@ -2052,6 +2052,13 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         .arg("--version")
         .output()
         .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`{bin} --version` failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     text.split_whitespace()
         .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))

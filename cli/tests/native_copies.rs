@@ -146,7 +146,12 @@ fn fake_cli(env: &Env, name: &str, script: &str, args: &str) -> String {
 #[test]
 fn the_version_stamp_asks_the_binary_the_resume_command_names() {
     let env = Env::new();
-    let template = fake_cli(&env, "fake-codex", "echo 'codex-cli 9.9.9'", "resume {id}");
+    let template = fake_cli(
+        &env,
+        "fake-codex",
+        "[ \"$*\" = --version ] && echo 'codex-cli 9.9.9'",
+        "resume {id}",
+    );
     let (ok, out) = env.run(
         &["continue", ID, "--from", "claude-code", "--with", "codex"],
         &[("TRANSCRIPT_CODEX_RESUME_CMD", &template)],
@@ -255,4 +260,22 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
     assert_eq!(doc["info"]["model"]["id"], "project");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_version_command_that_fails_stamps_nothing() {
+    let env = Env::new();
+    let template = fake_cli(
+        &env,
+        "fake-codex",
+        "echo 'codex-cli 9.9.9'; exit 3",
+        "resume {id}",
+    );
+    let (ok, out) = env.run(
+        &["continue", ID, "--from", "claude-code", "--with", "codex"],
+        &[("TRANSCRIPT_CODEX_RESUME_CMD", &template)],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("--version` failed"), "{out}");
 }
