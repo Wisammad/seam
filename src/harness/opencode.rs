@@ -2034,8 +2034,31 @@ mod store {
         entries
             .into_iter()
             .rev()
-            .find_map(|entry| entry.info?.model?.as_str().map(parse_model_ref))
+            .find_map(|entry| entry.info?.model)
+            .map(|model| match model {
+                Value::String(text) => parse_model_ref(&text),
+                // `OpenCode` 2.1.4 prints the parsed reference.
+                Value::Object(_) => {
+                    let parsed: ConfigModel = serde_json::from_value(model)?;
+                    Ok(ModelRef {
+                        id: parsed.model,
+                        provider_id: parsed.provider_id,
+                        variant: parsed.variant,
+                    })
+                }
+                other => Err(unconvertible(format!(
+                    "unrecognized model `{other}` in the OpenCode config"
+                ))),
+            })
             .transpose()
+    }
+
+    #[derive(Deserialize)]
+    struct ConfigModel {
+        #[serde(rename = "providerID")]
+        provider_id: String,
+        model: String,
+        variant: Option<String>,
     }
 
     /// `provider/model` or `provider/model#variant`, as `OpenCode` parses it.
@@ -2384,6 +2407,16 @@ mod store {
                     .is_none()
             );
             assert!(model_from_config(r#"[{"type":"document","info":{"model":"nope"}}]"#).is_err());
+            let printed = r#"[{"type":"document","path":"a","info":{"model":{"providerID":"opencode-go","model":"deepseek-v4.1-flash","variant":"fast"}}}]"#;
+            let model = model_from_config(printed).unwrap().unwrap();
+            assert_eq!(
+                (
+                    model.provider_id.as_str(),
+                    model.id.as_str(),
+                    model.variant.as_deref()
+                ),
+                ("opencode-go", "deepseek-v4.1-flash", Some("fast"))
+            );
 
             let state = r#"{"recent":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-flash"}],"favorite":[],
                 "variant":{"opencode-go/deepseek-v4.1-flash":"default"}}"#;
