@@ -1069,3 +1069,39 @@ fn a_model_switch_between_turns_survives_a_round_trip() {
     assert_eq!(models[4], Some("gpt-5.2-codex"));
     assert_eq!(models.last(), Some(&Some("gpt-5.5")));
 }
+
+#[test]
+fn a_command_that_never_started_keeps_its_reason() {
+    for reason in [
+        "working directory does not exist",
+        "This command requires approval",
+    ] {
+        let mut common = sample_common();
+        common.body[2].content = vec![common::Block::ToolUse {
+            id: "call-x".into(),
+            tool: common::Tool::Bash {
+                command: "ls".into(),
+                workdir: None,
+                timeout_ms: None,
+                description: None,
+                run_in_background: false,
+            },
+        }];
+        common.body[3].content = vec![common::Block::ToolResult {
+            tool_use_id: "call-x".into(),
+            content: common::ToolOutput::Text(reason.into()),
+            is_error: true,
+        }];
+        let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+        let common::Block::ToolResult {
+            content, is_error, ..
+        } = &back.body[3].content[0]
+        else {
+            panic!("not a result");
+        };
+        assert_eq!(
+            (content, *is_error),
+            (&common::ToolOutput::Text(reason.into()), true)
+        );
+    }
+}

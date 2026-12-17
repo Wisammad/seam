@@ -527,6 +527,8 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
         .unzip()
 }
 
+const APPROVAL_REFUSAL: &str = "This command requires approval";
+
 /// The reason a code-mode script failed, without the wrappers Codex puts
 /// around it: `Script error:\n`, and for a command it did not start,
 /// `exec_command failed: CreateProcess { message: "Rejected(\"…\")" }`
@@ -542,7 +544,7 @@ fn failure_reason(error: &str) -> String {
         .and_then(|message| debug_unquote(message.strip_prefix("Rejected(")?.strip_suffix(')')?));
     match rejected {
         Some(text) if text.starts_with('`') && text.contains("` rejected: ") => {
-            "This command requires approval".to_string()
+            APPROVAL_REFUSAL.to_string()
         }
         Some(text) => text,
         None => error.to_string(),
@@ -1209,7 +1211,8 @@ fn exec_output(
                     codex_exec::header(true, wall),
                     codex_exec::text_item(&format!(
                         "Script error:\n{}",
-                        cmd.map_or(out.clone(), |cmd| refusal(cmd, &out))
+                        cmd.filter(|_| out == APPROVAL_REFUSAL)
+                            .map_or(out.clone(), |cmd| refusal(cmd, &out))
                     )),
                 ],
                 Some(code) => {
