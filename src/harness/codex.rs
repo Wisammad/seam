@@ -906,10 +906,8 @@ impl Writer<'_> {
         }
     }
 
-    /// Write the message items gathered so far, and the `user_message` or
-    /// `agent_message` event an interactive Codex logs beside each, in its
-    /// order: the user's item first, an agent's event first. Its TUI redraws
-    /// a resumed session from these events.
+    /// Codex's TUI redraws a resumed session from the events it logs beside
+    /// each message item, in its order.
     fn flush(&mut self, msg: &Message, content: &mut Vec<Value>, is_final: bool) {
         if content.is_empty() {
             return;
@@ -922,6 +920,11 @@ impl Writer<'_> {
         let text = text.join("\n\n");
         match msg.role {
             Role::User => {
+                let images: Vec<&Value> = items
+                    .iter()
+                    .filter(|item| item["type"] == "input_image")
+                    .map(|item| &item["image_url"])
+                    .collect();
                 self.push(
                     &msg.timestamp,
                     "response_item",
@@ -935,7 +938,7 @@ impl Writer<'_> {
                         "type": "user_message",
                         "client_id": client,
                         "message": text,
-                        "images": [],
+                        "images": images,
                         "local_images": [],
                         "audio": [],
                         "local_audio": [],

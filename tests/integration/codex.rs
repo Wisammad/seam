@@ -505,6 +505,15 @@ fn from_common_preserves_interleaved_block_ordering() {
         .as_str()
         .unwrap();
     assert_eq!(second_text, "Directory check completed.");
+
+    for (at, text) in [
+        (3, "Checking the directory first."),
+        (6, "Directory check completed."),
+    ] {
+        assert_eq!(native.body[at].payload["message"], text);
+        assert_eq!(native.body[at].payload["phase"], "commentary");
+        assert_eq!(native.body[at + 1].payload["phase"], "commentary");
+    }
 }
 
 #[test]
@@ -1055,6 +1064,30 @@ fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
 }
 
 #[test]
+fn a_written_image_prompt_shows_its_image_on_redraw() {
+    let mut common = sample_common();
+    common.body[0].content = vec![common::Block::Image {
+        source: common::ImageSource {
+            source_type: "base64".into(),
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+        },
+    }];
+    let native = codex::Codex::from_common(&common).unwrap();
+    let event = native
+        .body
+        .iter()
+        .find(|line| line.payload["type"] == "user_message")
+        .unwrap();
+    assert_eq!(
+        event.payload["images"],
+        serde_json::json!(["data:image/png;base64,iVBORw0K"])
+    );
+    let back = codex::Codex::to_common(&native).unwrap();
+    assert_eq!(back.body[0].content, common.body[0].content);
+}
+
+#[test]
 fn a_written_prompt_is_followed_by_its_event_and_reads_back() {
     let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
     let mut common = sample_common();
@@ -1077,6 +1110,9 @@ fn a_written_prompt_is_followed_by_its_event_and_reads_back() {
         .position(|k| k == "response_item/message")
         .unwrap();
     assert_eq!(kinds[prompt + 1], "event_msg/user_message", "{kinds:?}");
+    let event: serde_json::Value =
+        serde_json::from_str(text.lines().nth(prompt + 1).unwrap()).unwrap();
+    assert_eq!(event["payload"]["message"], block);
     let back = codex::Codex::to_common(&native).unwrap();
     assert_eq!(back.body[0].content, common.body[0].content);
 }
