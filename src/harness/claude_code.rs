@@ -387,9 +387,6 @@ fn response_message_ids(session_id: &str, messages: &[Message]) -> Vec<Option<St
     ids
 }
 
-/// Claude Code's native artifact is a normal `Artifact` tool call followed
-/// by a tool result. Lower path-backed Common artifacts into that observed
-/// shape while leaving the rest of the serializer unchanged.
 /// Calls from other harnesses, as Claude Code makes them: `toolu_` ids, a
 /// shell call's working directory as a `cd`, and a successful file edit
 /// answered with Claude Code's own confirmation (the source harness's
@@ -476,7 +473,7 @@ fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
             let command = if cwd == Some(dir.as_str()) {
                 command
             } else {
-                format!("cd {} && {command}", super::shell_quote(&dir))
+                format!("cd {} && {{ {command}\n}}", super::shell_quote(&dir))
             };
             Tool::Bash {
                 command,
@@ -717,6 +714,9 @@ pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructi
     records.insert(index + 1, Record::Other(record));
 }
 
+/// Claude Code's native artifact is a normal `Artifact` tool call followed
+/// by a tool result. Lower path-backed Common artifacts into that observed
+/// shape while leaving the rest of the serializer unchanged.
 fn lower_artifact_messages(messages: &[Message]) -> Vec<Message> {
     let mut lowered = Vec::with_capacity(messages.len());
     for message in messages {
@@ -2087,5 +2087,27 @@ mod team_lead_prefix_tests {
             matches!(&record, Record::User(e) if e.team_name.as_deref() == Some("session-35838766") && e.agent_name.as_deref() == Some("tr-ru"))
         );
         assert_eq!(Value::from(record), value);
+    }
+}
+
+#[cfg(test)]
+mod shell_in_cwd_tests {
+    #![allow(clippy::panic)]
+
+    use super::{Tool, shell_in_cwd};
+
+    #[test]
+    fn every_branch_of_the_command_runs_only_inside_its_directory() {
+        let tool = Tool::Bash {
+            command: "a || b # note".into(),
+            workdir: Some("/work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd /work && { a || b # note\n}");
     }
 }
