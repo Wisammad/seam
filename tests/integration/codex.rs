@@ -1208,3 +1208,21 @@ fn a_blank_context_line_stays_in_the_edit() {
         ("old\n", "\nnew")
     );
 }
+
+#[test]
+fn a_script_that_is_a_json_literal_is_written_back_unchanged() {
+    let script = r#"\"x\""#;
+    let exec = format!(
+        r#"{{"timestamp":"2026-04-01T00:00:06Z","type":"response_item","payload":{{"type":"custom_tool_call","status":"completed","call_id":"call-exec","name":"exec","input":"{script}"}}}}"#
+    );
+    let output = r#"{"timestamp":"2026-04-01T00:00:07Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-exec","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"}]}}"#;
+    let mut lines: Vec<String> = exercise_rollout().lines().map(String::from).collect();
+    lines.splice(6..8, [exec, output.to_string()]);
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rollout-x.jsonl");
+    std::fs::write(&src, lines.join("\n")).unwrap();
+    let common =
+        codex::Codex::to_common(&codex::CodexStore::new(dir.path()).load(&src).unwrap()).unwrap();
+    let native = codex::Codex::from_common(&common).unwrap();
+    assert_eq!(exec_scripts(&native)[1], "\"x\"");
+}

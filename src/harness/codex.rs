@@ -363,6 +363,13 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 .unwrap_or("custom_tool")
                                 .to_string();
                             let raw_input = match payload.get("input") {
+                                // JavaScript and the patch grammar are source
+                                // text, not JSON.
+                                Some(Value::String(raw))
+                                    if matches!(raw_name.as_str(), "exec" | "apply_patch") =>
+                                {
+                                    Value::String(raw.clone())
+                                }
                                 Some(Value::String(raw)) => parse_json_string_or_raw(raw),
                                 Some(other) => other.clone(),
                                 None => Value::Object(Map::new()),
