@@ -2048,10 +2048,12 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let (bin, _) = local::resume_command(target, "");
-    let output = std::process::Command::new(&bin)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
+    let output = txcript::harness::with_cmd_shim(&bin, |program| {
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+    })
+    .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "`{bin} --version` failed ({}): {}",
@@ -2294,31 +2296,22 @@ fn handoff(
     workdir: Option<&std::path::Path>,
     stdin: Option<std::fs::File>,
 ) -> Result<ExitCode, String> {
-    // The `.cmd` retry below needs its own handle; take it before the first
-    // spawn consumes `stdin`.
+    // The `.cmd` retry needs its own handle; take it before the first spawn
+    // consumes `stdin`.
     let retry_stdin = stdin.as_ref().and_then(|f| f.try_clone().ok());
-    let spawn = |program: &str, stdin: Option<std::fs::File>| {
+    let mut stdins = [stdin, retry_stdin].into_iter();
+    let status = txcript::harness::with_cmd_shim(bin, |program| {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
         }
-        if let Some(stdin) = stdin {
+        if let Some(stdin) = stdins.next().flatten() {
             cmd.stdin(stdin);
         }
         cmd.status()
-    };
-    let status = match spawn(bin, stdin) {
-        Ok(status) => status,
-        // npm-installed harnesses are `.cmd` shims on Windows, which
-        // CreateProcess won't resolve from the bare name; the explicit
-        // extension makes std route the launch through cmd.exe.
-        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
-            spawn(&format!("{bin}.cmd"), retry_stdin)
-                .map_err(|_| format!("failed to launch `{bin}`: {e} (is it on PATH?)"))?
-        }
-        Err(e) => return Err(format!("failed to launch `{bin}`: {e} (is it on PATH?)")),
-    };
+    })
+    .map_err(|e| format!("failed to launch `{bin}`: {e} (is it on PATH?)"))?;
     Ok(match status.code() {
         // `ExitCode` is u8-wide; a child code outside 0..=255 still reports
         // failure, just not the exact value.

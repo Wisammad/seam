@@ -1653,22 +1653,24 @@ mod store {
             file.write_all(export.as_bytes())?;
             drop(file);
 
-            let mut command = Command::new("opencode");
-            command.args(["session", "import", "--standalone"]);
-            if let Some(directory) = &transcript.meta.cwd {
-                command.arg("--directory").arg(directory);
-            }
-            let output = command
-                .arg(&tmp)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| {
-                    unconvertible(format!(
-                        "running `opencode session import`: {e} (is OpenCode on PATH?)"
-                    ))
-                })?;
+            let output = crate::harness::with_cmd_shim("opencode", |program| {
+                let mut command = Command::new(program);
+                command.args(["session", "import", "--standalone"]);
+                if let Some(directory) = &transcript.meta.cwd {
+                    command.arg("--directory").arg(directory);
+                }
+                command
+                    .arg(&tmp)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .output()
+            })
+            .map_err(|e| {
+                unconvertible(format!(
+                    "running `opencode session import`: {e} (is OpenCode on PATH?)"
+                ))
+            })?;
             // The import file is left behind on failure, on purpose, for
             // debugging.
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1973,19 +1975,21 @@ mod store {
     /// with a `model`, read in the directory the session is imported into),
     /// then the model picked last in the UI.
     fn target_model(directory: Option<&str>) -> Result<ModelRef> {
-        let mut command = std::process::Command::new("opencode");
-        if let Some(directory) = directory {
-            command.current_dir(directory);
-        }
-        let output = command
-            .args(["debug", "config"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| {
-                unconvertible(format!(
-                    "running `opencode debug config`: {e} (is OpenCode on PATH?)"
-                ))
-            })?;
+        let output = crate::harness::with_cmd_shim("opencode", |program| {
+            let mut command = std::process::Command::new(program);
+            if let Some(directory) = directory {
+                command.current_dir(directory);
+            }
+            command
+                .args(["debug", "config"])
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+        .map_err(|e| {
+            unconvertible(format!(
+                "running `opencode debug config`: {e} (is OpenCode on PATH?)"
+            ))
+        })?;
         if !output.status.success() {
             return Err(unconvertible(format!(
                 "`opencode debug config` failed ({}): {}",
