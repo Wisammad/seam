@@ -6,7 +6,7 @@
 
 When `continue` or `crop` writes another agent's session into Claude Code, Codex or OpenCode (other targets keep what they can hold):
 
-- **Reasoning**, including reasoning kept in the crop editor. Claude's thinking is signed for Claude, Codex's reasoning is encrypted for OpenAI models, and OpenCode's plain reasoning was written by its own model. No other agent would have produced any of them, so they are dropped.
+- **Reasoning**, including reasoning kept in the crop editor. Claude's thinking is signed for Claude, Codex's reasoning is encrypted for OpenAI models, and OpenCode's plain reasoning was written by its own model. No other agent would have produced any of them, so they are dropped, even where the target has a place for plain reasoning text (Codex's reasoning summary).
 - **Per-message models, token usage and the source CLI version.** A Claude Code or Codex session written into the agent's own store carries the installed version of the target CLI instead (`claude --version`, `codex --version`), and conversion fails if that CLI cannot be run. With `--out`, no version is written.
 
 ## Calls with no exact counterpart
