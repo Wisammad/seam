@@ -1027,3 +1027,19 @@ fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
         }]
     );
 }
+
+#[test]
+fn a_model_switch_between_turns_survives_a_round_trip() {
+    let mut common = sample_common();
+    let mut second_prompt = common.body[0].clone();
+    second_prompt.timestamp = ts("2026-01-02T03:04:11.000Z");
+    let mut second_reply = common.body[4].clone();
+    second_reply.timestamp = ts("2026-01-02T03:04:12.000Z");
+    second_reply.model = Some("gpt-5.5".into());
+    second_reply.usage = None;
+    common.body.extend([second_prompt, second_reply]);
+    let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+    let models: Vec<Option<&str>> = back.body.iter().map(|m| m.model.as_deref()).collect();
+    assert_eq!(models[4], Some("gpt-5.2-codex"));
+    assert_eq!(models.last(), Some(&Some("gpt-5.5")));
+}

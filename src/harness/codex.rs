@@ -645,15 +645,17 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
     };
     writer.session_meta();
     let finals = final_answers(messages);
-    for (msg, is_final) in messages.iter().zip(finals) {
-        let prompt = msg.role == Role::User
-            && msg
-                .content
-                .iter()
-                .any(|b| !matches!(b, Block::ToolResult { .. }));
-        if prompt || writer.turn.is_none() {
+    for (i, (msg, is_final)) in messages.iter().zip(finals).enumerate() {
+        if is_prompt(msg) || writer.turn.is_none() {
             writer.end_turn(&msg.timestamp);
-            writer.start_turn(msg);
+            // The reader gives a turn's model to its last reply.
+            let model = messages[i..]
+                .iter()
+                .enumerate()
+                .take_while(|(j, m)| *j == 0 || !is_prompt(m))
+                .filter_map(|(_, m)| m.model.as_deref())
+                .last();
+            writer.start_turn(msg, model);
         }
         writer.message(msg, is_final);
     }
@@ -661,6 +663,14 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
         writer.end_turn(&last.timestamp);
     }
     writer.lines
+}
+
+fn is_prompt(msg: &Message) -> bool {
+    msg.role == Role::User
+        && msg
+            .content
+            .iter()
+            .any(|b| !matches!(b, Block::ToolResult { .. }))
 }
 
 /// Whether each message's text is the turn's final answer: an assistant
@@ -769,7 +779,7 @@ impl Writer<'_> {
         self.push(&meta.timestamp, "session_meta", payload);
     }
 
-    fn start_turn(&mut self, msg: &Message) {
+    fn start_turn(&mut self, msg: &Message, model: Option<&str>) {
         let turn_id = self.id(&format!("turn:{}", self.turns)).to_string();
         self.turns += 1;
         self.push(
@@ -786,7 +796,7 @@ impl Writer<'_> {
             "turn_id": turn_id,
             "cwd": self.meta.cwd.clone().unwrap_or_default(),
         });
-        if let Some(model) = msg.model.as_deref().or(self.meta.model.as_deref())
+        if let Some(model) = model.or(self.meta.model.as_deref())
             && let Value::Object(obj) = &mut context
         {
             obj.insert("model".into(), Value::String(model.into()));
