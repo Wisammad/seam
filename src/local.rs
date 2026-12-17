@@ -937,14 +937,15 @@ fn write_claude_code(
         Some(dir) => claude_code::ClaudeStore::new(dir.to_path_buf()),
         None => required(claude_code::ClaudeStore::default_root())?,
     };
+    let files = match (startup_instructions, &common.meta.cwd, store.root.parent()) {
+        (true, Some(cwd), Some(config_dir)) => {
+            claude_code::startup_instructions(config_dir, Path::new(cwd))?
+        }
+        _ => Vec::new(),
+    };
     let prepared = materialize_artifacts_for_claude_code(common, &store.root)?;
     let mut native = claude_code::ClaudeCode::from_common(&prepared)?;
-    if startup_instructions
-        && let (Some(cwd), Some(config_dir)) = (&common.meta.cwd, store.root.parent())
-    {
-        let files = claude_code::startup_instructions(config_dir, Path::new(cwd))?;
-        claude_code::insert_startup_instructions(&mut native.body, &files);
-    }
+    claude_code::insert_startup_instructions(&mut native.body, &files);
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,

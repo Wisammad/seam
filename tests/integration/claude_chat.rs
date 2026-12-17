@@ -307,3 +307,38 @@ fn aliases_do_not_steal_claude_from_claude_code() {
         HarnessId::ClaudeChat
     );
 }
+
+#[test]
+fn a_refused_claude_code_copy_writes_no_artifact_files() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("CLAUDE.local.md"), "local").unwrap();
+    let mut common = claude_chat::ClaudeChat::to_common(&native()).unwrap();
+    common.meta.cwd = Some(project.display().to_string());
+    common.body.push(common::Message {
+        role: common::Role::Assistant,
+        content: vec![common::Block::Artifact {
+            artifact: common::Artifact {
+                id: "artifact-file".to_string(),
+                name: "notes.txt".to_string(),
+                source: common::ArtifactSource::Base64 {
+                    data: "bm90ZXM=".to_string(),
+                    media_type: Some("text/plain".to_string()),
+                },
+            },
+        }],
+        timestamp: common.meta.timestamp,
+        model: None,
+        stop_reason: None,
+        usage: None,
+    });
+    let projects = home.path().join(".claude").join("projects");
+    let opts = txcript::local::WriteOpts {
+        root: Some(&projects),
+        metadata: None,
+        startup_instructions: true,
+    };
+    assert!(txcript::local::write_with(HarnessId::ClaudeCode, &common, opts).is_err());
+    assert!(!projects.exists());
+}
