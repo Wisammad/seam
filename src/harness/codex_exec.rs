@@ -15,8 +15,9 @@
 //! own result, when that can be done exactly: a plain sequence of
 //! `text(await tools.X(literal))` statements, or one
 //! `text(await Promise.allSettled([...]))` over literal `exec_command` calls,
-//! whose printed array is in call order. Anything else (variables, loops over computed commands, template
-//! strings with `${}`) is left as the `exec` call it is.
+//! whose printed array is in call order. Anything else (variables, loops
+//! over computed commands, template strings with `${}`) is left as the
+//! `exec` call it is.
 //!
 //! The writer side ([`script`], [`header`], [`chunk`]) renders calls the way
 //! Codex itself writes them.
