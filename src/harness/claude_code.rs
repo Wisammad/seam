@@ -411,9 +411,10 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                         )),
                         _ => None,
                     };
-                    if let Some(text) = confirmation {
-                        confirmations.insert(id.clone(), text);
-                    }
+                    match confirmation {
+                        Some(text) => confirmations.insert(id.clone(), text),
+                        None => confirmations.remove(id.as_str()),
+                    };
                     *tool = shell_in_cwd(tool.clone(), cwd.as_deref());
                 }
                 Block::ToolResult {
@@ -423,10 +424,10 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
                 } => {
                     *tool_use_id = claude_tool_id(&session, tool_use_id);
                     if let Some(text) = confirmations
-                        .get(tool_use_id.as_str())
+                        .remove(tool_use_id.as_str())
                         .filter(|_| !*is_error)
                     {
-                        *content = ToolOutput::Text(text.clone());
+                        *content = ToolOutput::Text(text);
                     }
                 }
                 _ => {}

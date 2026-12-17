@@ -725,3 +725,58 @@ fn the_compaction_summary_is_not_a_user_turn() {
         .collect();
     assert_eq!(texts, ["first prompt", "second prompt"]);
 }
+
+#[test]
+fn an_edit_confirmation_answers_only_its_own_result_under_a_reused_id() {
+    let mut t = sample_common();
+    let at = t.body[0].timestamp;
+    let message = |role, content| common::Message {
+        role,
+        content,
+        timestamp: at,
+        model: None,
+        stop_reason: None,
+        usage: None,
+    };
+    let call = |tool| {
+        message(
+            common::Role::Assistant,
+            vec![common::Block::ToolUse {
+                id: "c1".into(),
+                tool,
+            }],
+        )
+    };
+    let result = |text: &str| {
+        message(
+            common::Role::User,
+            vec![common::Block::ToolResult {
+                tool_use_id: "c1".into(),
+                content: common::ToolOutput::Text(text.into()),
+                is_error: false,
+            }],
+        )
+    };
+    t.body = vec![
+        call(common::Tool::Edit {
+            file_path: "/work/repo/a.rs".into(),
+            old_string: "a".into(),
+            new_string: "b".into(),
+            replace_all: false,
+        }),
+        result("{}"),
+        call(common::Tool::Bash {
+            command: "ls".into(),
+            workdir: None,
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        }),
+        result("a.rs\n"),
+    ];
+    claude_code::adopt_foreign_calls(&mut t);
+    let common::Block::ToolResult { content, .. } = &t.body[3].content[0] else {
+        panic!("not a result");
+    };
+    assert_eq!(content, &common::ToolOutput::Text("a.rs\n".into()));
+}
