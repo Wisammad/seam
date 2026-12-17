@@ -837,7 +837,8 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
         && message_type(final_message) != Some("idle")
     {
         let ended = message_type(final_message) == Some("assistant")
-            && final_message.get("finish").and_then(Value::as_str) == Some("stop");
+            && final_message.get("finish").and_then(Value::as_str) == Some("stop")
+            && last.stop_reason != Some(StopReason::Aborted);
         let end = last.timestamp.timestamp_millis();
         out.push(idle(
             &mut ids,

@@ -716,3 +716,14 @@ fn custom_and_mcp_tool_names_preserve_exact_casing() {
         }
     }
 }
+
+#[test]
+fn a_session_ending_on_an_aborted_reply_ends_interrupted() {
+    let mut common = sample_parallel_common();
+    common.body.last_mut().unwrap().stop_reason = Some(common::StopReason::Aborted);
+    let export = opencode::OpenCode::from_common(&common).unwrap().body;
+    let opencode::Export::V2 { messages, .. } = &export else {
+        panic!("not 2.x");
+    };
+    assert_eq!(messages.last().unwrap()["outcome"], "interrupted");
+}
