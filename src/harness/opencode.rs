@@ -44,7 +44,7 @@ impl Harness for OpenCode {
 /// `OpenCode`'s export document: a session header plus its messages, in the
 /// 1.x or the 2.x shape. Only the 2.x shape is ever written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, from = "Shape")]
 pub enum Export {
     /// 1.x: each message carries its parts.
     V1 {
@@ -53,6 +53,38 @@ pub enum Export {
     },
     /// 2.x: flat messages tagged by `type` (user, assistant, idle, …).
     V2 { info: Value, messages: Vec<Value> },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Shape {
+    V1 {
+        info: Value,
+        messages: Vec<MessageRecord>,
+    },
+    V2 {
+        info: Value,
+        messages: Vec<Value>,
+    },
+}
+
+impl From<Shape> for Export {
+    fn from(shape: Shape) -> Self {
+        match shape {
+            // With no messages both shapes match; the 2.x header has
+            // `location` where the 1.x one has `directory`.
+            Shape::V1 { info, messages }
+                if messages.is_empty() && info.get("location").is_some() =>
+            {
+                Export::V2 {
+                    info,
+                    messages: Vec::new(),
+                }
+            }
+            Shape::V1 { info, messages } => Export::V1 { info, messages },
+            Shape::V2 { info, messages } => Export::V2 { info, messages },
+        }
+    }
 }
 
 impl Export {

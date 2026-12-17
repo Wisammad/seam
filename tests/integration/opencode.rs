@@ -30,6 +30,25 @@ fn meta() -> common::Meta {
 }
 
 #[test]
+fn an_empty_export_keeps_its_version_through_text() {
+    for export in [
+        opencode::Export::V2 {
+            info: json!({"id": "ses_a", "location": {"directory": "/work"}}),
+            messages: Vec::new(),
+        },
+        opencode::Export::V1 {
+            info: json!({"id": "ses_a", "directory": "/work"}),
+            messages: Vec::new(),
+        },
+    ] {
+        let native = Transcript::<opencode::OpenCode>::new(meta(), export.clone());
+        let text = txcript::TextCodec::to_text(&native).unwrap();
+        let back: Transcript<opencode::OpenCode> = txcript::TextCodec::from_text(&text).unwrap();
+        assert_eq!(back.body, export);
+    }
+}
+
+#[test]
 fn to_common_splits_parts_and_attaches_turn_usage() {
     // One user message and one assistant message whose parts mix reasoning,
     // text, a completed edit tool, and trailing text — plus bookkeeping parts
