@@ -403,8 +403,9 @@ fn parse_tool(part: &Value) -> Option<(Block, Option<Block>)> {
 // ── codec: to_common (2.x) ─────────────────────────────────────────────
 
 /// A 2.x message, by `type`. Only user and assistant turns are conversation;
-/// `idle`, `synthetic` (`OpenCode`'s own notes), `system`, `compaction`, and the
-/// `*-switched` messages are not.
+/// an `idle` only says how the turn before it ended, and `synthetic`
+/// (`OpenCode`'s own notes), `system`, `compaction`, and the `*-switched`
+/// messages are not.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum MessageV2 {
@@ -421,6 +422,9 @@ enum MessageV2 {
         finish: Option<String>,
         tokens: Option<Value>,
         time: TimeV2,
+    },
+    Idle {
+        outcome: String,
     },
     #[serde(other)]
     Other,
@@ -551,6 +555,17 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
                 finish.as_deref().map(parse_finish),
                 out,
             );
+        }
+        // A reply that stopped is `finish: "stop"`; the `idle` after it says
+        // whether the user interrupted it.
+        MessageV2::Idle { outcome } => {
+            if let Some(reply) = out.last_mut()
+                && outcome == "interrupted"
+                && reply.role == Role::Assistant
+                && reply.stop_reason == Some(StopReason::EndTurn)
+            {
+                reply.stop_reason = Some(StopReason::Aborted);
+            }
         }
         MessageV2::Other => {}
     }
@@ -833,10 +848,12 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
     };
 
     let mut out: Vec<Value> = Vec::new();
+    let mut aborted = false;
     for (i, msg) in messages.iter().enumerate() {
         let t = msg.timestamp.timestamp_millis();
         match msg.role {
             Role::Assistant => {
+                aborted = msg.stop_reason == Some(StopReason::Aborted);
                 let content = msg
                     .content
                     .iter()
@@ -863,7 +880,7 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
                 }
                 out.push(message);
             }
-            Role::User => user_turn(&mut ids, msg, t, &mut out)?,
+            Role::User => user_turn(&mut ids, msg, t, aborted, &mut out)?,
         }
     }
     if let Some(final_message) = out.last()
@@ -908,9 +925,15 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
 }
 
 /// A user turn: its text and images as one `user` message, behind an `idle`
-/// that ends the turn before it. A Codex interrupt note is an interrupted
-/// `idle` instead.
-fn user_turn(ids: &mut Ids<'_>, msg: &Message, t: i64, out: &mut Vec<Value>) -> Result<()> {
+/// that ends the turn before it (`interrupted` after an aborted reply). A
+/// Codex interrupt note is an interrupted `idle` instead.
+fn user_turn(
+    ids: &mut Ids<'_>,
+    msg: &Message,
+    t: i64,
+    aborted: bool,
+    out: &mut Vec<Value>,
+) -> Result<()> {
     let mut texts = Vec::new();
     let mut files = Vec::new();
     for block in &msg.content {
@@ -936,7 +959,11 @@ fn user_turn(ids: &mut Ids<'_>, msg: &Message, t: i64, out: &mut Vec<Value>) -> 
         out.push(idle(ids, "interrupted", t));
     } else if !texts.is_empty() || !files.is_empty() {
         if out.last().is_some_and(|m| message_type(m) != Some("idle")) {
-            out.push(idle(ids, "succeeded", t));
+            out.push(idle(
+                ids,
+                if aborted { "interrupted" } else { "succeeded" },
+                t,
+            ));
         }
         out.push(json!({
             "id": ids.message(t),

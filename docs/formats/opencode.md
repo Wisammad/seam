@@ -29,7 +29,8 @@ linger beside it and is then ignored):
 Messages are read in `seq` order. Only `user` (`text`, `files`) and
 `assistant` (`content`: `text`, `reasoning`, and `tool` parts that carry their
 own `state`) are conversation; the rest is dropped (`synthetic` is OpenCode's
-own "continue" note, not the user's words). A `shell` message (a command the
+own "continue" note, not the user's words), except that an `interrupted`
+`idle` after a reply that finished `stop` makes that reply aborted. A `shell` message (a command the
 user ran, with its output) is dropped too: Common has no place for a command
 the user ran. `load` puts `id` and `type` back, so the native body is the
 2.x import document `{info, messages}`.
@@ -148,8 +149,8 @@ column. `from_common` never writes it.
   message per canonical assistant message with each tool result folded into
   its tool part (a `completed` state, or `error` when the tool itself failed
   or never returned), `idle` markers (`succeeded` before each later prompt and
-  at the end; `interrupted` when the transcript ends on a call or a Codex
-  `<turn_aborted>` note), agent `build`, and deterministic `ses_`/`msg_`/
+  at the end; `interrupted` after an aborted reply, or when the transcript
+  ends on a call or a Codex `<turn_aborted>` note), agent `build`, and deterministic `ses_`/`msg_`/
   `call_` ids in OpenCode's shape seeded from the source session id. Edit and
   write results are rendered as OpenCode's own boilerplate (`Edited <path>
   (1 replacement)`, `Wrote file successfully: <path>`, relative to the session

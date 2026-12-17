@@ -729,6 +729,40 @@ fn a_session_ending_on_an_aborted_reply_ends_interrupted() {
 }
 
 #[test]
+fn an_aborted_reply_stays_aborted_through_opencode() {
+    let mut common = sample_parallel_common();
+    let last = common.body.len() - 1;
+    common.body[last].stop_reason = Some(common::StopReason::Aborted);
+    let mut later = common.body[0].clone();
+    later.timestamp = ts("2026-01-02T03:04:10.000Z");
+    let mut answer = common.body[last].clone();
+    answer.timestamp = ts("2026-01-02T03:04:11.000Z");
+    common.body.extend([later, answer]);
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    let outcomes: Vec<_> = messages
+        .iter()
+        .filter(|m| m["type"] == "idle")
+        .map(|m| m["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["interrupted", "interrupted"]);
+    let back = opencode::OpenCode::to_common(&native).unwrap();
+    let reasons: Vec<_> = back
+        .body
+        .iter()
+        .filter(|m| m.role == common::Role::Assistant)
+        .filter_map(|m| m.stop_reason.clone())
+        .filter(|r| *r != common::StopReason::ToolUse)
+        .collect();
+    assert_eq!(
+        reasons,
+        [common::StopReason::Aborted, common::StopReason::Aborted]
+    );
+}
+
+#[test]
 fn an_image_read_keeps_its_file_item_both_ways() {
     let items = json!([
         {"type": "text", "text": "Image read successfully"},
