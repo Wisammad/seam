@@ -207,7 +207,12 @@ fn build(units: &[Unit]) -> Transcript<Common> {
 /// order with the same call→result pairing, regardless of how a harness
 /// groups blocks into messages or mints ids. `blind_edit_results` hides an
 /// edit's result text, which Codex replaces with the `{}` `apply_patch` prints.
-fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
+/// `describe` renders every call but an Edit.
+pub(crate) fn signature(
+    t: &Transcript<Common>,
+    blind_edit_results: bool,
+    describe: impl Fn(&Tool) -> String,
+) -> Vec<String> {
     let mut ids = std::collections::HashMap::new();
     let mut edits = std::collections::HashSet::new();
     let mut renumber = |id: &str| {
@@ -235,7 +240,7 @@ fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
                             new_string,
                             ..
                         } => format!("Edit:{file_path}:{old_string}->{new_string}"),
-                        other => format!("{other:?}"),
+                        other => describe(other),
                     };
                     if matches!(tool, Tool::Edit { .. }) {
                         edits.insert(id.clone());
@@ -275,8 +280,8 @@ fn assert_fixpoint<C: Codec>(
     let back = C::to_common(&native)
         .map_err(|e| TestCaseError::fail(format!("{name}: to_common failed: {e}")))?;
     prop_assert_eq!(
-        signature(common, blind_edit_results),
-        signature(&back, blind_edit_results),
+        signature(common, blind_edit_results, |tool| format!("{tool:?}")),
+        signature(&back, blind_edit_results, |tool| format!("{tool:?}")),
         "{} lost conversation",
         name
     );
