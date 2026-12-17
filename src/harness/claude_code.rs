@@ -530,7 +530,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
     let mut out = Vec::new();
     let user = config_dir.join("CLAUDE.md");
     if user.is_file() {
-        load_instructions(&user, InstructionsKind::User, 0, &mut out)?;
+        load_instructions(&user, InstructionsKind::User, cwd, 0, &mut out)?;
     }
     let mut dirs: Vec<&Path> = cwd.ancestors().filter(|d| d.parent().is_some()).collect();
     dirs.reverse();
@@ -548,7 +548,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
         }
         for file in [dir.join("CLAUDE.md"), dir.join(".claude").join("CLAUDE.md")] {
             if file.is_file() {
-                load_instructions(&file, InstructionsKind::Project, 0, &mut out)?;
+                load_instructions(&file, InstructionsKind::Project, cwd, 0, &mut out)?;
             }
         }
     }
@@ -558,6 +558,7 @@ pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instruc
 fn load_instructions(
     path: &Path,
     kind: InstructionsKind,
+    cwd: &Path,
     depth: usize,
     out: &mut Vec<Instructions>,
 ) -> Result<()> {
@@ -567,7 +568,8 @@ fn load_instructions(
     let content = strip_html_comments(&fs::read_to_string(path)?)
         .trim()
         .to_string();
-    let imports = if depth < 5 {
+    // Claude Code follows at most four hops of imports.
+    let imports = if depth < 4 {
         imported_paths(path, &content)
     } else {
         Vec::new()
@@ -578,7 +580,16 @@ fn load_instructions(
         content,
     });
     for import in imports {
-        load_instructions(&import, kind, depth + 1, out)?;
+        if kind == InstructionsKind::Project
+            && !import.canonicalize()?.starts_with(cwd.canonicalize()?)
+        {
+            return Err(unconvertible(format!(
+                "{} imports {}, outside the project: Claude Code asks before loading it, and seam cannot carry that answer",
+                path.display(),
+                import.display()
+            )));
+        }
+        load_instructions(&import, kind, cwd, depth + 1, out)?;
     }
     Ok(())
 }
@@ -2109,5 +2120,47 @@ mod shell_in_cwd_tests {
             panic!("not a shell call");
         };
         assert_eq!(command, "cd /work && { a || b # note\n}");
+    }
+}
+
+#[cfg(test)]
+mod startup_instructions_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::startup_instructions;
+    use std::fs;
+
+    #[test]
+    fn imports_follow_four_hops_and_stay_inside_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        for n in 1..=5 {
+            fs::write(
+                project.join(format!("{n}.md")),
+                format!("hop {n} @{}.md", n + 1),
+            )
+            .unwrap();
+        }
+        fs::write(project.join("6.md"), "hop 6").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @1.md").unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            [
+                "root @1.md",
+                "hop 1 @2.md",
+                "hop 2 @3.md",
+                "hop 3 @4.md",
+                "hop 4 @5.md"
+            ]
+        );
+
+        fs::write(home.path().join("secret.md"), "SECRET").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @../secret.md").unwrap();
+        assert!(startup_instructions(&config, &project).is_err());
     }
 }
