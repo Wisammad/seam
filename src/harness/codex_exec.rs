@@ -398,7 +398,9 @@ impl Js<'_> {
                         'v' => out.push('\u{b}'),
                         '0' => out.push('\0'),
                         // A line continuation contributes nothing.
-                        '\n' => {}
+                        '\n' | '\u{2028}' | '\u{2029}' => {}
+                        '\r' if self.peek() == Some('\n') => self.at += 1,
+                        '\r' => {}
                         'x' => out.push(self.hex(2)?),
                         'u' => out.push(self.unicode()?),
                         other => out.push(other),
@@ -698,6 +700,16 @@ mod tests {
         let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "1\n")];
         let decoded = split(&s, &out).unwrap_or_default();
         assert_eq!(decoded[0].args, args);
+    }
+
+    #[test]
+    fn every_line_continuation_contributes_nothing() {
+        for ending in ["\n", "\r\n", "\r", "\u{2028}"] {
+            let s = format!("text(await tools.exec_command({{cmd:\"a\\{ending}b\"}}))\n");
+            let out = vec![header(false, 0.1), chunk("abc123", 0.1, 0, "")];
+            let decoded = split(&s, &out).unwrap_or_default();
+            assert_eq!(decoded[0].args, json!({"cmd": "ab"}), "{ending:?}");
+        }
     }
 
     #[test]
