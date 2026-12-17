@@ -867,8 +867,10 @@ impl Writer<'_> {
         }
     }
 
-    /// Write the message items gathered so far, and the `item_completed`
-    /// event Codex logs beside each.
+    /// Write the message items gathered so far, and the `user_message` or
+    /// `agent_message` event an interactive Codex logs beside each, in its
+    /// order: the user's item first, an agent's event first. Its TUI redraws
+    /// a resumed session from these events.
     fn flush(&mut self, msg: &Message, content: &mut Vec<Value>, is_final: bool) {
         if content.is_empty() {
             return;
@@ -879,48 +881,53 @@ impl Writer<'_> {
             .filter_map(|item| item.get("text").and_then(Value::as_str))
             .collect();
         let text = text.join("\n\n");
-        let seq = self.lines.len();
-        let (payload, item) = match msg.role {
-            Role::User => (
-                json!({ "type": "message", "role": "user", "content": items }),
-                json!({
-                    "type": "UserMessage",
-                    "id": self.id(&format!("item:{seq}")).to_string(),
-                    "content": [{ "type": "text", "text": text, "text_elements": [] }],
-                }),
-            ),
+        match msg.role {
+            Role::User => {
+                self.push(
+                    &msg.timestamp,
+                    "response_item",
+                    json!({ "type": "message", "role": "user", "content": items }),
+                );
+                let client = self.id("client").to_string();
+                self.push(
+                    &msg.timestamp,
+                    "event_msg",
+                    json!({
+                        "type": "user_message",
+                        "client_id": client,
+                        "message": text,
+                        "images": [],
+                        "local_images": [],
+                        "audio": [],
+                        "local_audio": [],
+                        "text_elements": [],
+                    }),
+                );
+            }
             Role::Assistant => {
                 let phase = if is_final {
                     "final_answer"
                 } else {
                     "commentary"
                 };
-                self.last_agent_message = Some(text.clone());
-                (
-                    json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
+                self.push(
+                    &msg.timestamp,
+                    "event_msg",
                     json!({
-                        "type": "AgentMessage",
-                        "id": format!("msg_{}", self.id(&format!("item:{seq}")).simple()),
-                        "content": [{ "type": "Text", "text": text }],
+                        "type": "agent_message",
+                        "message": text,
                         "phase": phase,
+                        "memory_citation": null,
                     }),
-                )
+                );
+                self.last_agent_message = Some(text);
+                self.push(
+                    &msg.timestamp,
+                    "response_item",
+                    json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
+                );
             }
-        };
-        let millis = msg.timestamp.timestamp_millis();
-        self.push(
-            &msg.timestamp,
-            "event_msg",
-            json!({
-                "type": "item_completed",
-                "thread_id": self.meta.id,
-                "turn_id": self.turn,
-                "item": item,
-                "started_at_ms": millis,
-                "completed_at_ms": millis,
-            }),
-        );
-        self.push(&msg.timestamp, "response_item", payload);
+        }
     }
 
     fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {

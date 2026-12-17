@@ -48,6 +48,8 @@ seam continue <session-id> --with codex
 
 Use an ID from the list; an unambiguous prefix works too. seam writes a new native session and launches Codex in the recorded working directory. The source session is kept. Have the target agent installed and signed in before continuing.
 
+Or run `seam` on its own: paste the resume command an agent printed (`codex resume <id>`, `claude --resume <id>`, `opencode -s <id>`), then pick the agent, model and effort to continue in.
+
 Other ways to work with your sessions:
 
 ```sh

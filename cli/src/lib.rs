@@ -66,6 +66,7 @@ mod graphics;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 mod pager;
+mod picker;
 mod view;
 
 pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex, opencode, pi, campfire, cursor, cursor_desktop, grok, fx, hermes, \
@@ -369,6 +370,15 @@ pub fn run(cli: Cli) -> ExitCode {
         }
     };
     result.unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+/// `seam` with no arguments: the interactive picker, which hands the
+/// terminal to the chosen agent and does not return on Unix.
+pub fn pick() -> ExitCode {
+    picker::run().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         ExitCode::FAILURE
     })
@@ -1683,6 +1693,7 @@ fn continue_document(
         copy.meta.cwd.as_deref(),
         resume,
         stdin_tty,
+        &[],
     )
 }
 
@@ -1850,10 +1861,24 @@ fn continue_session(
     metadata: Option<&serde_json::Value>,
 ) -> Result<ExitCode, String> {
     let target = with.unwrap_or(found.harness);
+    let resume_id = prepared_resume_id(found, with, span_req, out, metadata)?;
+    launch(target, &resume_id, found.meta.cwd.as_deref(), resume)
+}
+
+/// The id to resume `found` by in `with`: its own for a same-harness resume
+/// in place, else that of the copy written for it.
+fn prepared_resume_id(
+    found: &local::Session,
+    with: Option<HarnessId>,
+    span_req: Option<&fragment::SpanReq>,
+    out: Option<&std::path::Path>,
+    metadata: Option<&serde_json::Value>,
+) -> Result<String, String> {
+    let target = with.unwrap_or(found.harness);
     ensure_resumable_source(found.harness, target)?;
     let in_place = span_req.is_none() && target == found.harness && out.is_none();
 
-    let resume_id = match (span_req, in_place) {
+    Ok(match (span_req, in_place) {
         // Same-harness live sessions can resume by id without rewriting.
         (None, true) => found.meta.id.clone(),
         (None, false) => {
@@ -1869,9 +1894,7 @@ fn continue_session(
             stamp_live_cwd(&mut copy, out);
             write_and_report(found.harness, target, &copy, out, metadata)?
         }
-    };
-
-    launch(target, &resume_id, found.meta.cwd.as_deref(), resume)
+    })
 }
 
 fn continue_loaded_remote(
@@ -2059,25 +2082,28 @@ fn launch(
     cwd: Option<&str>,
     resume: bool,
 ) -> Result<ExitCode, String> {
-    launch_via(target, resume_id, cwd, resume, false)
+    launch_via(target, resume_id, cwd, resume, false, &[])
 }
 
 /// [`launch`], optionally reattaching the controlling terminal as the
 /// harness's stdin — needed when the session document was itself read from
-/// stdin, which an interactive resume would otherwise find at EOF.
+/// stdin, which an interactive resume would otherwise find at EOF — and
+/// passing `extra` arguments after the resume command's own.
 fn launch_via(
     target: HarnessId,
     resume_id: &str,
     cwd: Option<&str>,
     resume: bool,
     stdin_tty: bool,
+    extra: &[String],
 ) -> Result<ExitCode, String> {
     // Grok Bot has no CLI resume: mint/openAgent already surfaced the agent.
     if target == HarnessId::GrokBot {
         let _ = txcript::harness::grok_bot::open_in_ui(resume_id);
         return Ok(ExitCode::SUCCESS);
     }
-    let (bin, args) = local::resume_command(target, resume_id);
+    let (bin, mut args) = local::resume_command(target, resume_id);
+    args.extend_from_slice(extra);
     if !resume {
         return print_resume_command(&bin, &args);
     }

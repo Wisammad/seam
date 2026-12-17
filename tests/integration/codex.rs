@@ -480,10 +480,10 @@ fn from_common_preserves_interleaved_block_ordering() {
             ("session_meta", None),
             ("event_msg", Some("task_started")),
             ("turn_context", None),
-            ("event_msg", Some("item_completed")),
+            ("event_msg", Some("agent_message")),
             ("response_item", Some("message")),
             ("response_item", Some("custom_tool_call")),
-            ("event_msg", Some("item_completed")),
+            ("event_msg", Some("agent_message")),
             ("response_item", Some("message")),
             ("event_msg", Some("task_complete")),
         ]
