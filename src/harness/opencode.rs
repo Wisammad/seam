@@ -1970,8 +1970,8 @@ mod store {
 
     /// The model a converted session is stamped with: what `OpenCode` itself would
     /// use. Its own config wins (`opencode debug config`, the last document
-    /// with a `provider/model` `model`, read in the directory the session is
-    /// imported into), then the model picked last in the UI.
+    /// with a `model`, read in the directory the session is imported into),
+    /// then the model picked last in the UI.
     fn target_model(directory: Option<&str>) -> Result<ModelRef> {
         let mut command = std::process::Command::new("opencode");
         if let Some(directory) = directory {

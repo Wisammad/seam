@@ -2,10 +2,12 @@
 
 `seam continue <id> --with <harness>` writes the earlier conversation the way the target agent writes its own sessions: its tool names and call shapes, its id formats, its result wording, and the records it keeps around a turn. This page lists what cannot be made native, what seam does instead, and what a resumed agent can still notice. Versions checked: Claude Code 2.1.351, Codex CLI 0.172.0, OpenCode 2.1.4.
 
-## Dropped on every cross-agent continue
+## Dropped when another agent's session is written
 
-- **Reasoning.** Claude's thinking is signed for Claude, Codex's reasoning is encrypted for OpenAI models, and OpenCode's plain reasoning was written by its own model. No other agent would have produced any of them, so they are dropped.
-- **Per-message models, token usage and the source CLI version.** The written session carries the installed version of the target CLI instead (`claude --version`, `codex --version`), and conversion fails if that CLI cannot be run.
+When `continue` or `crop` writes another agent's session into Claude Code, Codex or OpenCode (other targets keep what they can hold):
+
+- **Reasoning**, including reasoning kept in the crop editor. Claude's thinking is signed for Claude, Codex's reasoning is encrypted for OpenAI models, and OpenCode's plain reasoning was written by its own model. No other agent would have produced any of them, so they are dropped.
+- **Per-message models, token usage and the source CLI version.** A Claude Code or Codex session written into the agent's own store carries the installed version of the target CLI instead (`claude --version`, `codex --version`), and conversion fails if that CLI cannot be run. With `--out`, no version is written.
 
 ## Calls with no exact counterpart
 
@@ -13,7 +15,7 @@
 - **Codex tools other agents lack** (`write_stdin`, `web__run`, image and goal tools) keep their own names and results. seam never invents a result for a closer-looking tool.
 - **`apply_patch`.** For Claude Code and OpenCode, a patch that only adds files or edits them by anchored hunks becomes the `Write` and `Edit` calls that make the same change. Deletes, moves and insert-only hunks stay `apply_patch`.
 - **OpenCode directory reads.** Claude Code's and Codex's read tools take files only. A complete listing becomes `ls -1Ap <dir>` with the same entries in `ls` order. A paged or truncated listing stays a read.
-- **Refused commands.** A command Codex's policy refused becomes Claude Code's own refusal, `This command requires approval`; Codex's reason text is not kept. A command Claude Code refused appears in Codex in Codex's refusal shape (`exec_command failed: CreateProcess { message: "Rejected(...)" }`), with Claude's reason text unchanged.
+- **Refused commands.** A command Codex's policy refused becomes Claude Code's own refusal, `This command requires approval`; Codex's reason text is not kept. That refusal appears in Codex in Codex's refusal shape (`exec_command failed: CreateProcess { message: "Rejected(...)" }`). Any other command that never started (no exit code) is a Codex script error with its text unchanged.
 - **Claude's Bash `description`.** Claude fills in a short description on almost every Bash call. Calls from other agents have none, and seam does not invent one.
 
 ## Session records the target writes for itself

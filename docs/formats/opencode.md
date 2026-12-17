@@ -24,12 +24,14 @@ linger beside it and is then ignored):
                              their columns, not in `data`)
 ```
 
-`type` is `user`, `assistant`, `idle`, `agent-switched`, `synthetic`,
-`system`, `compaction`, `location-switched`. Messages are read in `seq`
-order. Only `user` (`text`, `files`) and `assistant` (`content`: `text`,
-`reasoning`, and `tool` parts that carry their own `state`) are conversation;
-the rest is dropped (`synthetic` is OpenCode's own "continue" note, not the
-user's words). `load` puts `id` and `type` back, so the native body is the
+`type` is `user`, `assistant`, `idle`, `agent-switched`, `model-switched`,
+`location-switched`, `synthetic`, `system`, `skill`, `shell`, `compaction`.
+Messages are read in `seq` order. Only `user` (`text`, `files`) and
+`assistant` (`content`: `text`, `reasoning`, and `tool` parts that carry their
+own `state`) are conversation; the rest is dropped (`synthetic` is OpenCode's
+own "continue" note, not the user's words). A `shell` message (a command the
+user ran, with its output) is dropped too: Common has no place for a command
+the user ran. `load` puts `id` and `type` back, so the native body is the
 2.x import document `{info, messages}`.
 
 Tool names and arguments (canonical Claude name first): `Bash` is `shell`
@@ -151,15 +153,18 @@ column. `from_common` never writes it.
   `call_` ids in OpenCode's shape seeded from the source session id. Edit and
   write results are rendered as OpenCode's own boilerplate (`Edited <path>
   (1 replacement)`, `Wrote file successfully: <path>`, relative to the session
-  directory). `save` stamps the target model on `info` and every assistant
-  message, writes the document to a private temp file and runs `opencode
+  directory). seam's write path (`local::write`) stamps the target model on
+  `info` and every assistant message; `OpenCodeStore::save` writes the
+  document as given, so a direct caller supplies the model. `save` writes the
+  document to a private temp file and runs `opencode
   session import --standalone [--directory <cwd>] FILE`, which prints
   `Imported session: <id>`; any failure, including `Session already exists`
   (stderr, exit 0), is an error. The target model is what OpenCode would use:
-  the last document in `opencode debug config` with a `provider/model`
-  `model`, else the first `recent` entry of `$XDG_STATE_HOME/opencode/
+  the last document in `opencode debug config` with a `model` (a
+  `provider/model` string, or the `{providerID, model, variant}` object
+  2.1.4 prints), else the first `recent` entry of `$XDG_STATE_HOME/opencode/
   model.json` (default `~/.local/state`) with its variant; with neither,
-  `save` fails. The 1.x `opencode import` command no longer exists and is not
+  the write fails. The 1.x `opencode import` command no longer exists and is not
   used. 2.x has no slot for images in assistant messages, so those fail the
   conversion.
 - **Delete is archive.** `delete` sets `time_archived`; rows remain and the

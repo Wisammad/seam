@@ -115,6 +115,12 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
 - **Round-trip lossiness.** Common → native regenerates lines with deterministic
   UUIDv5 entry ids: bookkeeping lines, envelope `extra` keys, and unmodeled block
   types are gone after a cross-model trip (same-harness native trips keep everything).
+  A copy from another agent written into Claude Code's store gains one record
+  Claude Code writes in a session it starts: an `attachment` line of type
+  `instructions` right after the first user prompt, listing the instruction
+  files Claude Code would load for the session's directory with their content.
+  Its `parentUuid` is that prompt, and lines that pointed at the prompt point at
+  it instead ([native.md](../native.md)).
   Rewritten `tool_result.content` must be a string or block array — anything else
   fails a `claude --resume` load — so bare JSON is flattened to its compact text.
   Common → Claude Code removes Claude.ai's `uuid` metadata from tool-result
