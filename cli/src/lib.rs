@@ -291,8 +291,8 @@ pub enum SessionCommand {
     },
 }
 
-/// Settings for [`run_session`]. `Default` is the `txcript` binary's own
-/// behavior: hints name `txcript`, and nothing is cached between runs.
+/// Settings for [`run_session`]. `Default` is the `seam` binary's own
+/// behavior: hints name `seam`, and nothing is cached between runs.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     /// The program name used in hints, as in "try `<program> list`".

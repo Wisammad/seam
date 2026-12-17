@@ -1,7 +1,7 @@
-# ctrl+shift+r: pick a txcript session recorded in the current folder.
-txcript_cwd_picker() {
+# ctrl+shift+r: pick a seam session recorded in the current folder.
+seam_cwd_picker() {
   printf '\e[=0;1u'                       # legacy keys for the picker's raw reader
-  txcript query --cwd "$PWD" < /dev/tty
+  seam query --cwd "$PWD" < /dev/tty
   printf '\e[=1;1u'
 }
 case $TERM in (*kitty*|*ghostty*|*wezterm*)
@@ -13,19 +13,19 @@ case $TERM in (*kitty*|*ghostty*|*wezterm*)
   PS0="\$(printf '\\e[=0;1u')${PS0-}"
   # Under flag 1, every modified key arrives as a CSI-u sequence; feed the
   # legacy bytes back so every existing binding still fires.
-  _txcript_letters=abcdefghijklmnopqrstuvwxyz
-  for ((_txcript_i = 0; _txcript_i < 26; _txcript_i++)); do
-    _txcript_l=${_txcript_letters:_txcript_i:1}
-    _txcript_k=$((97 + _txcript_i))
-    bind "\"\e[${_txcript_k};5u\": \"\C-${_txcript_l}\""     # ctrl+letter
-    bind "\"\e[${_txcript_k};7u\": \"\e\C-${_txcript_l}\""   # ctrl+alt+letter
+  _seam_letters=abcdefghijklmnopqrstuvwxyz
+  for ((_seam_i = 0; _seam_i < 26; _seam_i++)); do
+    _seam_l=${_seam_letters:_seam_i:1}
+    _seam_k=$((97 + _seam_i))
+    bind "\"\e[${_seam_k};5u\": \"\C-${_seam_l}\""     # ctrl+letter
+    bind "\"\e[${_seam_k};7u\": \"\e\C-${_seam_l}\""   # ctrl+alt+letter
   done
-  for ((_txcript_k = 33; _txcript_k <= 126; _txcript_k++)); do
-    printf -v _txcript_l "\\$(printf '%03o' "$_txcript_k")"
-    case $_txcript_l in ('"'|'\') _txcript_l=\\$_txcript_l ;; esac
-    bind "\"\e[${_txcript_k};3u\": \"\e${_txcript_l}\""      # alt+printable
+  for ((_seam_k = 33; _seam_k <= 126; _seam_k++)); do
+    printf -v _seam_l "\\$(printf '%03o' "$_seam_k")"
+    case $_seam_l in ('"'|'\') _seam_l=\\$_seam_l ;; esac
+    bind "\"\e[${_seam_k};3u\": \"\e${_seam_l}\""      # alt+printable
   done
-  unset _txcript_letters _txcript_i _txcript_l _txcript_k
+  unset _seam_letters _seam_i _seam_l _seam_k
   bind '"\e[32;3u": "\e "'                                   # alt+space
   bind '"\e[127;3u": "\e\C-?"'                               # alt+backspace: kill word
   bind '"\e[127;5u": "\C-h"'                                 # ctrl+backspace
@@ -35,5 +35,5 @@ case $TERM in (*kitty*|*ghostty*|*wezterm*)
   bind '"\e[13;5u": "\C-m"'                                  # ctrl+enter
   bind '"\e[99;5u": abort'                                   # ctrl+c
   bind '"\e[27u": "\e"'                                      # bare ESC
-  bind -x '"\e[114;6u": txcript_cwd_picker'                  # ctrl+shift+r
+  bind -x '"\e[114;6u": seam_cwd_picker'                  # ctrl+shift+r
 esac

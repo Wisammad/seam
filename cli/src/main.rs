@@ -1,10 +1,10 @@
-//! The `txcript` binary: the library's command line plus `init`, the shell
+//! The `seam` binary: the library's command line plus `init`, the shell
 //! integration. The library's [`txcript_cli::Cli`] is mounted as is into other
 //! binaries, so what only this one offers is composed here, the same way.
 //!
 //! ```text
-//! txcript init <zsh|bash>               # print the shell integration; add
-//!                                       #   eval "$(txcript init zsh)" to your rc
+//! seam init <zsh|bash>                  # print the shell integration; add
+//!                                       #   eval "$(seam init zsh)" to your rc
 //! ```
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -38,7 +38,7 @@ enum Command {
     /// The library's commands, mounted as this binary's. Maintained there.
     #[command(flatten)]
     Lib(txcript_cli::Command),
-    /// Print the shell integration (add `eval "$(txcript init zsh)"` to your shell config)
+    /// Print the shell integration (add `eval "$(seam init zsh)"` to your shell config)
     ///
     /// Completions, plus ctrl+shift+r to pick a session recorded in the
     /// current folder.
@@ -68,7 +68,7 @@ fn main() -> std::process::ExitCode {
         // completes too; the library only knows its own.
         Command::Lib(txcript_cli::Command::Completion { shell }) => {
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut Cli::command(), "txcript", &mut script);
+            clap_complete::generate(shell, &mut Cli::command(), "seam", &mut script);
             let _ = std::io::Write::write_all(&mut std::io::stdout(), &script);
             return std::process::ExitCode::SUCCESS;
         }
@@ -108,7 +108,7 @@ fn shell_init(shell: Shell) -> Vec<u8> {
     if let Some((open, _)) = guard {
         out.extend_from_slice(open.as_bytes());
     }
-    clap_complete::generate(completion_shell, &mut Cli::command(), "txcript", &mut out);
+    clap_complete::generate(completion_shell, &mut Cli::command(), "seam", &mut out);
     if let Some((_, close)) = guard {
         out.extend_from_slice(close.as_bytes());
     }
