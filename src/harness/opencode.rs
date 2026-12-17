@@ -609,6 +609,31 @@ fn text_item(item: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// A result item in the shape `OpenCode` 2.x accepts (`text`, or `file` with
+/// `uri` and `mime`); an Anthropic base64 `image` block becomes a `file`.
+fn content_item(item: &Value) -> Option<Value> {
+    let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(String::from);
+    match item.get("type")?.as_str()? {
+        "text" => Some(json!({ "type": "text", "text": field(item, "text")? })),
+        "file" => {
+            let mut file =
+                json!({ "type": "file", "uri": field(item, "uri")?, "mime": field(item, "mime")? });
+            if let Some(name) = field(item, "name") {
+                file["name"] = Value::String(name);
+            }
+            Some(file)
+        }
+        "image" => {
+            let source = item.get("source")?;
+            (field(source, "type")? == "base64").then_some(())?;
+            let mime = field(source, "media_type")?;
+            let uri = format!("data:{mime};base64,{}", field(source, "data")?);
+            Some(json!({ "type": "file", "uri": uri, "mime": mime }))
+        }
+        _ => None,
+    }
+}
+
 /// Canonical text of a successful result: a `read` result is `N\tline` per
 /// line, a shell's `(no output)` placeholder is empty. Anything else is
 /// the text as `OpenCode` stored it.
@@ -1019,9 +1044,10 @@ fn tool_part(
     let state = match tool {
         _ if !is_error
             && let ToolOutput::Json(Value::Array(items)) = output
-            && items.iter().any(|item| text_item(item).is_none()) =>
+            && items.iter().any(|item| text_item(item).is_none())
+            && let Some(content) = items.iter().map(content_item).collect::<Option<Vec<_>>>() =>
         {
-            json!({ "status": "completed", "input": input, "content": items, "metadata": metadata })
+            json!({ "status": "completed", "input": input, "content": content, "metadata": metadata })
         }
         Tool::Bash { .. } => match if is_error {
             crate::common::exit_header(&text)

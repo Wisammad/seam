@@ -732,7 +732,7 @@ fn a_session_ending_on_an_aborted_reply_ends_interrupted() {
 fn an_image_read_keeps_its_file_item_both_ways() {
     let items = json!([
         {"type": "text", "text": "Image read successfully"},
-        {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo="},
+        {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo=", "mime": "image/png"},
     ]);
     let mut common = sample_parallel_common();
     let common::Block::ToolResult { content, .. } = common
@@ -755,4 +755,47 @@ fn an_image_read_keeps_its_file_item_both_ways() {
         b,
         common::Block::ToolResult { content: common::ToolOutput::Json(v), .. } if *v == items
     )));
+}
+
+/// `sample_parallel_common` with its first result replaced by `output`,
+/// written as 2.x: that call's `state.content`.
+fn written_result_items(output: serde_json::Value) -> serde_json::Value {
+    let mut common = sample_parallel_common();
+    let common::Block::ToolResult { content, .. } = common
+        .body
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .find(|b| matches!(b, common::Block::ToolResult { .. }))
+        .unwrap()
+    else {
+        panic!("no tool result");
+    };
+    *content = common::ToolOutput::Json(output);
+    let native = opencode::OpenCode::from_common(&common).unwrap();
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("not 2.x");
+    };
+    messages[1]["content"][0]["state"]["content"].clone()
+}
+
+#[test]
+fn a_claude_image_result_becomes_an_opencode_file_item() {
+    let items = written_result_items(json!([
+        {"type": "text", "text": "Image read"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+    ]));
+    assert_eq!(
+        items,
+        json!([
+            {"type": "text", "text": "Image read"},
+            {"type": "file", "uri": "data:image/png;base64,iVBORw0KGgo=", "mime": "image/png"},
+        ])
+    );
+}
+
+#[test]
+fn a_result_item_opencode_has_no_shape_for_is_written_as_text() {
+    let output = json!([{"type": "tool_reference", "tool_name": "x"}]);
+    let items = written_result_items(output.clone());
+    assert_eq!(items, json!([{"type": "text", "text": output.to_string()}]));
 }
