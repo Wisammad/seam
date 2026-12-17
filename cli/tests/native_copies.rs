@@ -260,6 +260,17 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
     assert_eq!(doc["info"]["model"]["id"], "project");
+    let replies: Vec<_> = doc["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["type"] == "assistant")
+        .collect();
+    assert!(!replies.is_empty());
+    assert!(
+        replies.iter().all(|m| m["model"]["id"] == "project"),
+        "{replies:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -278,4 +289,5 @@ fn a_version_command_that_fails_stamps_nothing() {
     );
     assert!(!ok, "{out}");
     assert!(out.contains("--version` failed"), "{out}");
+    assert!(files_under(&env.dir("codex")).is_empty());
 }
