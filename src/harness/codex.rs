@@ -1080,9 +1080,21 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
             "exec" => Some(("exec".to_string(), input.clone(), Nested::Script)),
             "Glob" => glob_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
             "Grep" => grep_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
-            name => Some((openai_tool_name(name), input.clone(), Nested::Plain)),
+            name => Some((script_tool_name(name), input.clone(), Nested::Plain)),
         }
-        .or_else(|| Some((openai_tool_name(tool_name), input.clone(), Nested::Plain))),
+        .or_else(|| Some((script_tool_name(tool_name), input.clone(), Nested::Plain))),
+    }
+}
+
+/// A foreign tool's name as a property of the script's `tools` object:
+/// [`openai_tool_name`] keeps `-` and leading digits, which `tools.<name>`
+/// cannot spell.
+fn script_tool_name(name: &str) -> String {
+    let name = openai_tool_name(name).replace('-', "_");
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{name}")
+    } else {
+        name
     }
 }
 
@@ -1094,7 +1106,10 @@ fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
         (None, None) => format!("nl -ba {path}"),
         (start, limit) => {
             let start = start.unwrap_or(1).max(1);
-            let end = limit.map_or_else(|| "$".to_string(), |n| (start + n.max(1) - 1).to_string());
+            let end = limit.map_or_else(
+                || "$".to_string(),
+                |n| start.saturating_add(n.max(1) - 1).to_string(),
+            );
             format!("nl -ba {path} | sed -n '{start},{end}p'")
         }
     }
@@ -1143,7 +1158,12 @@ fn grep_command(input: &Value) -> Option<String> {
             _ => return None,
         }
     }
-    cmd.push(super::shell_quote(obj.get("pattern")?.as_str()?));
+    let pattern = obj.get("pattern")?.as_str()?;
+    // rg would read a leading `-` as an option.
+    if pattern.starts_with('-') {
+        cmd.push("-e".into());
+    }
+    cmd.push(super::shell_quote(pattern));
     if let Some(path) = obj.get("path").and_then(Value::as_str) {
         cmd.push(super::shell_quote(path));
     }
@@ -1276,11 +1296,18 @@ fn search_output(text: &str) -> String {
     if matches!(text.trim(), "No files found" | "No matches found") {
         return String::new();
     }
+    // Claude's Grep heads only a file list with `Found N file(s)[ limit: …]`.
     let first = text.lines().next().unwrap_or_default();
     let found = first
         .strip_prefix("Found ")
         .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(n, _)| n.parse::<u64>().is_ok());
+        .is_some_and(|(n, rest)| {
+            n.parse::<u64>().is_ok()
+                && ["files", "file"].iter().any(|unit| {
+                    rest.strip_prefix(unit)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with(" limit: "))
+                })
+        });
     if found {
         text.split_once('\n')
             .map_or_else(String::new, |(_, rest)| rest.to_string())
@@ -2046,10 +2073,20 @@ fn is_setup_message(content: &Value) -> bool {
     })
 }
 
+/// `# AGENTS.md instructions[ for <dir>]\n\n<INSTRUCTIONS>\n…</INSTRUCTIONS>`,
+/// the whole message, so a prompt that only quotes the heading stays.
+fn is_agents_md(text: &str) -> bool {
+    text.split_once('\n').is_some_and(|(first, rest)| {
+        (first == "# AGENTS.md instructions" || first.starts_with("# AGENTS.md instructions for "))
+            && rest.starts_with("\n<INSTRUCTIONS>\n")
+            && rest.trim_end().ends_with("</INSTRUCTIONS>")
+    })
+}
+
 fn is_setup_text(text: &str) -> bool {
     let t = text.trim_start();
     // Codex injects the project's AGENTS.md as a user message of its own.
-    t.starts_with("# AGENTS.md instructions")
+    is_agents_md(t)
         || t.starts_with("<environment_context>")
         || t.starts_with("<permissions instructions>")
         || t.starts_with("<collaboration_mode>")

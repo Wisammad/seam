@@ -927,3 +927,103 @@ fn discover_resolves_lineage_from_session_meta() {
 
     assert!(by_id("plain").meta.lineage.is_none());
 }
+
+/// `sample_common` with its one call replaced by `tool`, answered by
+/// `output`, written as Codex: the call's script and its output items.
+fn written_call(tool: common::Tool, output: &str) -> (String, Vec<String>) {
+    let mut common = sample_common();
+    common.body[2].content = vec![common::Block::ToolUse {
+        id: "call-x".into(),
+        tool,
+    }];
+    common.body[3].content = vec![common::Block::ToolResult {
+        tool_use_id: "call-x".into(),
+        content: common::ToolOutput::Text(output.into()),
+        is_error: false,
+    }];
+    let native = codex::Codex::from_common(&common).unwrap();
+    let script = exec_scripts(&native)[0].to_string();
+    let items = native
+        .body
+        .iter()
+        .find(|line| line.payload["type"] == "custom_tool_call_output")
+        .unwrap()
+        .payload["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap().to_string())
+        .collect();
+    (script, items)
+}
+
+#[test]
+fn a_content_search_keeps_a_matched_line_that_reads_like_a_count() {
+    let (_, items) = written_call(
+        common::Tool::Raw {
+            tool_name: "Grep".into(),
+            input: serde_json::json!({"pattern": "Found", "output_mode": "content", "-n": false}),
+        },
+        "Found 2 errors\n",
+    );
+    assert!(items[1].contains(r#""exit_code":0"#), "{items:?}");
+    assert!(items[1].contains("Found 2 errors"), "{items:?}");
+}
+
+#[test]
+fn a_read_with_an_unbounded_limit_does_not_overflow() {
+    let (script, _) = written_call(
+        common::Tool::Read {
+            file_path: "/repo/a.txt".into(),
+            offset: Some(1),
+            limit: Some(u64::MAX),
+        },
+        "1\tx\n",
+    );
+    assert!(
+        script.contains(&format!("sed -n '1,{}p'", u64::MAX)),
+        "{script}"
+    );
+}
+
+#[test]
+fn a_search_pattern_that_starts_with_a_dash_is_not_an_option() {
+    let (script, _) = written_call(
+        common::Tool::Raw {
+            tool_name: "Grep".into(),
+            input: serde_json::json!({"pattern": "--version", "output_mode": "content"}),
+        },
+        "a:1:--version\n",
+    );
+    assert!(script.contains("rg -n -e --version"), "{script}");
+}
+
+#[test]
+fn a_foreign_tool_name_with_a_dash_reads_back_as_a_call() {
+    let (script, _) = written_call(
+        common::Tool::Raw {
+            tool_name: "file-search".into(),
+            input: serde_json::json!({"q": "x"}),
+        },
+        "found",
+    );
+    assert_eq!(script, "text(await tools.file_search({q:\"x\"}))\n");
+}
+
+#[test]
+fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
+    let prompt = "# AGENTS.md instructions\nWhat does this heading mean?";
+    let rollout = [
+        r#"{"timestamp":"2026-04-01T00:00:00Z","type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#.to_string(),
+        serde_json::json!({"timestamp":"2026-04-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}}).to_string(),
+    ]
+    .join("\n");
+    let common =
+        codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+    assert_eq!(
+        common.body[0].content,
+        [common::Block::Text {
+            text: prompt.into()
+        }]
+    );
+}
