@@ -1105,3 +1105,40 @@ fn a_command_that_never_started_keeps_its_reason() {
         );
     }
 }
+
+#[test]
+fn a_finished_write_stdin_reads_back_as_itself() {
+    for (output, is_error) in [("done\n", false), ("Exit code 2\nboom\n", true)] {
+        let mut common = sample_common();
+        let call = common::Tool::Raw {
+            tool_name: "write_stdin".into(),
+            input: serde_json::json!({"session_id": 7, "chars": "y\n"}),
+        };
+        common.body[2].content = vec![common::Block::ToolUse {
+            id: "call-x".into(),
+            tool: call.clone(),
+        }];
+        common.body[3].content = vec![common::Block::ToolResult {
+            tool_use_id: "call-x".into(),
+            content: common::ToolOutput::Text(output.into()),
+            is_error,
+        }];
+        let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+        let (
+            common::Block::ToolUse { tool, .. },
+            common::Block::ToolResult {
+                content,
+                is_error: back_error,
+                ..
+            },
+        ) = (&back.body[2].content[0], &back.body[3].content[0])
+        else {
+            panic!("not a call and its result");
+        };
+        assert_eq!(tool, &call);
+        assert_eq!(
+            (content, *back_error),
+            (&common::ToolOutput::Text(output.into()), is_error)
+        );
+    }
+}

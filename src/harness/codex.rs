@@ -1084,6 +1084,7 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
                 },
             }),
             "exec" => Some(("exec".to_string(), input.clone(), Nested::Script)),
+            "write_stdin" => Some(("write_stdin".to_string(), input.clone(), Nested::Shell)),
             "Glob" => {
                 glob_command(input).and_then(|cmd| shell(cmd, Nested::Search { file_list: false }))
             }
