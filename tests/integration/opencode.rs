@@ -828,3 +828,34 @@ fn a_reply_with_calls_that_ran_out_of_tokens_keeps_its_reason() {
         .collect();
     assert_eq!(reasons.last(), Some(&Some(common::StopReason::MaxTokens)));
 }
+
+#[test]
+fn an_interrupt_note_with_an_image_stays_a_user_message() {
+    let mut common = sample_parallel_common();
+    common.body.push(common::Message {
+        role: common::Role::User,
+        content: vec![
+            common::Block::Text {
+                text: "<turn_aborted>\nstopped\n</turn_aborted>".into(),
+            },
+            common::Block::Image {
+                source: common::ImageSource {
+                    source_type: "base64".into(),
+                    media_type: "image/png".into(),
+                    data: "iVBORw0KGgo=".into(),
+                },
+            },
+        ],
+        timestamp: common.meta.timestamp,
+        model: None,
+        stop_reason: None,
+        usage: None,
+    });
+    let opencode::Export::V2 { messages, .. } =
+        opencode::OpenCode::from_common(&common).unwrap().body
+    else {
+        panic!("not 2.x");
+    };
+    let user = messages.iter().rev().find(|m| m["type"] == "user").unwrap();
+    assert_eq!(user["files"][0]["data"], "iVBORw0KGgo=");
+}

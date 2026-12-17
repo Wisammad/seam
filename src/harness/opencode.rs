@@ -932,7 +932,7 @@ fn user_turn(ids: &mut Ids<'_>, msg: &Message, t: i64, out: &mut Vec<Value>) -> 
             Block::Thinking { .. } | Block::ToolUse { .. } | Block::ToolResult { .. } => {}
         }
     }
-    if !texts.is_empty() && texts.iter().all(|text| is_aborted_note(text)) {
+    if files.is_empty() && !texts.is_empty() && texts.iter().all(|text| is_aborted_note(text)) {
         out.push(idle(ids, "interrupted", t));
     } else if !texts.is_empty() || !files.is_empty() {
         if out.last().is_some_and(|m| message_type(m) != Some("idle")) {
