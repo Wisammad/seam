@@ -1167,7 +1167,15 @@ fn exec_output(
     match kind {
         Nested::Script => match output {
             ToolOutput::Json(Value::Array(items)) => items.clone(),
-            _ => vec![codex_exec::text_item(&text)],
+            // The reader joined the status header to the output; Codex reads
+            // a failure from the header standing alone as the first item.
+            _ => match script_header_end(&text) {
+                Some(end) if end < text.len() => vec![
+                    codex_exec::text_item(&text[..end]),
+                    codex_exec::text_item(&text[end..]),
+                ],
+                _ => vec![codex_exec::text_item(&text)],
+            },
         },
         Nested::Shell | Nested::Read | Nested::Search => {
             let (code, out) = exit_and_output(&text, is_error);
@@ -2120,6 +2128,16 @@ fn parse_content_items_output(items: &[Value]) -> (ToolOutput, bool) {
                 .is_some_and(is_failed_script_header)
     });
     (content_items_output(items), is_error)
+}
+
+/// Where a leading `Script completed|failed\nWall time …\nOutput:\n`
+/// status header ends in `text`.
+fn script_header_end(text: &str) -> Option<usize> {
+    if !text.starts_with("Script completed\n") && !text.starts_with("Script failed\n") {
+        return None;
+    }
+    let end = text.find("\nOutput:\n")? + "\nOutput:\n".len();
+    (text[..end].lines().count() == 3).then_some(end)
 }
 
 /// `Script failed\nWall time <timing> seconds[ (...)]\nOutput:\n`, the
