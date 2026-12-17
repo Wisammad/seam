@@ -16,6 +16,7 @@ When `continue` or `crop` writes another agent's session into Claude Code, Codex
 - **`apply_patch`.** For Claude Code and OpenCode, a patch that only adds files or edits them by anchored hunks becomes the `Write` and `Edit` calls that make the same change. Deletes, moves and insert-only hunks stay `apply_patch`.
 - **OpenCode directory reads.** Claude Code's and Codex's read tools take files only. A complete listing becomes `ls -1Ap <dir>` with the same entries in `ls` order. A paged or truncated listing stays a read.
 - **Refused commands.** A command Codex's policy refused becomes Claude Code's own refusal, `This command requires approval`; Codex's reason text is not kept. That refusal appears in Codex in Codex's refusal shape (`exec_command failed: CreateProcess { message: "Rejected(...)" }`). Any other command that never started (no exit code) is a Codex script error with its text unchanged.
+- **Calls on a user turn.** A tool call or result inside a user message (Claude Code records slash commands that way) has no place in OpenCode 2.x, so a copy into OpenCode leaves it out.
 - **Claude's Bash `description`.** Claude fills in a short description on almost every Bash call. Calls from other agents have none, and seam does not invent one.
 
 ## Session records the target writes for itself

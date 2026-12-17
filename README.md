@@ -19,7 +19,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-555" alt="License"></a>
 </p>
 
-seam continues a coding-agent session in another agent: start in Claude Code, Codex or OpenCode and resume in either of the others, with every earlier message and tool call written the way the target agent writes its own.
+seam continues a coding-agent session in another agent: start in Claude Code, Codex or OpenCode and resume in either of the others, with the earlier messages and tool calls written the way the target agent writes its own. What the target cannot hold, such as the source model's reasoning, is listed in [docs/native.md](docs/native.md).
 
 seam is a fork of [txcript](https://github.com/skillsynchq/txcript) by SkillSync, under the same Apache-2.0 license. The library keeps the `txcript` crate name; the command-line tool is `seam`.
 
