@@ -652,6 +652,7 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
         last_agent_message: None,
     };
     writer.session_meta();
+    let messages = &without_user_calls(messages);
     let finals = final_answers(messages);
     for (i, (msg, is_final)) in messages.iter().zip(finals).enumerate() {
         if is_prompt(msg) || writer.turn.is_none() {
@@ -671,6 +672,30 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
         writer.end_turn(&last.timestamp);
     }
     writer.lines
+}
+
+/// The messages without what Codex never records: a call on a user turn (a
+/// slash command the user ran) and a result there that answers no model call.
+fn without_user_calls(messages: &[Message]) -> Vec<Message> {
+    let model_calls: HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            Block::ToolUse { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out = messages.to_vec();
+    for msg in out.iter_mut().filter(|m| m.role == Role::User) {
+        msg.content.retain(|b| match b {
+            Block::ToolUse { .. } => false,
+            Block::ToolResult { tool_use_id, .. } => model_calls.contains(tool_use_id.as_str()),
+            _ => true,
+        });
+    }
+    out.retain(|m| !m.content.is_empty());
+    out
 }
 
 fn is_prompt(msg: &Message) -> bool {
@@ -940,7 +965,7 @@ impl Writer<'_> {
     fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {
         let call_id = self.call_id(id);
         let Some((name, args, kind)) = nested_call(tool) else {
-            // A user's slash command is no model call: keep its record.
+            // A command on an assistant turn, which no reader produces.
             let (name, input) = tool.to_canonical();
             self.push(
                 ts,

@@ -549,6 +549,29 @@ fn erase_call_ids(transcript: &Transcript<Common>) -> Vec<common::Message> {
 /// The command name and its arguments are searchable, and the text projection
 /// shows the command as itself rather than as a wrapped-up tool name.
 #[test]
+fn slash_commands_and_their_output_are_left_out_of_a_codex_copy() {
+    use txcript::harness::codex::Codex;
+    let common = envelope_common();
+    let native = Codex::from_common(&common).unwrap();
+    let text = TextCodec::to_text(&native).unwrap();
+    assert!(!text.contains("release"), "{text}");
+    assert!(!text.contains("Export cancelled"), "{text}");
+    let back = Codex::to_common(&native).unwrap();
+    let kept: Vec<_> = common
+        .body
+        .iter()
+        .filter(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, common::Block::Text { .. }))
+        })
+        .map(|m| (&m.role, &m.content))
+        .collect();
+    let read: Vec<_> = back.body.iter().map(|m| (&m.role, &m.content)).collect();
+    assert_eq!(read, kept);
+}
+
+#[test]
 fn commands_render_and_index_as_themselves() {
     let common = envelope_common();
 
