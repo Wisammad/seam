@@ -2,12 +2,12 @@
 //! sessions across supported harnesses.
 //!
 //! ```text
-//! txcript list                          # all local sessions, every harness
+//! seam list                             # all local sessions, every harness
 //!     [--from <harness>]                    #   only this harness's sessions
 //!     [--cwd <dir>]                         #   only sessions recorded under <dir>
 //!     [-n <N>]                              #   at most N sessions
 //!     [--since <when>] [--until <when>]     #   bound the session start time
-//! txcript continue <id>[#range]         # continue <id>, then launch the harness
+//! seam continue <id>[#range]            # continue <id>, then launch the harness
 //!     [--with <harness>]                    #   ...continuing in <harness> instead
 //!     [--from <harness>]                    #   scope the id lookup to one harness
 //!     [--out <dir>]                         #   write under <dir>; implies --no-resume
@@ -15,23 +15,23 @@
 //!     [--metadata <spec>]                   #   harness mint options (repeatable;
 //!                                           #   key=value or JSON object; grok_bot
 //!                                           #   uses name/description)
-//! txcript continue <file|->[#range]     # continue a Simple document (file, or stdin
+//! seam continue <file|->[#range]        # continue a Simple document (file, or stdin
 //!     --with <harness> [...]                #   for `-`) into <harness>; see
 //!                                           #   docs/formats/simple.md
 //!                                           #   --with grok_bot never launches a CLI
-//! txcript crop <id>[#range]             # interactively cut messages and save a copy
+//! seam crop <id>[#range]                # interactively cut messages and save a copy
 //!     [--with <harness>]                    #   optionally convert the cropped copy
 //!     [--from <harness>]                    #   scope the source lookup
-//! txcript view <id>[#range]             # view a session; compact text when piped
+//! seam view <id>[#range]                # view a session; compact text when piped
 //!     [--from <harness>]                    #   scope the id lookup to one harness
 //!     [--no-pager]                          #   print the terminal view directly
-//! txcript query '<pattern>'             # one-shot literal search, ranked hits
-//! txcript query                         # interactive picker; Enter continues
+//! seam query '<pattern>'                # one-shot literal search, ranked hits
+//! seam query                            # interactive picker; Enter continues
 //!     [--from <harness>]                    #   search only <harness> (default: all)
 //!     [--with <harness>]                    #   continue the pick in <harness>
 //!     [--cwd <dir>]                         #   only sessions recorded in <dir>
-//! txcript mcp                           # serve MCP over stdio
-//! txcript completion <shell>            # print a completion script
+//! seam mcp                              # serve MCP over stdio
+//! seam completion <shell>               # print a completion script
 //! ```
 //!
 //! By default `continue` launches the harness from the recorded working
@@ -95,7 +95,7 @@ pub struct Cli {
     pub cache: Option<PathBuf>,
 }
 
-/// Every `txcript` subcommand: the session commands plus the binary's own.
+/// Every `seam` subcommand: the session commands plus the binary's own.
 #[derive(Subcommand)]
 pub enum Command {
     #[command(flatten)]
@@ -343,8 +343,8 @@ impl clap::builder::TypedValueParser for HarnessParser {
     }
 }
 
-/// Run a parsed `txcript` command line to completion, reporting errors on
-/// stderr. This is the whole of the `txcript` binary.
+/// Run a parsed `seam` command line to completion, reporting errors on
+/// stderr. This is the whole of the `seam` binary.
 pub fn run(cli: Cli) -> ExitCode {
     let options = Options {
         program: None,
@@ -1228,7 +1228,7 @@ fn cmd_list(
     } else {
         use std::io::Write;
         let color = style::enabled();
-        // A failed write means the reader is gone (`txcript list | head`):
+        // A failed write means the reader is gone (`seam list | head`):
         // stop quietly instead of panicking the way `println!` would.
         let mut out = std::io::stdout().lock();
         let header = format!(
@@ -2497,7 +2497,7 @@ mod query {
         (every_core() / 2).max(1)
     }
 
-    /// The query behind `txcript query` and the MCP search tool: the pattern
+    /// The query behind `seam query` and the MCP search tool: the pattern
     /// is one literal needle, spaces included, matched case-insensitively.
     /// Fuzzy scoring matches any line whose characters contain the pattern in
     /// order, which turns up lines that only look like matches.

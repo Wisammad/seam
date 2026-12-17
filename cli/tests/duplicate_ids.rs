@@ -3,7 +3,7 @@
 //! Copies of one session id (Claude Code writes a second copy under another
 //! project folder when a session is resumed from another cwd) must resolve to
 //! the most recently modified copy, whichever order the file system walks the
-//! project folders in. Runs the real `txcript` binary against a synthetic
+//! project folders in. Runs the real `seam` binary against a synthetic
 //! Claude Code store in a temp dir; every other store is pointed at an empty
 //! temp dir so no real history is read.
 

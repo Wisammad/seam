@@ -16,7 +16,7 @@ On macOS, explicitly selecting Claude Chat reuses the signed-in Claude Desktop
 session automatically:
 
 ```sh
-txcript list --from claude_chat
+seam list --from claude_chat
 ```
 
 `TXCRIPT_CLAUDE_CHAT_ORGANIZATION_UUID` optionally restricts discovery to one
@@ -28,7 +28,7 @@ Desktop's Chromium cookie database to a temporary directory, ask macOS
 Keychain for `Claude Safe Storage`, and decrypt its current Claude cookies.
 Expired Cloudflare state is discarded, and Desktop's `lastActiveOrg` selects
 the same organization currently active in the app. Aggregate discovery, such
-as `txcript list` without `--from`, does not contact Claude Chat. The MCP
+as `seam list` without `--from`, does not contact Claude Chat. The MCP
 tools' `from` field is the same gate: omitted, they scan local harnesses only,
 and `list_sessions` refuses `claude_chat` outright.
 The temporary copy is removed after credentials are read. Secrets are used only
@@ -135,7 +135,7 @@ call.
 
 - `Codec::from_common`, `Store::save`, and `Store::delete` always return a
   source-only error.
-- `txcript continue <claude-id>` without another target is refused, as is any
+- `seam continue <claude-id>` without another target is refused, as is any
   `--with claude_chat`. Pulling into another writable harness is supported.
 - Side branches, citations, feedback/UI state, unknown blocks, external
   attachments, and generated files no longer available in Claude's sandbox

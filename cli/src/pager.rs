@@ -1,4 +1,4 @@
-//! The pager behind `txcript view`: a viewport over the rendered session
+//! The pager behind `seam view`: a viewport over the rendered session
 //! with controls over what it shows.
 //!
 //! The pager owns a re-renderable [`Document`], so a control is a change of
@@ -15,7 +15,7 @@
 //! lowercase matches either case), `n`/`N` step through matches, escape
 //! clears the search; `q` quits.
 //!
-//! The crop editor (`txcript crop`) shares the viewport and adds an edit:
+//! The crop editor (`seam crop`) shares the viewport and adds an edit:
 //! which messages are kept. Space removes or restores the message at the
 //! cursor; `v` (or `[` and `]`) opens a selection that `x`, `r`, and `t`
 //! remove, restore, or keep alone; `:N` and `:A-B` go to and select by

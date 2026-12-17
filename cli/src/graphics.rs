@@ -1,4 +1,4 @@
-//! Inline images for `txcript view` over the kitty graphics protocol.
+//! Inline images for `seam view` over the kitty graphics protocol.
 //!
 //! The terminal is asked directly whether it speaks the protocol: a graphics
 //! query followed by a primary device attributes request, so a terminal that

@@ -33,33 +33,33 @@ txcript 是用來轉換代理工作階段的函式庫。在 Claude Code 中開�
 
 ## 試用 CLI
 
-從[發行頁面](https://github.com/skillsynchq/txcript/releases)下載適用於 macOS、Linux 或 Windows 的執行檔，或使用 Rust 1.96 以上版本從原始碼安裝：
+從[發行頁面](https://github.com/Wisammad/seam/releases)下載適用於 macOS、Linux 或 Windows 的執行檔，或使用 Rust 1.96 以上版本從原始碼安裝：
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 找到一個 Claude Code 工作階段，並在 Codex 中繼續：
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-使用清單中的 ID，也可以使用能唯一識別工作階段的 ID 前綴。txcript 會以目標代理的原生格式寫入新工作階段，並在記錄的工作目錄中啟動 Codex。原始工作階段會保留。繼續之前，請先安裝目標代理並登入。
+使用清單中的 ID，也可以使用能唯一識別工作階段的 ID 前綴。seam 會以目標代理的原生格式寫入新工作階段，並在記錄的工作目錄中啟動 Codex。原始工作階段會保留。繼續之前，請先安裝目標代理並登入。
 
 處理工作階段的其他方式：
 
 ```sh
-txcript query "relay bug"                # 搜尋本機工作階段歷史
-txcript view <session-id>                # 在終端機閱讀對話
-txcript crop <session-id>                # 編輯或裁切歷史並存成新副本
-txcript export <session-id> --out run.json
+seam query "relay bug"                # 搜尋本機工作階段歷史
+seam view <session-id>                # 在終端機閱讀對話
+seam crop <session-id>                # 編輯或裁切歷史並存成新副本
+seam export <session-id> --out run.json
 ```
 
-將 `run.json` 移到另一台電腦，再執行 `txcript continue ./run.json --with claude_code` 繼續對話。專案檔案需要另外移轉。
+將 `run.json` 移到另一台電腦，再執行 `seam continue ./run.json --with claude_code` 繼續對話。專案檔案需要另外移轉。
 
-執行 `txcript mcp`，即可讓 MCP 用戶端列出、搜尋和讀取過去的工作階段。工具皆為唯讀。篩選條件、訊息範圍和 shell 整合請參閱 [CLI 參考](../usage.md#cli)。
+執行 `seam mcp`，即可讓 MCP 用戶端列出、搜尋和讀取過去的工作階段。工具皆為唯讀。篩選條件、訊息範圍和 shell 整合請參閱 [CLI 參考](../usage.md#cli)。
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ writeFileSync("rollout.jsonl", output);
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple 也能表示推理、工具呼叫、結果、圖片和中繼資料。`txcript export` 輸出的就是此格式。
+Simple 也能表示推理、工具呼叫、結果、圖片和中繼資料。`seam export` 輸出的就是此格式。
 
 ## 哪些內容會保留
 

@@ -22,7 +22,7 @@ path = "src/main.rs"
 
 [features]
 default = ["mcp"]
-# `txcript mcp` and its rmcp/tokio dependencies.
+# `seam mcp` and its rmcp/tokio dependencies.
 mcp = ["dep:rmcp", "dep:schemars", "dep:tokio"]
 
 [dependencies]
