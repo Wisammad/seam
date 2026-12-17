@@ -70,11 +70,7 @@ impl Env {
         for (key, value) in extra {
             cmd.env(key, value);
         }
-        let out = cmd
-            .args(args)
-            .args(["--from", "claude-code", "--no-resume"])
-            .output()
-            .unwrap();
+        let out = cmd.args(args).arg("--no-resume").output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -108,31 +104,44 @@ fn written_text(dir: &Path) -> String {
 fn a_range_copy_within_claude_code_ignores_instruction_files_it_does_not_rebuild() {
     let env = Env::new();
     fs::write(env.project().join("CLAUDE.local.md"), "local rules\n").unwrap();
-    let (ok, out) = env.run(&["continue", &format!("{ID}#1-2")], &[]);
+    let (ok, out) = env.run(
+        &["continue", &format!("{ID}#1-2"), "--from", "claude-code"],
+        &[],
+    );
     assert!(ok, "{out}");
 }
 
 #[test]
 fn a_copy_into_pi_keeps_its_reasoning() {
     let env = Env::new();
-    let (ok, out) = env.run(&["continue", ID, "--with", "pi"], &[]);
+    let (ok, out) = env.run(
+        &["continue", ID, "--from", "claude-code", "--with", "pi"],
+        &[],
+    );
     assert!(ok, "{out}");
     assert!(written_text(&env.dir("pi")).contains("PLAIN-REASONING"));
+}
+
+/// A `TRANSCRIPT_<HARNESS>_RESUME_CMD` naming a fake CLI that prints
+/// `version` for `--version`.
+#[cfg(unix)]
+fn fake_cli(env: &Env, name: &str, version: &str, args: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = env.dir("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join(name);
+    fs::write(&fake, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{} {args}", fake.display())
 }
 
 #[cfg(unix)]
 #[test]
 fn the_version_stamp_asks_the_binary_the_resume_command_names() {
-    use std::os::unix::fs::PermissionsExt as _;
     let env = Env::new();
-    let bin = env.dir("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let fake = bin.join("fake-codex");
-    fs::write(&fake, "#!/bin/sh\necho 'codex-cli 9.9.9'\n").unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let template = format!("{} resume {{id}}", fake.display());
+    let template = fake_cli(&env, "fake-codex", "codex-cli 9.9.9", "resume {id}");
     let (ok, out) = env.run(
-        &["continue", ID, "--with", "codex"],
+        &["continue", ID, "--from", "claude-code", "--with", "codex"],
         &[("TRANSCRIPT_CODEX_RESUME_CMD", &template)],
     );
     assert!(ok, "{out}");
@@ -140,4 +149,70 @@ fn the_version_stamp_asks_the_binary_the_resume_command_names() {
         written_text(&env.dir("codex")).contains(r#""cli_version":"9.9.9""#),
         "{out}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_into_claude_code_records_its_startup_instructions_after_the_first_prompt() {
+    let env = Env::new();
+    fs::write(
+        env.home.path().join(".claude/CLAUDE.md"),
+        "USER-RULES<!-- private -->\n",
+    )
+    .unwrap();
+    fs::write(env.project().join("CLAUDE.md"), "PROJECT-RULES\n").unwrap();
+    let doc = env.dir("run.json");
+    fs::write(
+        &doc,
+        serde_json::json!({
+            "id": "simple-run",
+            "cwd": env.project().display().to_string(),
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hi"},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let template = fake_cli(
+        &env,
+        "fake-claude",
+        "2.1.351 (Claude Code)",
+        "--resume {id}",
+    );
+    let (ok, out) = env.run(
+        &[
+            "continue",
+            &doc.display().to_string(),
+            "--with",
+            "claude_code",
+        ],
+        &[("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD", &template)],
+    );
+    assert!(ok, "{out}");
+
+    let written: String = files_under(&env.home.path().join(".claude/projects"))
+        .iter()
+        .filter(|p| !p.ends_with(format!("p/{ID}.jsonl")))
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    let records: Vec<serde_json::Value> = written
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|r| r["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["user", "attachment", "assistant"]);
+    let (prompt, attachment, reply) = (&records[0], &records[1], &records[2]);
+    assert_eq!(attachment["parentUuid"], prompt["uuid"]);
+    assert_eq!(reply["parentUuid"], attachment["uuid"]);
+    let files = attachment["attachment"]["files"].as_array().unwrap();
+    let contents: Vec<&str> = files
+        .iter()
+        .map(|f| f["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(contents, ["USER-RULES", "PROJECT-RULES"]);
 }
