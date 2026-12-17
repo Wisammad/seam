@@ -266,7 +266,7 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
         .iter()
         .filter(|m| m["type"] == "assistant")
         .collect();
-    assert!(!replies.is_empty());
+    assert_ne!(replies.len(), 0);
     assert!(
         replies.iter().all(|m| m["model"]["id"] == "project"),
         "{replies:?}"
@@ -289,5 +289,5 @@ fn a_version_command_that_fails_stamps_nothing() {
     );
     assert!(!ok, "{out}");
     assert!(out.contains("--version` failed"), "{out}");
-    assert!(files_under(&env.dir("codex")).is_empty());
+    assert_eq!(files_under(&env.dir("codex")), Vec::<PathBuf>::new());
 }
