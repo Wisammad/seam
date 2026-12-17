@@ -398,9 +398,8 @@ impl Js<'_> {
                         'v' => out.push('\u{b}'),
                         '0' => out.push('\0'),
                         // A line continuation contributes nothing.
-                        '\n' | '\u{2028}' | '\u{2029}' => {}
                         '\r' if self.peek() == Some('\n') => self.at += 1,
-                        '\r' => {}
+                        '\n' | '\r' | '\u{2028}' | '\u{2029}' => {}
                         'x' => out.push(self.hex(2)?),
                         'u' => out.push(self.unicode()?),
                         other => out.push(other),
