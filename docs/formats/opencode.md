@@ -165,8 +165,12 @@ column. `from_common` never writes it.
   `provider/model` string, or the `{providerID, model, variant}` object
   2.1.4 prints), else the first `recent` entry of `$XDG_STATE_HOME/opencode/
   model.json` (default `~/.local/state`) with its variant; with neither,
-  the write fails. The 1.x `opencode import` command no longer exists and is not
-  used. 2.x has no slot for images in assistant messages, so those fail the
+  the write fails. Only OpenCode 2.x is written: before any of this, `opencode
+  --version` must print `opencode v<version>` (2.x; 1.x prints a bare `1.19.6`),
+  else the write fails saying 2.x is needed. 1.x has no `session import` (1.19.6
+  offers only `session list` and `session delete`), and its `debug config` prints
+  one object, not 2.x's list of documents. The 1.x `opencode import` command is
+  not used. 2.x has no slot for images in assistant messages, so those fail the
   conversion.
 - **Delete is archive.** `delete` sets `time_archived`; rows remain and the
   session is recoverable from OpenCode's UI. Discovery filters archived rows.

@@ -1,6 +1,6 @@
 # What a continued session cannot carry natively
 
-`seam continue <id> --with <harness>` writes the earlier conversation the way the target agent writes its own sessions: its tool names and call shapes, its id formats, its result wording, and the records it keeps around a turn. This page lists what cannot be made native, what seam does instead, and what a resumed agent can still notice. Versions checked: Claude Code 2.1.351, Codex CLI 0.172.0, OpenCode 2.1.4.
+`seam continue <id> --with <harness>` writes the earlier conversation the way the target agent writes its own sessions: its tool names and call shapes, its id formats, its result wording, and the records it keeps around a turn. This page lists what cannot be made native, what seam does instead, and what a resumed agent can still notice. Versions checked: Claude Code 2.1.351, Codex CLI 0.172.0, OpenCode 2.1.4. A copy into OpenCode needs OpenCode 2.x; with 1.x installed it fails and says so.
 
 ## Dropped when another agent's session is written
 

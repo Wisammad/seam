@@ -1662,6 +1662,7 @@ mod store {
                     "OpenCode 2.x cannot import a 1.x export; convert it through Common first",
                 ));
             };
+            require_v2()?;
             let export = serde_json::to_string(&transcript.body)?;
             // A randomized name plus `create_new` keeps the staging file off
             // any predictable, pre-plantable path (and never follows a
@@ -1990,11 +1991,39 @@ mod store {
     ///
     /// # Errors
     ///
-    /// When `opencode debug config` cannot run or fails, no model is
-    /// configured or picked, or the document is not a 2.x export.
+    /// When the installed `OpenCode` is not 2.x, `opencode debug config`
+    /// cannot run or fails, no model is configured or picked, or the
+    /// document is not a 2.x export.
     pub fn stamp_local_model(transcript: &mut Transcript<OpenCode>) -> Result<()> {
+        require_v2()?;
         let model = target_model(transcript.meta.cwd.as_deref())?;
         stamp_model(&mut transcript.body, &model)
+    }
+
+    /// seam writes 2.x only: 1.x has no `session import`, and its config is
+    /// one object. 2.x prints `opencode v2.1.4` (`opencode vlocal` from a dev
+    /// build); 1.x a bare `1.19.6`.
+    fn require_v2() -> Result<()> {
+        let output = crate::harness::with_cmd_shim("opencode", |program| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+        .map_err(|e| {
+            unconvertible(format!(
+                "running `opencode --version`: {e} (is OpenCode on PATH?)"
+            ))
+        })?;
+        let printed = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && printed.starts_with("opencode ") {
+            return Ok(());
+        }
+        Err(unconvertible(format!(
+            "writing an OpenCode session needs OpenCode 2.x; `opencode --version` printed `{}` ({})",
+            printed.trim(),
+            output.status
+        )))
     }
 
     /// The model a converted session is stamped with: what `OpenCode` itself would

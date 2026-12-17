@@ -251,6 +251,7 @@ fn a_copy_into_claude_code_records_its_startup_instructions_after_the_first_prom
 fn a_copy_into_opencode_takes_the_model_its_project_configures() {
     let env = Env::new();
     let script = "case \"$1 $2\" in\n\
+        \"--version \") echo 'opencode v2.1.4' ;;\n\
         \"debug config\") printf '[{\"type\":\"document\",\"path\":\"c\",\"info\":{\"model\":\"p/%s\"}}]' \"$(basename \"$PWD\")\" ;;\n\
         \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; echo 'Imported session: ses_fake' ;;\n\
         *) exit 1 ;;\n\
@@ -288,6 +289,35 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
         replies.iter().all(|m| m["model"]["id"] == "project"),
         "{replies:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_into_opencode_1_x_names_the_version_it_needs() {
+    let env = Env::new();
+    fake_cli(
+        &env,
+        "opencode",
+        "[ \"$*\" = --version ] && echo 1.19.6 && exit 0; touch \"$RAN\"; exit 1",
+        "",
+    );
+    let ran = env.dir("ran");
+    let path = format!("{}:/usr/bin:/bin", env.dir("bin").display());
+    let (ok, out) = env.run(
+        &[
+            "continue",
+            ID,
+            "--from",
+            "claude-code",
+            "--with",
+            "opencode",
+        ],
+        &[("PATH", &path), ("RAN", &ran.display().to_string())],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("needs OpenCode 2.x"), "{out}");
+    assert!(out.contains("`1.19.6`"), "{out}");
+    assert!(!ran.exists(), "{out}");
 }
 
 #[cfg(unix)]
