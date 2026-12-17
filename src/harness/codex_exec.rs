@@ -11,10 +11,9 @@
 //!
 //! [`split`] reads a script back into the tool calls it made, each with its
 //! own result, when that can be done exactly: a plain sequence of
-//! `text(await tools.X(literal))` statements, or any script whose only tool
-//! calls are `exec_command` with literal arguments and whose output carries
-//! exactly one chunk per call, in call order (the `Promise.allSettled` fan
-//! out). Anything else (variables, loops over computed commands, template
+//! `text(await tools.X(literal))` statements, or one
+//! `text(await Promise.allSettled([...]))` over literal `exec_command` calls,
+//! whose printed array is in call order. Anything else (variables, loops over computed commands, template
 //! strings with `${}`) is left as the `exec` call it is.
 //!
 //! The writer side ([`script`], [`header`], [`chunk`]) renders calls the way
@@ -105,39 +104,62 @@ fn decode_statement(statement: Statement, text: &str) -> Option<Decoded> {
     })
 }
 
-/// Scripts that only fan `exec_command` calls out and print every chunk:
-/// one chunk per call, in call order (`Promise.allSettled` keeps it).
+/// `text(await Promise.allSettled([tools.exec_command(literal), ...]))`: the
+/// one fan-out shape whose printed array is in call order. A script that
+/// prints the chunks itself can print them in any order.
 fn fan_out(script: &str, texts: &[&str]) -> Option<Vec<Decoded>> {
-    let calls = calls(script)?;
-    if calls.is_empty() || calls.iter().any(|c| c.name != "exec_command") {
-        return None;
-    }
-    let mut chunks = Vec::new();
-    for text in texts {
-        match serde_json::from_str::<Value>(text).ok()? {
-            Value::Array(settled) => {
-                for entry in settled {
-                    if entry.get("status").and_then(Value::as_str) != Some("fulfilled") {
-                        return None;
-                    }
-                    chunks.push(chunk_outcome(entry.get("value")?)?);
-                }
-            }
-            chunk @ Value::Object(_) => chunks.push(chunk_outcome(&chunk)?),
-            _ => return None,
+    let chars: Vec<char> = without_pragma(script).chars().collect();
+    let mut js = Js { src: &chars, at: 0 };
+    js.keyword("text(")?;
+    js.ws();
+    js.keyword("await")?;
+    js.ws();
+    js.keyword("Promise.allSettled(")?;
+    js.ws();
+    js.keyword("[")?;
+    let mut calls = Vec::new();
+    loop {
+        js.ws();
+        let call = js.call()?;
+        if call.name != "exec_command" {
+            return None;
+        }
+        calls.push(call);
+        js.ws();
+        if js.keyword(",").is_none() {
+            break;
         }
     }
-    (chunks.len() == calls.len()).then(|| {
-        calls
-            .into_iter()
-            .zip(chunks)
-            .map(|(call, outcome)| Decoded {
+    js.keyword("]")?;
+    js.ws();
+    js.keyword(")")?;
+    js.ws();
+    js.keyword(")")?;
+    js.skip(|c| c.is_whitespace() || c == ';');
+    if js.at < js.src.len() {
+        return None;
+    }
+    let [text] = texts else { return None };
+    let Value::Array(settled) = serde_json::from_str::<Value>(text).ok()? else {
+        return None;
+    };
+    if settled.len() != calls.len() {
+        return None;
+    }
+    calls
+        .into_iter()
+        .zip(settled)
+        .map(|(call, entry)| {
+            if entry.get("status").and_then(Value::as_str) != Some("fulfilled") {
+                return None;
+            }
+            Some(Decoded {
                 name: call.name,
                 args: call.args,
-                outcome,
+                outcome: chunk_outcome(entry.get("value")?)?,
             })
-            .collect()
-    })
+        })
+        .collect()
 }
 
 fn chunk_outcome(chunk: &Value) -> Option<Outcome> {
@@ -563,7 +585,7 @@ mod tests {
         let script = "text(await Promise.allSettled([tools.exec_command({cmd:\"a\"}),tools.exec_command({cmd:'b'})]))";
         let settled = json!([
             {"status": "fulfilled", "value": {"chunk_id": "1", "exit_code": 0, "output": "A"}},
-            {"status": "fulfilled", "value": {"chunk_id": "2", "exit_code": 0, "output": "B"}},
+            {"status": "fulfilled", "value": {"chunk_id": "2", "exit_code": 2, "output": "B"}},
         ])
         .to_string();
         let out = items(&[
@@ -572,9 +594,38 @@ mod tests {
         ]);
         let decoded = split(script, &out).unwrap_or_default();
         assert_eq!(
-            decoded.iter().map(|d| d.args.clone()).collect::<Vec<_>>(),
-            vec![json!({"cmd": "a"}), json!({"cmd": "b"})]
+            decoded
+                .iter()
+                .map(|d| (d.args.clone(), d.outcome.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    json!({"cmd": "a"}),
+                    Outcome::Exited {
+                        code: 0,
+                        output: "A".into()
+                    }
+                ),
+                (
+                    json!({"cmd": "b"}),
+                    Outcome::Exited {
+                        code: 2,
+                        output: "B".into()
+                    }
+                ),
+            ]
         );
+    }
+
+    #[test]
+    fn chunks_the_script_prints_itself_do_not_split() {
+        let script = "const [a,b]=await Promise.all([tools.exec_command({cmd:\"x\"}),tools.exec_command({cmd:\"y\"})]); text(b); text(a);";
+        let out = items(&[
+            "Script completed\nWall time 0.1 seconds\nOutput:\n",
+            r#"{"chunk_id":"2","exit_code":0,"output":"Y"}"#,
+            r#"{"chunk_id":"1","exit_code":0,"output":"X"}"#,
+        ]);
+        assert_eq!(split(script, &out), None);
     }
 
     #[test]
