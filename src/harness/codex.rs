@@ -1847,184 +1847,39 @@ fn command_value_to_display(value: &Value) -> Option<String> {
     }
 }
 
-// Parser for the apply_patch envelope grammar.
-#[allow(clippy::too_many_lines)]
+/// A patch that adds one file as `Write`, one that changes one file by one
+/// hunk as `Edit` (an insert-only hunk with an empty `old_string`). Anything
+/// else, a hunk placed by a named `@@` anchor included, stays `ApplyPatch`
+/// with the paths it touches.
 fn normalize_apply_patch_input(input: Value) -> (String, Value) {
-    enum Op {
-        Add {
-            file_path: String,
-            content: String,
-        },
-        Update {
-            file_path: String,
-            old: String,
-            new: String,
-        },
-    }
-    struct Hunk {
-        old: Vec<String>,
-        new: Vec<String>,
-    }
-    enum Pending {
-        Add {
-            file_path: String,
-            lines: Vec<String>,
-        },
-        Update {
-            file_path: String,
-            hunks: Vec<Hunk>,
-            current: Option<Hunk>,
-        },
-    }
-    impl Pending {
-        fn finish(self) -> Option<Op> {
-            match self {
-                Pending::Add { file_path, lines } => Some(Op::Add {
-                    file_path,
-                    content: lines.join("\n"),
-                }),
-                Pending::Update {
-                    file_path,
-                    mut hunks,
-                    current,
-                } => {
-                    if let Some(h) = current {
-                        hunks.push(h);
-                    }
-                    // Only a single-hunk update maps onto one Edit.
-                    <[Hunk; 1]>::try_from(hunks).ok().map(|[h]| Op::Update {
-                        file_path,
-                        old: h.old.join("\n"),
-                        new: h.new.join("\n"),
-                    })
-                }
-            }
+    use crate::common::PatchFile;
+    // A non-string input is not a patch envelope; pass it through.
+    let Value::String(patch) = input else {
+        return ("ApplyPatch".to_string(), input);
+    };
+    let single =
+        crate::common::parse_patch(&patch).and_then(|files| <[PatchFile; 1]>::try_from(files).ok());
+    match &single {
+        Some([PatchFile::Add { file_path, lines }]) => (
+            "Write".to_string(),
+            json!({ "file_path": file_path, "content": lines.join("\n") }),
+        ),
+        Some([PatchFile::Update { file_path, hunks }])
+            if let [hunk] = hunks.as_slice()
+                && !hunk.anchored =>
+        {
+            (
+                "Edit".to_string(),
+                json!({ "file_path": file_path, "old_string": hunk.old.join("\n"), "new_string": hunk.new.join("\n") }),
+            )
         }
-    }
-    struct Parser {
-        ops: Vec<Op>,
-        current: Option<Pending>,
-    }
-    impl Parser {
-        /// Fold one patch line into the state; `None` means the patch does
-        /// not normalize and the caller keeps the raw envelope.
-        fn feed(&mut self, line: &str) -> Option<()> {
-            if line == "*** Begin Patch" || line == "*** End Patch" || line == "*** End of File" {
-                // Envelope framing carries no file content.
-                Some(())
-            } else if let Some(fp) = line.strip_prefix("*** Add File: ") {
-                self.flush()?;
-                self.current = Some(Pending::Add {
-                    file_path: fp.to_string(),
-                    lines: Vec::new(),
-                });
-                Some(())
-            } else if let Some(fp) = line.strip_prefix("*** Update File: ") {
-                self.flush()?;
-                self.current = Some(Pending::Update {
-                    file_path: fp.to_string(),
-                    hunks: Vec::new(),
-                    current: None,
-                });
-                Some(())
-            } else if line.starts_with("*** Delete File: ") || line.starts_with("*** Move to: ") {
-                // Deletes and moves have no Write/Edit equivalent.
-                None
-            } else {
-                match self.current.as_mut() {
-                    Some(Pending::Add { lines, .. }) => {
-                        if let Some(c) = line.strip_prefix('+') {
-                            lines.push(c.to_string());
-                        }
-                    }
-                    Some(Pending::Update { hunks, current, .. }) => {
-                        if line.starts_with("@@") {
-                            if let Some(h) = current.take() {
-                                hunks.push(h);
-                            }
-                            *current = Some(Hunk {
-                                old: Vec::new(),
-                                new: Vec::new(),
-                            });
-                        } else if let Some(h) = current.as_mut() {
-                            if let Some(c) = line.strip_prefix(' ') {
-                                h.old.push(c.to_string());
-                                h.new.push(c.to_string());
-                            } else if let Some(c) = line.strip_prefix('-') {
-                                h.old.push(c.to_string());
-                            } else if let Some(c) = line.strip_prefix('+') {
-                                h.new.push(c.to_string());
-                            }
-                        }
-                        // Update lines before the first @@ have no hunk to
-                        // join; they are envelope noise.
-                    }
-                    // Content before any file header has no home.
-                    None => {}
-                }
-                Some(())
-            }
+        _ => {
+            let files = apply_patch_file_paths(&patch);
+            (
+                "ApplyPatch".to_string(),
+                json!({ "patch": patch, "files": files }),
+            )
         }
-
-        fn flush(&mut self) -> Option<()> {
-            match self.current.take() {
-                // Nothing pending is trivially flushed.
-                None => Some(()),
-                Some(p) => {
-                    self.ops.push(p.finish()?);
-                    Some(())
-                }
-            }
-        }
-
-        fn finish(mut self) -> Option<Vec<Op>> {
-            self.flush()?;
-            Some(self.ops)
-        }
-    }
-
-    match input {
-        Value::String(patch) => {
-            let mut parser = Parser {
-                ops: Vec::new(),
-                current: None,
-            };
-            let single = patch
-                .lines()
-                .try_for_each(|line| parser.feed(line))
-                .and_then(|()| parser.finish())
-                // Only a lone Add/Update maps onto Write/Edit.
-                .and_then(|ops| <[Op; 1]>::try_from(ops).ok());
-            match single {
-                Some([Op::Add { file_path, content }]) => (
-                    "Write".to_string(),
-                    json!({ "file_path": file_path, "content": content }),
-                ),
-                Some(
-                    [
-                        Op::Update {
-                            file_path,
-                            old,
-                            new,
-                        },
-                    ],
-                ) => (
-                    "Edit".to_string(),
-                    json!({ "file_path": file_path, "old_string": old, "new_string": new }),
-                ),
-                // Multi-op, delete/move, or malformed patches keep the raw
-                // envelope with the touched paths listed.
-                None => {
-                    let files = apply_patch_file_paths(&patch);
-                    (
-                        "ApplyPatch".to_string(),
-                        json!({ "patch": patch, "files": files }),
-                    )
-                }
-            }
-        }
-        // A non-string input is not a patch envelope; pass it through.
-        other => ("ApplyPatch".to_string(), other),
     }
 }
 

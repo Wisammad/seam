@@ -1155,3 +1155,56 @@ fn a_full_page_keeps_its_blank_last_line() {
     let (_, whole) = written_call(read(None), "1\tone\n2\t");
     assert!(whole[1].contains(r#"1\tone\n""#), "{whole:?}");
 }
+
+/// The fixture rollout with its `apply_patch` input replaced by `patch`
+/// (JSON-escaped), read to Common: that call.
+fn read_patch_call(patch: &str) -> common::Tool {
+    let fixture = r"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n*** End Patch";
+    let rollout = exercise_rollout().replace(fixture, patch);
+    assert!(patch == fixture || rollout != exercise_rollout());
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rollout-x.jsonl");
+    std::fs::write(&src, rollout).unwrap();
+    let native = codex::CodexStore::new(dir.path()).load(&src).unwrap();
+    codex::Codex::to_common(&native)
+        .unwrap()
+        .body
+        .into_iter()
+        .flat_map(|m| m.content)
+        .find_map(|b| match b {
+            common::Block::ToolUse { id, tool } if id == "call-patch" => Some(tool),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_patch_placed_by_a_named_anchor_keeps_its_anchor() {
+    let tool = read_patch_call(
+        r"*** Begin Patch\n*** Update File: src/main.rs\n@@ fn main()\n-old\n+new\n*** End Patch",
+    );
+    let common::Tool::Raw { tool_name, input } = tool else {
+        panic!("an anchored hunk read as {tool:?}");
+    };
+    assert_eq!(tool_name, "ApplyPatch");
+    assert!(input["patch"].as_str().unwrap().contains("@@ fn main()"));
+}
+
+#[test]
+fn a_blank_context_line_stays_in_the_edit() {
+    let tool = read_patch_call(
+        r"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n\n+new\n*** End Patch",
+    );
+    let common::Tool::Edit {
+        old_string,
+        new_string,
+        ..
+    } = tool
+    else {
+        panic!("read as {tool:?}");
+    };
+    assert_eq!(
+        (old_string.as_str(), new_string.as_str()),
+        ("old\n", "\nnew")
+    );
+}

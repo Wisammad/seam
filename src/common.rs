@@ -642,34 +642,55 @@ pub(crate) fn exit_header(text: &str) -> Option<(&str, i64)> {
 /// (an edit cannot say which match it means), or a patch that does not parse.
 #[must_use]
 pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
-    enum File {
-        Add(String, Vec<String>),
-        Update(String, Vec<(Vec<String>, Vec<String>)>),
-    }
-    fn finish(file: File, out: &mut Vec<Tool>) -> Option<()> {
+    let mut out = Vec::new();
+    for file in parse_patch(patch)? {
         match file {
-            File::Add(file_path, lines) => out.push(Tool::Write {
+            PatchFile::Add { file_path, lines } => out.push(Tool::Write {
                 file_path,
                 content: lines.join("\n"),
             }),
-            File::Update(file_path, hunks) => {
-                for (old, new) in hunks {
-                    if old.is_empty() {
+            PatchFile::Update { file_path, hunks } => {
+                for hunk in hunks {
+                    if hunk.anchored || hunk.old.is_empty() {
                         return None;
                     }
                     out.push(Tool::Edit {
                         file_path: file_path.clone(),
-                        old_string: old.join("\n"),
-                        new_string: new.join("\n"),
+                        old_string: hunk.old.join("\n"),
+                        new_string: hunk.new.join("\n"),
                         replace_all: false,
                     });
                 }
             }
         }
-        Some(())
     }
+    Some(out)
+}
+
+/// One file an `apply_patch` envelope adds or updates.
+pub(crate) enum PatchFile {
+    Add {
+        file_path: String,
+        lines: Vec<String>,
+    },
+    Update {
+        file_path: String,
+        hunks: Vec<PatchHunk>,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct PatchHunk {
+    /// Placed by a named `@@` anchor rather than by its text alone.
+    pub anchored: bool,
+    pub old: Vec<String>,
+    pub new: Vec<String>,
+}
+
+/// The files an `apply_patch` envelope adds or updates, in order. `None` for
+/// a delete or a move, or a line the grammar has no place for.
+pub(crate) fn parse_patch(patch: &str) -> Option<Vec<PatchFile>> {
     let mut out = Vec::new();
-    let mut file: Option<File> = None;
     for line in patch.lines() {
         if matches!(
             line,
@@ -677,47 +698,49 @@ pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
         ) {
             continue;
         }
-        let header = line
-            .strip_prefix("*** Add File: ")
-            .map(|p| File::Add(p.to_string(), Vec::new()))
-            .or_else(|| {
-                line.strip_prefix("*** Update File: ")
-                    .map(|p| File::Update(p.to_string(), Vec::new()))
+        if let Some(path) = line.strip_prefix("*** Add File: ") {
+            out.push(PatchFile::Add {
+                file_path: path.to_string(),
+                lines: Vec::new(),
             });
-        if let Some(next) = header {
-            if let Some(done) = file.replace(next) {
-                finish(done, &mut out)?;
-            }
             continue;
         }
-        match file.as_mut()? {
-            File::Add(_, lines) => lines.push(line.strip_prefix('+')?.to_string()),
-            File::Update(_, hunks) => {
-                if let Some(anchor) = line.strip_prefix("@@") {
-                    if !anchor.trim().is_empty() {
-                        return None;
-                    }
-                    hunks.push((Vec::new(), Vec::new()));
-                    continue;
-                }
-                if hunks.is_empty() {
-                    hunks.push((Vec::new(), Vec::new()));
-                }
-                let (old, new) = hunks.last_mut()?;
-                let (kind, text) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
-                match kind {
-                    " " | "" => {
-                        old.push(text.to_string());
-                        new.push(text.to_string());
-                    }
-                    "-" => old.push(text.to_string()),
-                    "+" => new.push(text.to_string()),
-                    // `*** Delete File`, `*** Move to` and anything else.
-                    _ => return None,
-                }
+        if let Some(path) = line.strip_prefix("*** Update File: ") {
+            out.push(PatchFile::Update {
+                file_path: path.to_string(),
+                hunks: Vec::new(),
+            });
+            continue;
+        }
+        let hunks = match out.last_mut()? {
+            PatchFile::Add { lines, .. } => {
+                lines.push(line.strip_prefix('+')?.to_string());
+                continue;
             }
+            PatchFile::Update { hunks, .. } => hunks,
+        };
+        if let Some(anchor) = line.strip_prefix("@@") {
+            hunks.push(PatchHunk {
+                anchored: !anchor.trim().is_empty(),
+                ..PatchHunk::default()
+            });
+            continue;
+        }
+        if hunks.is_empty() {
+            hunks.push(PatchHunk::default());
+        }
+        let hunk = hunks.last_mut()?;
+        let (kind, text) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+        match kind {
+            " " | "" => {
+                hunk.old.push(text.to_string());
+                hunk.new.push(text.to_string());
+            }
+            "-" => hunk.old.push(text.to_string()),
+            "+" => hunk.new.push(text.to_string()),
+            // `*** Delete File`, `*** Move to` and anything else.
+            _ => return None,
         }
     }
-    finish(file?, &mut out)?;
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
