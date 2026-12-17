@@ -626,6 +626,14 @@ pub struct EditOp {
     pub replace_all: bool,
 }
 
+/// A failed shell result's `Exit code N` header, Common's convention: the
+/// output after it and `N`.
+pub(crate) fn exit_header(text: &str) -> Option<(&str, i64)> {
+    let rest = text.strip_prefix("Exit code ")?;
+    let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
+    Some((output, code.parse().ok()?))
+}
+
 /// The file edits an `apply_patch` envelope (Codex's patch format) makes,
 /// as the canonical calls a harness without that tool makes them with: an
 /// added file is one [`Tool::Write`], each hunk of an updated file one

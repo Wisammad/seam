@@ -1270,12 +1270,8 @@ fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
     if !is_error {
         return (Some(0), text.to_string());
     }
-    let coded = text.strip_prefix("Exit code ").and_then(|rest| {
-        let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
-        Some((code.parse::<i64>().ok()?, output.to_string()))
-    });
-    match coded {
-        Some((code, output)) => (Some(code), output),
+    match crate::common::exit_header(text) {
+        Some((output, code)) => (Some(code), output.to_string()),
         None => (None, text.to_string()),
     }
 }

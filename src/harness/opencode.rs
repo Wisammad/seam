@@ -1024,7 +1024,7 @@ fn tool_part(
             json!({ "status": "completed", "input": input, "content": items, "metadata": metadata })
         }
         Tool::Bash { .. } => match if is_error {
-            exit_code(&text)
+            crate::common::exit_header(&text)
         } else {
             Some((text.as_str(), 0))
         } {
@@ -1066,13 +1066,6 @@ fn tool_part(
         "time": { "created": created, "completed": at },
         "state": state,
     })
-}
-
-/// A failed Bash result's `Exit code N` header: the output after it and `N`.
-fn exit_code(text: &str) -> Option<(&str, i64)> {
-    let rest = text.strip_prefix("Exit code ")?;
-    let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
-    Some((output, code.parse().ok()?))
 }
 
 /// `path` relative to the session directory when it is inside it.
@@ -1939,6 +1932,11 @@ mod store {
 
     /// Give a converted session the model this machine's `OpenCode` would use
     /// in its directory: `session import` needs one it can run.
+    ///
+    /// # Errors
+    ///
+    /// When `opencode debug config` cannot run or fails, no model is
+    /// configured or picked, or the document is not a 2.x export.
     pub fn stamp_local_model(transcript: &mut Transcript<OpenCode>) -> Result<()> {
         let model = target_model(transcript.meta.cwd.as_deref())?;
         stamp_model(&mut transcript.body, &model)
