@@ -119,4 +119,4 @@ jobs:
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
             --notes-file artifacts/release-notes/notes.md \
-            artifacts/txcript-*/txcript-*
+            artifacts/seam-*/seam-*

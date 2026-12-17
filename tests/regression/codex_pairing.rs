@@ -64,32 +64,51 @@ fn reused_call_ids_preserve_result_types_and_round_trip() {
     }
 
     let native = codex::Codex::from_common(&common).unwrap();
-    let kinds: Vec<_> = native
+    // Code mode wraps every call, patches included, in `exec`; the reused id
+    // is minted once and each call keeps its own output.
+    let items: Vec<_> = native
         .body
         .iter()
-        .filter(|line| line.kind == "response_item" && line.payload["call_id"] == "reused")
-        .map(|line| line.payload["type"].as_str().unwrap())
+        .filter(|line| line.kind == "response_item")
+        .map(|line| {
+            (
+                line.payload["type"].as_str().unwrap(),
+                &line.payload["call_id"],
+            )
+        })
+        .filter(|(kind, _)| kind.starts_with("custom_tool_call"))
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            "function_call",
-            "function_call_output",
-            "custom_tool_call",
-            "custom_tool_call_output",
-            "function_call",
-            "function_call_output",
-            "custom_tool_call",
-            "custom_tool_call_output",
-            "function_call",
-            "function_call_output",
-            "custom_tool_call",
-            "custom_tool_call_output",
-            "function_call",
-            "function_call_output",
-        ]
-    );
-    assert_eq!(common, codex::Codex::to_common(&native).unwrap());
+    let id = items[0].1;
+    assert_eq!(items.len(), 14);
+    assert!(id.as_str().is_some_and(|id| id.starts_with("call_")));
+    for (i, (kind, call_id)) in items.iter().enumerate() {
+        assert_eq!(
+            *kind,
+            ["custom_tool_call", "custom_tool_call_output"][i % 2]
+        );
+        assert_eq!(call_id, &id);
+    }
+    // Codex renames ids; the reused one is still one id for every call.
+    let mut back = codex::Codex::to_common(&native).unwrap();
+    let read_ids: Vec<&str> = back
+        .body
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|block| match block {
+            Block::ToolUse { id, .. } => Some(id.as_str()),
+            Block::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read_ids, vec![read_ids[0]; 14]);
+    for block in back.body.iter_mut().flat_map(|m| m.content.iter_mut()) {
+        match block {
+            Block::ToolUse { id, .. } => *id = "reused".into(),
+            Block::ToolResult { tool_use_id, .. } => *tool_use_id = "reused".into(),
+            _ => {}
+        }
+    }
+    assert_eq!(common, back);
 }
 
 /// Fixed in 7b854de ("pair reused tool IDs by call occurrence"), issue #59.

@@ -51,28 +51,28 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           set -eu
-          name="txcript-${{ matrix.target }}"
+          name="seam-${{ matrix.target }}"
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/txcript" LICENSE dist/
-          tar -czf "$name.tar.gz" -C dist txcript LICENSE
+          cp "target/${{ matrix.target }}/release/seam" LICENSE dist/
+          tar -czf "$name.tar.gz" -C dist seam LICENSE
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-          ./dist/txcript --version
+          ./dist/seam --version
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "txcript-${{ matrix.target }}"
+          $name = "seam-${{ matrix.target }}"
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/txcript.exe", LICENSE dist/
-          Compress-Archive -Path dist/txcript.exe, dist/LICENSE -DestinationPath "$name.zip"
+          Copy-Item "target/${{ matrix.target }}/release/seam.exe", LICENSE dist/
+          Compress-Archive -Path dist/seam.exe, dist/LICENSE -DestinationPath "$name.zip"
           (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
-          & ./dist/txcript.exe --version
+          & ./dist/seam.exe --version
       - uses: actions/upload-artifact@v4
         with:
-          name: txcript-${{ matrix.target }}
+          name: seam-${{ matrix.target }}
           path: |
-            txcript-${{ matrix.target }}.tar.gz
-            txcript-${{ matrix.target }}.tar.gz.sha256
-            txcript-${{ matrix.target }}.zip
-            txcript-${{ matrix.target }}.zip.sha256
+            seam-${{ matrix.target }}.tar.gz
+            seam-${{ matrix.target }}.tar.gz.sha256
+            seam-${{ matrix.target }}.zip
+            seam-${{ matrix.target }}.zip.sha256
           if-no-files-found: error

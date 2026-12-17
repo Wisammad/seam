@@ -33,33 +33,33 @@
 
 ## Попробовать CLI
 
-Скачайте готовый исполняемый файл для macOS, Linux или Windows со [страницы релизов](https://github.com/skillsynchq/txcript/releases) или установите из исходного кода с Rust 1.96 или новее:
+Скачайте готовый исполняемый файл для macOS, Linux или Windows со [страницы релизов](https://github.com/Wisammad/seam/releases) или установите из исходного кода с Rust 1.96 или новее:
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 Найдите сессию Claude Code и продолжите её в Codex:
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-Используйте ID из списка; подойдёт и однозначный префикс. txcript записывает новую сессию в родном формате и запускает Codex в сохранённом рабочем каталоге. Исходная сессия сохраняется. Заранее установите целевого агента и войдите в аккаунт.
+Используйте ID из списка; подойдёт и однозначный префикс. seam записывает новую сессию в родном формате и запускает Codex в сохранённом рабочем каталоге. Исходная сессия сохраняется. Заранее установите целевого агента и войдите в аккаунт.
 
 Другие способы работы с сессиями:
 
 ```sh
-txcript query "relay bug"                # поиск по локальной истории сессий
-txcript view <session-id>                # чтение разговора в терминале
-txcript crop <session-id>                # редактирование или обрезка истории в новой копии
-txcript export <session-id> --out run.json
+seam query "relay bug"                # поиск по локальной истории сессий
+seam view <session-id>                # чтение разговора в терминале
+seam crop <session-id>                # редактирование или обрезка истории в новой копии
+seam export <session-id> --out run.json
 ```
 
-Перенесите `run.json` на другой компьютер и продолжите с помощью `txcript continue ./run.json --with claude_code`. Файлы проекта перенесите отдельно.
+Перенесите `run.json` на другой компьютер и продолжите с помощью `seam continue ./run.json --with claude_code`. Файлы проекта перенесите отдельно.
 
-Запустите `txcript mcp`, чтобы клиент MCP мог получать список прошлых сессий, искать и читать их. Инструменты работают только на чтение. Фильтры, диапазоны сообщений и интеграция с оболочкой описаны в [справочнике CLI](../usage.md#cli).
+Запустите `seam mcp`, чтобы клиент MCP мог получать список прошлых сессий, искать и читать их. Инструменты работают только на чтение. Фильтры, диапазоны сообщений и интеграция с оболочкой описаны в [справочнике CLI](../usage.md#cli).
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ writeFileSync("rollout.jsonl", output);
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple также представляет рассуждения, вызовы инструментов, результаты, изображения и метаданные. Именно этот формат выдаёт `txcript export`.
+Simple также представляет рассуждения, вызовы инструментов, результаты, изображения и метаданные. Именно этот формат выдаёт `seam export`.
 
 ## Что сохраняется
 

@@ -228,6 +228,180 @@ impl Transcript<Common> {
     pub fn tool_pairs(&self) -> std::result::Result<Vec<(usize, usize)>, CropError> {
         tool_pairs(&self.body)
     }
+
+    /// Each `apply_patch` call (Codex's patch envelope) whose patch only
+    /// adds files and edits them by anchored hunks, as the Write and Edit
+    /// calls that make the same change, for a harness without that tool.
+    /// The call's result answers each of them. A patch that failed or has no
+    /// result stays whole: its one result cannot say which parts applied.
+    pub fn split_patch_calls(&mut self) {
+        let succeeded: std::collections::HashSet<(usize, usize)> = block_pairs(&self.body)
+            .into_iter()
+            .filter(|&(_, (m, b))| {
+                matches!(
+                    self.body[m].content[b],
+                    crate::common::Block::ToolResult {
+                        is_error: false,
+                        ..
+                    }
+                )
+            })
+            .map(|(call, _)| call)
+            .collect();
+        let mut split: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (m, message) in self.body.iter_mut().enumerate() {
+            let mut content = Vec::with_capacity(message.content.len());
+            for (b, block) in std::mem::take(&mut message.content).into_iter().enumerate() {
+                match block {
+                    crate::common::Block::ToolUse {
+                        id,
+                        tool: crate::common::Tool::Raw { tool_name, input },
+                    } if tool_name == "ApplyPatch" => {
+                        let edits = input
+                            .get("patch")
+                            .or(Some(&input))
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(crate::common::patch_edits)
+                            .filter(|edits| !edits.is_empty() && succeeded.contains(&(m, b)));
+                        let Some(edits) = edits else {
+                            content.push(crate::common::Block::ToolUse {
+                                id,
+                                tool: crate::common::Tool::Raw { tool_name, input },
+                            });
+                            continue;
+                        };
+                        let ids: Vec<String> =
+                            (0..edits.len()).map(|n| format!("{id}#{n}")).collect();
+                        for (id, tool) in ids.iter().zip(edits) {
+                            content.push(crate::common::Block::ToolUse {
+                                id: id.clone(),
+                                tool,
+                            });
+                        }
+                        split.insert(id, ids);
+                    }
+                    crate::common::Block::ToolResult {
+                        tool_use_id,
+                        content: output,
+                        is_error,
+                    } if split.contains_key(&tool_use_id) => {
+                        for id in split.remove(&tool_use_id).into_iter().flatten() {
+                            content.push(crate::common::Block::ToolResult {
+                                tool_use_id: id.clone(),
+                                content: output.clone(),
+                                is_error,
+                            });
+                        }
+                    }
+                    other => content.push(other),
+                }
+            }
+            message.content = content;
+        }
+    }
+
+    /// Each complete directory listing `OpenCode`'s read tool returned
+    /// (`Read directory P, entries 1-N`), as the `ls -1Ap P` call that
+    /// prints the same entries, for a harness whose read tool takes files
+    /// only. A paged or truncated listing stays a read.
+    pub fn directory_reads_as_listings(&mut self) {
+        use crate::common::{Block, Tool, ToolOutput};
+        let pairs = block_pairs(&self.body);
+        for ((cm, cb), (rm, rb)) in pairs {
+            let Block::ToolUse {
+                tool:
+                    Tool::Read {
+                        file_path: path,
+                        offset: None,
+                        limit: None,
+                    },
+                ..
+            } = &self.body[cm].content[cb]
+            else {
+                continue;
+            };
+            let Block::ToolResult {
+                content: ToolOutput::Text(text),
+                is_error: false,
+                ..
+            } = &self.body[rm].content[rb]
+            else {
+                continue;
+            };
+            let Some(rest) = text.strip_prefix(&format!("Read directory {path}, ")) else {
+                continue;
+            };
+            let mut lines = rest.split('\n');
+            let complete = match lines.next() {
+                Some("0 entries") => true,
+                Some(range) => range.strip_prefix("entries 1-").is_some(),
+                None => false,
+            };
+            let mut entries: Vec<&str> = lines.collect();
+            if !complete || entries.iter().any(|e| e.starts_with("[Output truncated")) {
+                continue;
+            }
+            entries.sort_unstable();
+            let listing: String = entries.iter().flat_map(|entry| [*entry, "\n"]).collect();
+            let command = format!("ls -1Ap {}", crate::harness::shell_path(path));
+            if let Block::ToolResult {
+                content: ToolOutput::Text(text),
+                ..
+            } = &mut self.body[rm].content[rb]
+            {
+                *text = listing;
+            }
+            if let Block::ToolUse { tool, .. } = &mut self.body[cm].content[cb] {
+                *tool = Tool::Bash {
+                    command,
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                };
+            }
+        }
+    }
+
+    /// Drop what only the source harness can vouch for, before a copy goes
+    /// to another one: its reasoning blocks (signed or encrypted for its own
+    /// models) and the models, usage and CLI version it recorded.
+    pub fn shed_source_provenance(&mut self) {
+        for message in &mut self.body {
+            message
+                .content
+                .retain(|block| !matches!(block, crate::common::Block::Thinking { .. }));
+            message.model = None;
+            message.usage = None;
+        }
+        self.body.retain(|message| !message.content.is_empty());
+        self.meta.model = None;
+        self.meta.cli_version = None;
+    }
+}
+
+/// Each tool result's call, as (message, block) positions: a reused id pairs
+/// a result with the latest call made under it.
+fn block_pairs(body: &[Message]) -> Vec<((usize, usize), (usize, usize))> {
+    let mut open = HashMap::new();
+    let mut pairs = Vec::new();
+    for (m, message) in body.iter().enumerate() {
+        for (b, block) in message.content.iter().enumerate() {
+            match block {
+                crate::common::Block::ToolUse { id, .. } => {
+                    open.insert(id.as_str(), (m, b));
+                }
+                crate::common::Block::ToolResult { tool_use_id, .. } => {
+                    if let Some(call) = open.remove(tool_use_id.as_str()) {
+                        pairs.push((call, (m, b)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pairs
 }
 
 fn tool_pairs(body: &[Message]) -> std::result::Result<Vec<(usize, usize)>, CropError> {
@@ -599,6 +773,252 @@ mod tests {
 
     fn text(value: &str) -> Message {
         message(Role::User, vec![Block::Text { text: value.into() }])
+    }
+
+    fn call(id: &str, tool: Tool) -> Message {
+        message(
+            Role::Assistant,
+            vec![Block::ToolUse {
+                id: id.into(),
+                tool,
+            }],
+        )
+    }
+
+    fn result(id: &str, output: &str) -> Message {
+        message(
+            Role::User,
+            vec![Block::ToolResult {
+                tool_use_id: id.into(),
+                content: ToolOutput::Text(output.into()),
+                is_error: false,
+            }],
+        )
+    }
+
+    #[test]
+    fn split_patch_calls_turns_adds_and_hunks_into_writes_and_edits() {
+        let patch = "*** Begin Patch\n*** Add File: /w/new.txt\n+hello\n*** Update File: /w/a.py\n@@\n def f():\n-    return 1\n+    return 2\n*** End Patch\n";
+        let mut source = transcript(vec![
+            call(
+                "c1",
+                Tool::Raw {
+                    tool_name: "ApplyPatch".into(),
+                    input: serde_json::Value::String(patch.into()),
+                },
+            ),
+            result("c1", "{}"),
+        ]);
+
+        source.split_patch_calls();
+
+        let expected = vec![
+            message(
+                Role::Assistant,
+                vec![
+                    Block::ToolUse {
+                        id: "c1#0".into(),
+                        tool: Tool::Write {
+                            file_path: "/w/new.txt".into(),
+                            content: "hello".into(),
+                        },
+                    },
+                    Block::ToolUse {
+                        id: "c1#1".into(),
+                        tool: Tool::Edit {
+                            file_path: "/w/a.py".into(),
+                            old_string: "def f():\n    return 1".into(),
+                            new_string: "def f():\n    return 2".into(),
+                            replace_all: false,
+                        },
+                    },
+                ],
+            ),
+            message(
+                Role::User,
+                ["c1#0", "c1#1"]
+                    .into_iter()
+                    .map(|id| Block::ToolResult {
+                        tool_use_id: id.into(),
+                        content: ToolOutput::Text("{}".into()),
+                        is_error: false,
+                    })
+                    .collect(),
+            ),
+        ];
+        assert_eq!(source.body, expected);
+    }
+
+    #[test]
+    fn a_failed_patch_stays_one_call() {
+        let patch = "*** Begin Patch\n*** Add File: /w/a.txt\n+a\n*** Add File: /w/b.txt\n+b\n*** End Patch\n";
+        let apply = Tool::Raw {
+            tool_name: "ApplyPatch".into(),
+            input: serde_json::Value::String(patch.into()),
+        };
+        let mut failed = result("c1", "b.txt: permission denied");
+        if let Block::ToolResult { is_error, .. } = &mut failed.content[0] {
+            *is_error = true;
+        }
+        let mut source = transcript(vec![call("c1", apply.clone()), failed.clone()]);
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body, [call("c1", apply), failed]);
+    }
+
+    #[test]
+    fn split_patch_calls_leaves_a_later_call_reusing_the_id_its_own_result() {
+        let patch = "*** Begin Patch\n*** Add File: /w/new.txt\n+hello\n*** End Patch\n";
+        let bash = Tool::Bash {
+            command: "ls".into(),
+            workdir: None,
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let mut source = transcript(vec![
+            call(
+                "c1",
+                Tool::Raw {
+                    tool_name: "ApplyPatch".into(),
+                    input: serde_json::Value::String(patch.into()),
+                },
+            ),
+            result("c1", "{}"),
+            call("c1", bash.clone()),
+            result("c1", "a\n"),
+        ]);
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body[2], call("c1", bash));
+        assert_eq!(source.body[3], result("c1", "a\n"));
+    }
+
+    #[test]
+    fn split_patch_calls_keeps_patches_it_cannot_express_as_edits() {
+        let patch = "*** Begin Patch\n*** Delete File: /w/gone.txt\n*** End Patch\n";
+        let tool = Tool::Raw {
+            tool_name: "ApplyPatch".into(),
+            input: serde_json::Value::String(patch.into()),
+        };
+        let mut source = transcript(vec![call("c1", tool), result("c1", "{}")]);
+        let before = source.body.clone();
+
+        source.split_patch_calls();
+
+        assert_eq!(source.body, before);
+    }
+
+    #[test]
+    fn a_directory_read_reusing_an_id_leaves_the_earlier_call_alone() {
+        let bash = Tool::Bash {
+            command: "pwd".into(),
+            workdir: None,
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let read = Tool::Read {
+            file_path: "/w".into(),
+            offset: None,
+            limit: None,
+        };
+        let mut source = transcript(vec![
+            call("c1", bash.clone()),
+            result("c1", "/w\n"),
+            call("c1", read),
+            result("c1", "Read directory /w, entries 1-1\na.txt"),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert_eq!(source.body[0], call("c1", bash));
+        assert_eq!(
+            source.body[2],
+            call(
+                "c1",
+                Tool::Bash {
+                    command: "ls -1Ap /w".into(),
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                }
+            )
+        );
+        assert_eq!(source.body[3], result("c1", "a.txt\n"));
+    }
+
+    #[test]
+    fn a_listed_directory_that_starts_with_a_dash_is_not_an_option() {
+        let read = Tool::Read {
+            file_path: "-w".into(),
+            offset: None,
+            limit: None,
+        };
+        let mut source = transcript(vec![
+            call("c1", read),
+            result("c1", "Read directory -w, entries 1-1\na.txt"),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert!(matches!(
+            &source.body[0].content[0],
+            Block::ToolUse { tool: Tool::Bash { command, .. }, .. } if command == "ls -1Ap ./-w"
+        ));
+    }
+
+    #[test]
+    fn directory_reads_become_ls_with_entries_in_ls_order() {
+        let read = |id: &str| {
+            call(
+                id,
+                Tool::Read {
+                    file_path: "/w".into(),
+                    offset: None,
+                    limit: None,
+                },
+            )
+        };
+        let mut source = transcript(vec![
+            read("full"),
+            result(
+                "full",
+                "Read directory /w, entries 1-3\nsrc/\n.git/\nREADME.md",
+            ),
+            read("paged"),
+            result(
+                "paged",
+                "Read directory /w, entries 1-1\nsrc/\n[Output truncated. Continue reading with offset: 2]",
+            ),
+        ]);
+
+        source.directory_reads_as_listings();
+
+        assert_eq!(
+            source.body[0].content,
+            vec![Block::ToolUse {
+                id: "full".into(),
+                tool: Tool::Bash {
+                    command: "ls -1Ap /w".into(),
+                    workdir: None,
+                    timeout_ms: None,
+                    description: None,
+                    run_in_background: false,
+                },
+            }]
+        );
+        assert_eq!(source.body[1], result("full", ".git/\nREADME.md\nsrc/\n"));
+        assert!(matches!(
+            &source.body[2].content[0],
+            Block::ToolUse {
+                tool: Tool::Read { .. },
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -171,7 +171,7 @@ fn origin_name(origin: Origin) -> &'static str {
     }
 }
 
-/// The read-only session MCP server used by `txcript mcp`.
+/// The read-only session MCP server used by `seam mcp`.
 ///
 /// The type also implements [`ServerHandler`], so a larger MCP server can
 /// delegate session tool listing and calls to it.
@@ -264,9 +264,9 @@ fn strip_nested_formats(value: &mut serde_json::Value) {
 )]
 impl SessionServer {
     /// List local sessions newest-first, with the same harness and working
-    /// directory filters as `txcript list`, paged by `limit`/`offset`.
+    /// directory filters as `seam list`, paged by `limit`/`offset`.
     #[tool(
-        description = "List local coding-agent sessions newest-first. Optional `from` and `cwd` filters match the txcript CLI; omitted filters include all harnesses or directories. Live web sources are not listed here. Optional `limit`/`offset` page the listing; the result carries the pre-paging `total`.",
+        description = "List local coding-agent sessions newest-first. Optional `from` and `cwd` filters match the seam CLI; omitted filters include all harnesses or directories. Live web sources are not listed here. Optional `limit`/`offset` page the listing; the result carries the pre-paging `total`.",
         annotations(title = "List sessions", read_only_hint = true)
     )]
     fn list_sessions(
@@ -282,9 +282,7 @@ impl SessionServer {
         ) {
             let name = from.map_or("live source", HarnessId::as_str);
             return Err(ErrorData::invalid_params(
-                format!(
-                    "list_sessions does not enumerate {name}; use `txcript list --from {name}`"
-                ),
+                format!("list_sessions does not enumerate {name}; use `seam list --from {name}`"),
                 None,
             ));
         }
@@ -309,7 +307,7 @@ impl SessionServer {
     }
 
     /// Search local session content with the same matching, harness, and
-    /// working-directory behavior as `txcript query <pattern>`.
+    /// working-directory behavior as `seam query <pattern>`.
     ///
     /// The server runs beside whatever its person is doing, so the search
     /// keeps to half the cores and holds no index: each session is searched
@@ -317,7 +315,7 @@ impl SessionServer {
     /// hearing the client, and stops reading sessions once the client
     /// cancels the request or is gone.
     #[tool(
-        description = "Search local coding-agent sessions for a literal, case-insensitive pattern: it must appear in a line exactly as written, spaces included. Tool output (command output, file contents read) is searched only when `tool_output` is true. Optional `from`, `cwd`, `git_branch`, `model`, `since`, and `until` filters match the txcript CLI flags; omitted filters search all sessions.",
+        description = "Search local coding-agent sessions for a literal, case-insensitive pattern: it must appear in a line exactly as written, spaces included. Tool output (command output, file contents read) is searched only when `tool_output` is true. Optional `from`, `cwd`, `git_branch`, `model`, `since`, and `until` filters match the seam CLI flags; omitted filters search all sessions.",
         annotations(title = "Search sessions", read_only_hint = true)
     )]
     async fn search_sessions(
@@ -370,8 +368,8 @@ impl SessionServer {
     }
 
     /// Read one session — or a `#range` of its messages — as the
-    /// token-optimized text projection `txcript view` prints. The optional
-    /// harness scope behaves like `--from` on `txcript continue`.
+    /// token-optimized text projection `seam view` prints. The optional
+    /// harness scope behaves like `--from` on `seam continue`.
     #[tool(
         description = "Read a local session by id (any unambiguous prefix) or exact title as token-optimized text. Append `#range` (1-based inclusive, e.g. `abc#5-12`) to read part of it; reads over the byte budget are refused with suggested sub-ranges. Omit `from` to search every harness.",
         annotations(title = "Read session", read_only_hint = true)
@@ -500,8 +498,8 @@ impl ServerHandler for SessionServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
-                Implementation::new("txcript", env!("CARGO_PKG_VERSION"))
-                    .with_title("txcript session server")
+                Implementation::new("seam", env!("CARGO_PKG_VERSION"))
+                    .with_title("seam session server")
                     .with_description("Find, search, and read local coding-agent sessions"),
             )
             .with_instructions(

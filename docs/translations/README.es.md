@@ -33,33 +33,33 @@ Crea buscadores, visores y editores de sesiones sobre un único modelo de transc
 
 ## Probar la CLI
 
-Descarga un binario para macOS, Linux o Windows desde [Releases](https://github.com/skillsynchq/txcript/releases), o instala desde el código fuente con Rust 1.96 o posterior:
+Descarga un binario para macOS, Linux o Windows desde [Releases](https://github.com/Wisammad/seam/releases), o instala desde el código fuente con Rust 1.96 o posterior:
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 Busca una sesión de Claude Code y continúala en Codex:
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-Usa un ID de la lista; también sirve un prefijo que no sea ambiguo. txcript escribe una nueva sesión en formato nativo y abre Codex en el directorio de trabajo registrado. La sesión original se conserva. Instala el agente de destino e inicia sesión antes de continuar.
+Usa un ID de la lista; también sirve un prefijo que no sea ambiguo. seam escribe una nueva sesión en formato nativo y abre Codex en el directorio de trabajo registrado. La sesión original se conserva. Instala el agente de destino e inicia sesión antes de continuar.
 
 Otras formas de trabajar con tus sesiones:
 
 ```sh
-txcript query "relay bug"                # buscar en el historial local
-txcript view <session-id>                # leer una conversación en la terminal
-txcript crop <session-id>                # editar o recortar el historial en una copia nueva
-txcript export <session-id> --out run.json
+seam query "relay bug"                # buscar en el historial local
+seam view <session-id>                # leer una conversación en la terminal
+seam crop <session-id>                # editar o recortar el historial en una copia nueva
+seam export <session-id> --out run.json
 ```
 
-Copia `run.json` a otra máquina y continúa con `txcript continue ./run.json --with claude_code`. Transfiere los archivos del proyecto por separado.
+Copia `run.json` a otra máquina y continúa con `seam continue ./run.json --with claude_code`. Transfiere los archivos del proyecto por separado.
 
-Ejecuta `txcript mcp` para que un cliente MCP pueda listar, buscar y leer sesiones anteriores. Sus herramientas son de solo lectura. Consulta la [referencia de la CLI](../usage.md#cli) para conocer los filtros, los rangos de mensajes y la integración con el shell.
+Ejecuta `seam mcp` para que un cliente MCP pueda listar, buscar y leer sesiones anteriores. Sus herramientas son de solo lectura. Consulta la [referencia de la CLI](../usage.md#cli) para conocer los filtros, los rangos de mensajes y la integración con el shell.
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ Un agente sin adaptador nativo puede generar [Simple](../formats/simple.md), el 
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple también representa razonamiento, llamadas a herramientas, resultados, imágenes y metadatos. Es el formato que genera `txcript export`.
+Simple también representa razonamiento, llamadas a herramientas, resultados, imágenes y metadatos. Es el formato que genera `seam export`.
 
 ## Qué se conserva
 

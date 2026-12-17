@@ -1,20 +1,20 @@
-# ctrl+shift+r: pick a txcript session recorded in the current folder.
-txcript-cwd-picker() {
+# ctrl+shift+r: pick a seam session recorded in the current folder.
+seam-cwd-picker() {
   printf '\e[=0;1u'                       # legacy keys for the picker's raw reader
-  txcript query --cwd "$PWD" < /dev/tty
+  seam query --cwd "$PWD" < /dev/tty
   printf '\e[=1;1u'
   zle reset-prompt
 }
-zle -N txcript-cwd-picker
+zle -N seam-cwd-picker
 if [[ $TERM == (*kitty*|*ghostty*|*wezterm*) ]]; then
   # In legacy encoding ctrl+shift+r and ctrl+r send the same byte. Enable the
   # kitty keyboard protocol (flag 1, "disambiguate escape codes") only while
   # zle reads a line, via the stateless `CSI = u` set form.
-  txcript--keys-on()  { printf '\e[=1;1u' }
-  txcript--keys-off() { printf '\e[=0;1u' }
+  seam--keys-on()  { printf '\e[=1;1u' }
+  seam--keys-off() { printf '\e[=0;1u' }
   autoload -Uz add-zle-hook-widget
-  add-zle-hook-widget line-init txcript--keys-on
-  add-zle-hook-widget line-finish txcript--keys-off
+  add-zle-hook-widget line-init seam--keys-on
+  add-zle-hook-widget line-finish seam--keys-off
   # Under flag 1, every modified key arrives as a CSI-u sequence; feed the
   # legacy bytes back so every existing binding still fires.
   () {
@@ -40,5 +40,5 @@ if [[ $TERM == (*kitty*|*ghostty*|*wezterm*) ]]; then
   bindkey -s '\e[13;5u' '^M'                            # ctrl+enter
   bindkey '\e[99;5u' send-break                         # ctrl+c aborts the line
   bindkey -s '\e[27u' '\e'                              # bare ESC
-  bindkey '\e[114;6u' txcript-cwd-picker                # ctrl+shift+r
+  bindkey '\e[114;6u' seam-cwd-picker                # ctrl+shift+r
 fi

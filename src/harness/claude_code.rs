@@ -387,6 +387,348 @@ fn response_message_ids(session_id: &str, messages: &[Message]) -> Vec<Option<St
     ids
 }
 
+/// Calls from other harnesses, as Claude Code makes them: `toolu_` ids, a
+/// shell call's working directory as a `cd`, and a successful file edit
+/// answered with Claude Code's own confirmation (the source harness's
+/// wording, such as Codex's `{}`, is its boilerplate, not the edit's).
+pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
+    let session = transcript.meta.id.clone();
+    let cwd = transcript.meta.cwd.clone();
+    let mut confirmations: HashMap<String, String> = HashMap::new();
+    for message in &mut transcript.body {
+        for block in &mut message.content {
+            match block {
+                Block::ToolUse { id, tool } => {
+                    *id = claude_tool_id(&session, id);
+                    let confirmation = match &*tool {
+                        Tool::Edit { file_path, .. } | Tool::MultiEdit { file_path, .. } => {
+                            Some(format!(
+                                "The file {file_path} has been updated successfully. (file state is current in your context \u{2014} no need to Read it back)"
+                            ))
+                        }
+                        Tool::Write { file_path, .. } => Some(format!(
+                            "File created successfully at: {file_path} (file state is current in your context \u{2014} no need to Read it back)"
+                        )),
+                        _ => None,
+                    };
+                    match confirmation {
+                        Some(text) => confirmations.insert(id.clone(), text),
+                        None => confirmations.remove(id.as_str()),
+                    };
+                    *tool = shell_in_cwd(tool.clone(), cwd.as_deref());
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => {
+                    *tool_use_id = claude_tool_id(&session, tool_use_id);
+                    if let Some(text) = confirmations
+                        .remove(tool_use_id.as_str())
+                        .filter(|_| !*is_error)
+                    {
+                        *content = ToolOutput::Text(text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Claude's tool id shape, `toolu_01` and 22 base-62 characters. An id in
+/// that shape is kept; any other maps to one derived from it, so a session
+/// converts to the same ids every time.
+fn claude_tool_id(session: &str, id: &str) -> String {
+    const B62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if id.starts_with("toolu_") {
+        return id.to_string();
+    }
+    let seed = |salt: &str| {
+        Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{session}:{id}:{salt}").as_bytes(),
+        )
+        .into_bytes()
+    };
+    let tail: String = seed("a")
+        .into_iter()
+        .chain(seed("b"))
+        .take(22)
+        .map(|byte| char::from(B62[usize::from(byte) % B62.len()]))
+        .collect();
+    format!("toolu_01{tail}")
+}
+
+/// Claude's Bash has no working-directory argument: a call made elsewhere
+/// than the session's directory starts with a `cd` there.
+fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
+    match tool {
+        Tool::Bash {
+            command,
+            workdir: Some(dir),
+            timeout_ms,
+            description,
+            run_in_background,
+        } => {
+            let command = if cwd == Some(dir.as_str()) {
+                command
+            } else {
+                format!("cd {} && {{ {command}\n}}", super::shell_path(&dir))
+            };
+            Tool::Bash {
+                command,
+                workdir: None,
+                timeout_ms,
+                description,
+                run_in_background,
+            }
+        }
+        other => other,
+    }
+}
+
+/// One instructions file Claude Code reads into a session when it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instructions {
+    path: PathBuf,
+    kind: InstructionsKind,
+    content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstructionsKind {
+    User,
+    Project,
+}
+
+impl InstructionsKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::User => "User",
+            Self::Project => "Project",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::User => "user's private global instructions for all projects",
+            Self::Project => "project instructions, checked into the codebase",
+        }
+    }
+}
+
+/// The instructions files Claude Code loads at the start of a session in
+/// `cwd`: the user's `CLAUDE.md` in `config_dir`, then each `CLAUDE.md` and
+/// `.claude/CLAUDE.md` from the outermost directory down to `cwd`, each
+/// followed by the files it imports with `@path`.
+///
+/// # Errors
+/// When a file cannot be read, or a directory holds a `CLAUDE.local.md` or
+/// `.claude/rules`, which Claude Code also loads but seam does not
+/// reproduce yet.
+pub fn startup_instructions(config_dir: &Path, cwd: &Path) -> Result<Vec<Instructions>> {
+    let mut out = Vec::new();
+    let user = config_dir.join("CLAUDE.md");
+    if user.is_file() {
+        load_instructions(&user, InstructionsKind::User, cwd, 0, &mut out)?;
+    }
+    let mut dirs: Vec<&Path> = cwd.ancestors().filter(|d| d.parent().is_some()).collect();
+    dirs.reverse();
+    for dir in dirs {
+        for unsupported in [
+            dir.join("CLAUDE.local.md"),
+            dir.join(".claude").join("rules"),
+        ] {
+            if unsupported.exists() {
+                return Err(unconvertible(format!(
+                    "{} is loaded by Claude Code at session start, and seam cannot yet write it into a converted session",
+                    unsupported.display()
+                )));
+            }
+        }
+        for file in [dir.join("CLAUDE.md"), dir.join(".claude").join("CLAUDE.md")] {
+            if file.is_file() {
+                load_instructions(&file, InstructionsKind::Project, cwd, 0, &mut out)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn load_instructions(
+    path: &Path,
+    kind: InstructionsKind,
+    cwd: &Path,
+    depth: usize,
+    out: &mut Vec<Instructions>,
+) -> Result<()> {
+    if out.iter().any(|loaded| loaded.path == path) {
+        return Ok(());
+    }
+    let content = strip_html_comments(&fs::read_to_string(path)?)
+        .trim()
+        .to_string();
+    // Claude Code follows at most four hops of imports.
+    let imports = if depth < 4 {
+        imported_paths(path, &content)
+    } else {
+        Vec::new()
+    };
+    out.push(Instructions {
+        path: path.to_path_buf(),
+        kind,
+        content,
+    });
+    for import in imports {
+        if kind == InstructionsKind::Project
+            && !import.canonicalize()?.starts_with(cwd.canonicalize()?)
+        {
+            return Err(unconvertible(format!(
+                "{} imports {}, outside the project: Claude Code asks before loading it, and seam cannot carry that answer",
+                path.display(),
+                import.display()
+            )));
+        }
+        load_instructions(&import, kind, cwd, depth + 1, out)?;
+    }
+    Ok(())
+}
+
+fn strip_html_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find("-->") else {
+            rest = &rest[start..];
+            break;
+        };
+        rest = &rest[start + len + 3..];
+        // Only a comment on a line of its own takes its line break with it.
+        if out.is_empty() || out.ends_with('\n') {
+            rest = rest.strip_prefix('\n').unwrap_or(rest);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The existing files `content` imports: `@path` words outside code.
+fn imported_paths(file: &Path, content: &str) -> Vec<PathBuf> {
+    let base = file.parent().unwrap_or(Path::new("/"));
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for (n, segment) in line.split('`').enumerate() {
+            if n % 2 == 1 {
+                continue;
+            }
+            for word in segment.split_whitespace() {
+                let Some(target) = word.strip_prefix('@').filter(|t| !t.is_empty()) else {
+                    continue;
+                };
+                let path = match target.strip_prefix("~/") {
+                    Some(rest) => match dirs_home() {
+                        Some(home) => home.join(rest),
+                        None => continue,
+                    },
+                    None => base.join(target),
+                };
+                if path.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Put Claude Code's own record of the instructions it loaded right after
+/// the first user prompt, where Claude Code writes it in a session it
+/// starts. On resume it replays the record into the model's context.
+pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructions]) {
+    if files.is_empty() {
+        return;
+    }
+    let Some(index) = records.iter().position(|r| matches!(r, Record::User(_))) else {
+        return;
+    };
+    let Record::User(first) = &records[index] else {
+        return;
+    };
+    let session = first.session_id.clone().unwrap_or_default();
+    let uuid = Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        format!("{session}:startup-instructions").as_bytes(),
+    )
+    .to_string();
+    let rendered = files
+        .iter()
+        .map(|f| {
+            format!(
+                "Contents of {} ({}):\n\n{}",
+                f.path.display(),
+                f.kind.label(),
+                f.content
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut record = serde_json::json!({
+        "parentUuid": first.uuid,
+        "isSidechain": false,
+        "attachment": {
+            "type": "instructions",
+            "files": files.iter().map(|f| serde_json::json!({
+                "path": f.path.display().to_string(),
+                "type": f.kind.name(),
+                "content": f.content,
+            })).collect::<Vec<_>>(),
+        },
+        "type": "attachment",
+        "uuid": uuid,
+        "timestamp": first.timestamp,
+        "rendered": [{"content": format!("<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\n{rendered}\n</system-reminder>")}],
+        "renderedRole": "user",
+        "userType": "external",
+        "sessionId": session,
+    });
+    for (key, value) in [
+        ("cwd", &first.cwd),
+        ("version", &first.version),
+        ("gitBranch", &first.git_branch),
+    ] {
+        if let Some(value) = value {
+            record[key] = Value::String(value.clone());
+        }
+    }
+    let first_uuid = first.uuid.clone();
+    for later in &mut records[index + 1..] {
+        match later {
+            Record::User(entry) | Record::Assistant(entry)
+                if entry.parent_uuid.as_deref() == Some(first_uuid.as_str()) =>
+            {
+                entry.parent_uuid = Some(uuid.clone());
+            }
+            Record::Other(value)
+                if value.get("parentUuid").and_then(Value::as_str) == Some(first_uuid.as_str()) =>
+            {
+                value["parentUuid"] = Value::String(uuid.clone());
+            }
+            _ => {}
+        }
+    }
+    records.insert(index + 1, Record::Other(record));
+}
+
 /// Claude Code's native artifact is a normal `Artifact` tool call followed
 /// by a tool result. Lower path-backed Common artifacts into that observed
 /// shape while leaving the rest of the serializer unchanged.
@@ -1760,5 +2102,102 @@ mod team_lead_prefix_tests {
             matches!(&record, Record::User(e) if e.team_name.as_deref() == Some("session-35838766") && e.agent_name.as_deref() == Some("tr-ru"))
         );
         assert_eq!(Value::from(record), value);
+    }
+}
+
+#[cfg(test)]
+mod shell_in_cwd_tests {
+    #![allow(clippy::panic)]
+
+    use super::{Tool, shell_in_cwd};
+
+    #[test]
+    fn every_branch_of_the_command_runs_only_inside_its_directory() {
+        let tool = Tool::Bash {
+            command: "a || b # note".into(),
+            workdir: Some("/work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd /work && { a || b # note\n}");
+    }
+
+    #[test]
+    fn a_directory_that_starts_with_a_dash_is_not_an_option() {
+        let tool = Tool::Bash {
+            command: "ls".into(),
+            workdir: Some("-work".into()),
+            timeout_ms: None,
+            description: None,
+            run_in_background: false,
+        };
+        let Tool::Bash { command, .. } = shell_in_cwd(tool, Some("/repo")) else {
+            panic!("not a shell call");
+        };
+        assert_eq!(command, "cd ./-work && { ls\n}");
+    }
+}
+
+#[cfg(test)]
+mod startup_instructions_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::startup_instructions;
+    use std::fs;
+
+    #[test]
+    fn imports_follow_four_hops_and_stay_inside_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        for n in 1..=5 {
+            fs::write(
+                project.join(format!("{n}.md")),
+                format!("hop {n} @{}.md", n + 1),
+            )
+            .unwrap();
+        }
+        fs::write(project.join("6.md"), "hop 6").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @1.md").unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            [
+                "root @1.md",
+                "hop 1 @2.md",
+                "hop 2 @3.md",
+                "hop 3 @4.md",
+                "hop 4 @5.md"
+            ]
+        );
+
+        fs::write(home.path().join("secret.md"), "SECRET").unwrap();
+        fs::write(project.join("CLAUDE.md"), "root @../secret.md").unwrap();
+        assert!(startup_instructions(&config, &project).is_err());
+    }
+
+    #[test]
+    fn a_comment_after_text_keeps_its_line_break() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("rules.md"), "RULES").unwrap();
+        fs::write(
+            project.join("CLAUDE.md"),
+            "<!-- own line -->\nfoo<!-- after text -->\n@rules.md\n",
+        )
+        .unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(contents, ["foo\n@rules.md", "RULES"]);
     }
 }

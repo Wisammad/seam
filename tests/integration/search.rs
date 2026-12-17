@@ -550,12 +550,12 @@ fn query_filter_cwd_path_prefix() {
 // ── tool output ─────────────────────────────────────────────────────────────
 //
 // Tool output is indexed like every other origin but searched only when a
-// query selects `Origin::ToolResult` — what `txcript query --tool-output` and
+// query selects `Origin::ToolResult` — what `seam query --tool-output` and
 // the MCP `tool_output` argument do. These pin that the wider scope finds
 // tool output with the same literal, case-insensitive semantics as message
 // text, and changes nothing else.
 
-/// The query `txcript query` and the MCP search tool build (the CLI crate's
+/// The query `seam query` and the MCP search tool build (the CLI crate's
 /// `user_query`): one literal needle, case-insensitive, tool output searched
 /// only when asked.
 fn cli_query(pattern: &str, tool_output: bool) -> Query {

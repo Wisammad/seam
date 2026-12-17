@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 description = "CLI for listing, searching, and continuing txcript sessions."
 license = "Apache-2.0"
-repository = "https://github.com/skillsynchq/txcript"
+repository = "https://github.com/Wisammad/seam"
 # Not published: crates.io ships only the txcript library. Install the CLI
 # from git (`cargo install --git … txcript-cli`) or a local checkout.
 publish = false
@@ -17,12 +17,12 @@ name = "txcript_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "txcript"
+name = "seam"
 path = "src/main.rs"
 
 [features]
 default = ["mcp"]
-# `txcript mcp` and its rmcp/tokio dependencies.
+# `seam mcp` and its rmcp/tokio dependencies.
 mcp = ["dep:rmcp", "dep:schemars", "dep:tokio"]
 
 [dependencies]
@@ -65,9 +65,9 @@ workspace = true
 
 # Prebuilt binaries are attached to every GitHub Release, one archive per
 # target with the executable at the archive root. Install without compiling:
-#   cargo binstall --git https://github.com/skillsynchq/txcript txcript-cli
+#   cargo binstall --git https://github.com/Wisammad/seam txcript-cli
 [package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/txcript-{ target }{ archive-suffix }"
+pkg-url = "{ repo }/releases/download/v{ version }/seam-{ target }{ archive-suffix }"
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
 

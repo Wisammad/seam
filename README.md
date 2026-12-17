@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
-    <img src="docs/assets/wordmark-light.svg" alt="txcript" width="600">
+    <img src="docs/assets/wordmark-light.svg" alt="seam (a fork of txcript)" width="600">
   </picture>
 </p>
 
@@ -19,9 +19,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-555" alt="License"></a>
 </p>
 
-txcript is a library for converting agent sessions. Start a conversation in Claude Code and continue it in Codex, carrying over messages, reasoning, and tool history where the target supports them.
+seam continues a coding-agent session in another agent: start in Claude Code, Codex or OpenCode and resume in either of the others, with the earlier messages and tool calls written the way the target agent writes its own. What a copy leaves out, such as the source model's reasoning (dropped on purpose, even where the target could store it), is listed in [docs/native.md](docs/native.md).
 
-Build session search, viewers, and editors against one transcript model. txcript handles the agent-specific formats, with a Rust API, a JavaScript package, and a CLI.
+seam is a fork of [txcript](https://github.com/skillsynchq/txcript) by SkillSync, under the same Apache-2.0 license. The library keeps the `txcript` crate name; the command-line tool is `seam`.
+
+Build session search, viewers, and editors against one transcript model. The library handles the agent-specific formats, with a Rust API, a JavaScript package, and a CLI.
 
 [Try the CLI](#try-the-cli) · [Use the library](#use-the-library) · [Supported agents](#supported-agents) · [Documentation](#documentation)
 
@@ -31,33 +33,33 @@ Build session search, viewers, and editors against one transcript model. txcript
 
 ## Try the CLI
 
-Download a binary for macOS, Linux, or Windows from [Releases](https://github.com/skillsynchq/txcript/releases), or install from source with Rust 1.96 or newer:
+Install from source with Rust 1.96 or newer:
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 Find a Claude Code session and continue it in Codex:
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-Use an ID from the list; an unambiguous prefix works too. txcript writes a new native session and launches Codex in the recorded working directory. The source session is kept. Have the target agent installed and signed in before continuing.
+Use an ID from the list; an unambiguous prefix works too. seam writes a new native session and launches Codex in the recorded working directory. The source session is kept. Have the target agent installed and signed in before continuing.
 
 Other ways to work with your sessions:
 
 ```sh
-txcript query "relay bug"                # search local session history
-txcript view <session-id>                # read a conversation in the terminal
-txcript crop <session-id>                # edit or trim history into a new copy
-txcript export <session-id> --out run.json
+seam query "relay bug"                # search local session history
+seam view <session-id>                # read a conversation in the terminal
+seam crop <session-id>                # edit or trim history into a new copy
+seam export <session-id> --out run.json
 ```
 
-Move `run.json` to another machine and continue it with `txcript continue ./run.json --with claude_code`. Bring the project files separately.
+Move `run.json` to another machine and continue it with `seam continue ./run.json --with claude_code`. Bring the project files separately.
 
-Run `txcript mcp` to let an MCP client list, search, and read past sessions. Its tools are read-only. See the [CLI reference](docs/usage.md#cli) for filters, message ranges, and shell integration.
+Run `seam mcp` to let an MCP client list, search, and read past sessions. Its tools are read-only. See the [CLI reference](docs/usage.md#cli) for filters, message ranges, and shell integration.
 
 ## Use the library
 
@@ -141,16 +143,18 @@ An agent without a native adapter can emit [Simple](docs/formats/simple.md), txc
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple also represents reasoning, tool calls, results, images, and metadata. It is the format `txcript export` writes.
+Simple also represents reasoning, tool calls, results, images, and metadata. It is the format `seam export` writes.
 
 ## What carries over
 
 The common model represents messages, reasoning, tool calls and results, images, metadata, and token usage. What survives conversion depends on what the source records and the destination can represent. Agent-specific records and unsupported fields can be lost.
 
 Conversion carries conversation history. The destination supplies its own system instructions and tools, and project files must be available separately. Native load/save and conversion have different preservation guarantees; see each [format's caveats](docs/formats/README.md).
+
+Between Claude Code, Codex and OpenCode, a continued session is written as the target writes its own: its tool names, call shapes, ids, result wording and session records. Some things cannot be made native and are dropped or left as they are; [docs/native.md](docs/native.md) lists them, with what a resumed agent can still notice.
 
 ## Documentation
 
@@ -163,4 +167,4 @@ Conversion carries conversation history. The destination supplies its own system
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). seam is derived from [txcript](https://github.com/skillsynchq/txcript) (Apache-2.0) by SkillSync.

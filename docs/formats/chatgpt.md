@@ -17,7 +17,7 @@ Like the Claude Chat harness reuses Claude Desktop, the ChatGPT harness reuses
 the ChatGPT login already managed by Codex:
 
 ```sh
-txcript list --from chatgpt
+seam list --from chatgpt
 ```
 
 It reads the access token and account id from `CODEX_HOME/auth.json`, falling
@@ -47,7 +47,7 @@ The current read path is:
 An exact UUID can skip the list entirely:
 
 ```sh
-txcript view 6a8d3401-2098-83ea-8ddd-3d034e6f0a28 --from chatgpt
+seam view 6a8d3401-2098-83ea-8ddd-3d034e6f0a28 --from chatgpt
 ```
 
 The production conversation origin is fixed to `https://chatgpt.com`; tokens
@@ -57,7 +57,7 @@ use a browser-compatible transport profile, Codex's bearer token and
 headers are marked sensitive and server errors are length-limited and scrubbed
 before display.
 
-Aggregate operations such as bare `txcript list` never contact ChatGPT.
+Aggregate operations such as bare `seam list` never contact ChatGPT.
 Discovery requires explicit `--from chatgpt`, prints a warning, and direct Rust
 calls to `ChatGptStore::discover()` produce a compile-time deprecation warning.
 MCP `list_sessions` refuses live account enumeration. Direct exact-ID reads are
@@ -108,7 +108,7 @@ user or assistant turns.
 
 - `Codec::from_common`, `Store::save`, and `Store::delete` always return a
   source-only error.
-- `txcript continue <chatgpt-id>` without another target is refused, as is any
+- `seam continue <chatgpt-id>` without another target is refused, as is any
   `--with chatgpt`. Pulling into a writable harness is supported.
 - Side branches, system/developer records, citations, feedback/UI state,
   object-valued multimodal parts, attachments, unknown content kinds, and

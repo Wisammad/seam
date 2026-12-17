@@ -1,10 +1,10 @@
-//! `txcript export` — write a session as a Simple interchange document.
+//! `seam export` — write a session as a Simple interchange document.
 //!
 //! The source is resolved exactly like `view` (id or exact title, optional
 //! `#range`). The output is the full-fidelity Simple rendering of the
 //! canonical model — every `Transcript<Common>` field has a slot in Simple —
 //! so the document is the session as txcript sees it, detached from any
-//! harness's store. `txcript continue <file> --with <harness>` brings it
+//! harness's store. `seam continue <file> --with <harness>` brings it
 //! back into a harness, on this machine or another.
 
 use std::path::Path;
@@ -30,7 +30,7 @@ pub fn cmd_export(
         Some(path) => {
             std::fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
         }
-        // A failed write means the reader is gone (`txcript export … | head`):
+        // A failed write means the reader is gone (`seam export … | head`):
         // finish quietly instead of panicking the way `print!` would.
         None => {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes());

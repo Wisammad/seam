@@ -1107,7 +1107,7 @@ fn ui_entry_text(content: Option<&Value>) -> Option<String> {
 /// (the `opencode` or `hermes` feature). Seeds `agents/<id>/store.db`
 /// `transcript_entries`, writes agent-transcripts JSONL, then `openAgent`.
 ///
-/// `metadata` is an optional JSON object from `txcript continue --metadata`.
+/// `metadata` is an optional JSON object from `seam continue --metadata`.
 /// Recognized keys today: `name`, `description` (agent profile). Unknown keys
 /// are ignored.
 ///

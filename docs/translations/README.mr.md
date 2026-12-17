@@ -33,33 +33,33 @@ txcript ही एजंटची सेशन रूपांतरित क�
 
 ## CLI वापरून पाहा
 
-[रिलीज पृष्ठावरून](https://github.com/skillsynchq/txcript/releases) macOS, Linux किंवा Windows साठी तयार बायनरी डाउनलोड करा, किंवा Rust 1.96 किंवा त्यानंतरची आवृत्ती वापरून सोर्समधून इन्स्टॉल करा:
+[रिलीज पृष्ठावरून](https://github.com/Wisammad/seam/releases) macOS, Linux किंवा Windows साठी तयार बायनरी डाउनलोड करा, किंवा Rust 1.96 किंवा त्यानंतरची आवृत्ती वापरून सोर्समधून इन्स्टॉल करा:
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
 ```
 
 Claude Code मधील सेशन शोधा आणि Codex मध्ये पुढे सुरू करा:
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+seam list --from claude_code
+seam continue <session-id> --with codex
 ```
 
-यादीतील ID वापरा; सेशन निःसंदिग्धपणे ओळखणारा ID चा सुरुवातीचा भागही चालतो. txcript गंतव्य एजंटच्या मूळ स्वरूपात नवीन सेशन लिहिते आणि नोंदवलेल्या कार्यरत डिरेक्टरीमध्ये Codex सुरू करते. मूळ सेशन जतन होते. पुढे सुरू करण्याआधी गंतव्य एजंट इन्स्टॉल करून त्यात लॉग इन करा.
+यादीतील ID वापरा; सेशन निःसंदिग्धपणे ओळखणारा ID चा सुरुवातीचा भागही चालतो. seam गंतव्य एजंटच्या मूळ स्वरूपात नवीन सेशन लिहिते आणि नोंदवलेल्या कार्यरत डिरेक्टरीमध्ये Codex सुरू करते. मूळ सेशन जतन होते. पुढे सुरू करण्याआधी गंतव्य एजंट इन्स्टॉल करून त्यात लॉग इन करा.
 
 सेशनवर काम करण्याचे इतर मार्ग:
 
 ```sh
-txcript query "relay bug"                # स्थानिक सेशन इतिहासात शोधा
-txcript view <session-id>                # टर्मिनलमध्ये संवाद वाचा
-txcript crop <session-id>                # इतिहास संपादित करा किंवा कापा आणि नवीन प्रत बनवा
-txcript export <session-id> --out run.json
+seam query "relay bug"                # स्थानिक सेशन इतिहासात शोधा
+seam view <session-id>                # टर्मिनलमध्ये संवाद वाचा
+seam crop <session-id>                # इतिहास संपादित करा किंवा कापा आणि नवीन प्रत बनवा
+seam export <session-id> --out run.json
 ```
 
-`run.json` दुसऱ्या संगणकावर न्या आणि `txcript continue ./run.json --with claude_code` वापरून संवाद पुढे सुरू करा. प्रकल्पाच्या फाइल्स स्वतंत्रपणे हलवा.
+`run.json` दुसऱ्या संगणकावर न्या आणि `seam continue ./run.json --with claude_code` वापरून संवाद पुढे सुरू करा. प्रकल्पाच्या फाइल्स स्वतंत्रपणे हलवा.
 
-`txcript mcp` चालवल्यावर MCP क्लायंटला आधीची सेशन सूचीबद्ध करता येतात, त्यांत शोधता येते आणि ती वाचता येतात. ही साधने फक्त वाचनासाठी आहेत. फिल्टर, संदेशांच्या श्रेणी आणि शेलशी जोडणीसाठी [CLI संदर्भ](../usage.md#cli) पाहा.
+`seam mcp` चालवल्यावर MCP क्लायंटला आधीची सेशन सूचीबद्ध करता येतात, त्यांत शोधता येते आणि ती वाचता येतात. ही साधने फक्त वाचनासाठी आहेत. फिल्टर, संदेशांच्या श्रेणी आणि शेलशी जोडणीसाठी [CLI संदर्भ](../usage.md#cli) पाहा.
 
 <a name="use-the-library"></a>
 
@@ -146,10 +146,10 @@ writeFileSync("rollout.jsonl", output);
 ```
 
 ```sh
-txcript continue ./run.json --with claude_code
+seam continue ./run.json --with claude_code
 ```
 
-Simple मध्ये तर्कविचार, साधनांना केलेले कॉल, परिणाम, प्रतिमा आणि मेटाडेटाही मांडता येतो. `txcript export` याच स्वरूपात आउटपुट देते.
+Simple मध्ये तर्कविचार, साधनांना केलेले कॉल, परिणाम, प्रतिमा आणि मेटाडेटाही मांडता येतो. `seam export` याच स्वरूपात आउटपुट देते.
 
 ## काय जतन होते
 

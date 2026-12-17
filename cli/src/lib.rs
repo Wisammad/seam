@@ -2,12 +2,12 @@
 //! sessions across supported harnesses.
 //!
 //! ```text
-//! txcript list                          # all local sessions, every harness
+//! seam list                             # all local sessions, every harness
 //!     [--from <harness>]                    #   only this harness's sessions
 //!     [--cwd <dir>]                         #   only sessions recorded under <dir>
 //!     [-n <N>]                              #   at most N sessions
 //!     [--since <when>] [--until <when>]     #   bound the session start time
-//! txcript continue <id>[#range]         # continue <id>, then launch the harness
+//! seam continue <id>[#range]            # continue <id>, then launch the harness
 //!     [--with <harness>]                    #   ...continuing in <harness> instead
 //!     [--from <harness>]                    #   scope the id lookup to one harness
 //!     [--out <dir>]                         #   write under <dir>; implies --no-resume
@@ -15,23 +15,23 @@
 //!     [--metadata <spec>]                   #   harness mint options (repeatable;
 //!                                           #   key=value or JSON object; grok_bot
 //!                                           #   uses name/description)
-//! txcript continue <file|->[#range]     # continue a Simple document (file, or stdin
+//! seam continue <file|->[#range]        # continue a Simple document (file, or stdin
 //!     --with <harness> [...]                #   for `-`) into <harness>; see
 //!                                           #   docs/formats/simple.md
 //!                                           #   --with grok_bot never launches a CLI
-//! txcript crop <id>[#range]             # interactively cut messages and save a copy
+//! seam crop <id>[#range]                # interactively cut messages and save a copy
 //!     [--with <harness>]                    #   optionally convert the cropped copy
 //!     [--from <harness>]                    #   scope the source lookup
-//! txcript view <id>[#range]             # view a session; compact text when piped
+//! seam view <id>[#range]                # view a session; compact text when piped
 //!     [--from <harness>]                    #   scope the id lookup to one harness
 //!     [--no-pager]                          #   print the terminal view directly
-//! txcript query '<pattern>'             # one-shot literal search, ranked hits
-//! txcript query                         # interactive picker; Enter continues
+//! seam query '<pattern>'                # one-shot literal search, ranked hits
+//! seam query                            # interactive picker; Enter continues
 //!     [--from <harness>]                    #   search only <harness> (default: all)
 //!     [--with <harness>]                    #   continue the pick in <harness>
 //!     [--cwd <dir>]                         #   only sessions recorded in <dir>
-//! txcript mcp                           # serve MCP over stdio
-//! txcript completion <shell>            # print a completion script
+//! seam mcp                              # serve MCP over stdio
+//! seam completion <shell>               # print a completion script
 //! ```
 //!
 //! By default `continue` launches the harness from the recorded working
@@ -54,7 +54,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use txcript::harness::{amp, chatgpt, claude_chat, cowork_remote, simple};
+use txcript::harness::{amp, chatgpt, claude_chat, claude_code, cowork_remote, simple};
 use txcript::{Codec, Common, HarnessId, Store, TextCodec, Transcript, local};
 
 pub mod cache;
@@ -71,10 +71,10 @@ mod view;
 pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex, opencode, pi, campfire, cursor, cursor_desktop, grok, fx, hermes, \
      amp, antigravity, simple, cowork, cowork_remote";
 
-/// The `txcript` binary's command line.
+/// The `seam` binary's command line.
 #[derive(Parser)]
 #[command(
-    name = "txcript",
+    name = "seam",
     version,
     about = "List, search, and continue local AI coding sessions in any harness",
     after_help = HARNESSES
@@ -95,7 +95,7 @@ pub struct Cli {
     pub cache: Option<PathBuf>,
 }
 
-/// Every `txcript` subcommand: the session commands plus the binary's own.
+/// Every `seam` subcommand: the session commands plus the binary's own.
 #[derive(Subcommand)]
 pub enum Command {
     #[command(flatten)]
@@ -291,8 +291,8 @@ pub enum SessionCommand {
     },
 }
 
-/// Settings for [`run_session`]. `Default` is the `txcript` binary's own
-/// behavior: hints name `txcript`, and nothing is cached between runs.
+/// Settings for [`run_session`]. `Default` is the `seam` binary's own
+/// behavior: hints name `seam`, and nothing is cached between runs.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     /// The program name used in hints, as in "try `<program> list`".
@@ -305,9 +305,9 @@ pub struct Options {
 static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The program name for hints — whatever [`run_session`] was told, else
-/// `txcript`.
+/// `seam`.
 pub(crate) fn program() -> &'static str {
-    PROGRAM.get().map_or("txcript", String::as_str)
+    PROGRAM.get().map_or("seam", String::as_str)
 }
 
 fn harness(s: &str) -> Result<HarnessId, txcript::Error> {
@@ -343,8 +343,8 @@ impl clap::builder::TypedValueParser for HarnessParser {
     }
 }
 
-/// Run a parsed `txcript` command line to completion, reporting errors on
-/// stderr. This is the whole of the `txcript` binary.
+/// Run a parsed `seam` command line to completion, reporting errors on
+/// stderr. This is the whole of the `seam` binary.
 pub fn run(cli: Cli) -> ExitCode {
     let options = Options {
         program: None,
@@ -363,7 +363,7 @@ pub fn run(cli: Cli) -> ExitCode {
             // reader is gone (`… | head`), which should end quietly, not
             // panic inside clap_complete.
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut Cli::command(), "txcript", &mut script);
+            clap_complete::generate(shell, &mut Cli::command(), "seam", &mut script);
             let _ = std::io::Write::write_all(&mut std::io::stdout(), &script);
             Ok(ExitCode::SUCCESS)
         }
@@ -1228,7 +1228,7 @@ fn cmd_list(
     } else {
         use std::io::Write;
         let color = style::enabled();
-        // A failed write means the reader is gone (`txcript list | head`):
+        // A failed write means the reader is gone (`seam list | head`):
         // stop quietly instead of panicking the way `println!` would.
         let mut out = std::io::stdout().lock();
         let header = format!(
@@ -1917,12 +1917,12 @@ fn ensure_resumable_source(source: HarnessId, target: HarnessId) -> Result<(), S
         Err("cloud Cowork is pull-only; choose another --with harness".into())
     } else if source == HarnessId::ClaudeChat && target == HarnessId::ClaudeChat {
         Err(
-            "Claude Chat is pull-only: choose another --with harness; txcript never continues conversations in Claude"
+            "Claude Chat is pull-only: choose another --with harness; seam never continues conversations in Claude"
                 .to_string(),
         )
     } else if source == HarnessId::ChatGpt && target == HarnessId::ChatGpt {
         Err(
-            "ChatGPT is pull-only: choose another --with harness; txcript never continues conversations in ChatGPT"
+            "ChatGPT is pull-only: choose another --with harness; seam never continues conversations in ChatGPT"
                 .to_string(),
         )
     } else {
@@ -1988,12 +1988,42 @@ fn write_and_report(
     out: Option<&std::path::Path>,
     metadata: Option<&serde_json::Value>,
 ) -> Result<String, String> {
+    // A copy into another of the agents seam makes native-looking carries
+    // nothing only the source can vouch for, and names the version of the
+    // target CLI that will resume it.
+    let foreign;
+    let native_copy = source != target
+        && matches!(
+            target,
+            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::OpenCode
+        );
+    let common = if native_copy {
+        let mut copy = common.clone();
+        copy.shed_source_provenance();
+        if matches!(target, HarnessId::ClaudeCode | HarnessId::OpenCode) {
+            copy.split_patch_calls();
+        }
+        if matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
+            copy.directory_reads_as_listings();
+        }
+        if target == HarnessId::ClaudeCode {
+            claude_code::adopt_foreign_calls(&mut copy);
+        }
+        if out.is_none() {
+            copy.meta.cli_version = installed_version(target)?;
+        }
+        foreign = copy;
+        &foreign
+    } else {
+        common
+    };
     let written = local::write_with(
         target,
         common,
         local::WriteOpts {
             root: out,
             metadata,
+            startup_instructions: native_copy && out.is_none(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -2007,6 +2037,45 @@ fn write_and_report(
         style::dim(written.location.trim_matches('"'), on)
     );
     Ok(written.id)
+}
+
+/// The installed version of the CLI that resumes `target`, for the
+/// harnesses whose sessions record it (`claude --version` prints `2.1.351
+/// (Claude Code)`, `codex --version` `codex-cli 0.172.0`). Asks the binary
+/// the launch runs, `TRANSCRIPT_<HARNESS>_RESUME_CMD`'s included, and fails
+/// unless it answers in that shape: a wrapper such as `env` prints its own.
+fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
+    if !matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
+        return Ok(None);
+    }
+    let (bin, _) = local::resume_command(target, "");
+    let output = txcript::harness::with_cmd_shim(&bin, |program| {
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+    })
+    .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`{bin} --version` failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.trim();
+    let (version, shape) = if target == HarnessId::ClaudeCode {
+        (
+            line.strip_suffix(" (Claude Code)"),
+            "<version> (Claude Code)",
+        )
+    } else {
+        (line.strip_prefix("codex-cli "), "codex-cli <version>")
+    };
+    version
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && !v.contains(char::is_whitespace))
+        .map(|v| Some(v.to_string()))
+        .ok_or_else(|| format!("`{bin} --version` printed `{line}`, not `{shape}`"))
 }
 
 /// Exec (or print) the harness resume command for `resume_id`.
@@ -2237,31 +2306,22 @@ fn handoff(
     workdir: Option<&std::path::Path>,
     stdin: Option<std::fs::File>,
 ) -> Result<ExitCode, String> {
-    // The `.cmd` retry below needs its own handle; take it before the first
-    // spawn consumes `stdin`.
+    // The `.cmd` retry needs its own handle; take it before the first spawn
+    // consumes `stdin`.
     let retry_stdin = stdin.as_ref().and_then(|f| f.try_clone().ok());
-    let spawn = |program: &str, stdin: Option<std::fs::File>| {
+    let mut stdins = [stdin, retry_stdin].into_iter();
+    let status = txcript::harness::with_cmd_shim(bin, |program| {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
         }
-        if let Some(stdin) = stdin {
+        if let Some(stdin) = stdins.next().flatten() {
             cmd.stdin(stdin);
         }
         cmd.status()
-    };
-    let status = match spawn(bin, stdin) {
-        Ok(status) => status,
-        // npm-installed harnesses are `.cmd` shims on Windows, which
-        // CreateProcess won't resolve from the bare name; the explicit
-        // extension makes std route the launch through cmd.exe.
-        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
-            spawn(&format!("{bin}.cmd"), retry_stdin)
-                .map_err(|_| format!("failed to launch `{bin}`: {e} (is it on PATH?)"))?
-        }
-        Err(e) => return Err(format!("failed to launch `{bin}`: {e} (is it on PATH?)")),
-    };
+    })
+    .map_err(|e| format!("failed to launch `{bin}`: {e} (is it on PATH?)"))?;
     Ok(match status.code() {
         // `ExitCode` is u8-wide; a child code outside 0..=255 still reports
         // failure, just not the exact value.
@@ -2447,7 +2507,7 @@ mod query {
         (every_core() / 2).max(1)
     }
 
-    /// The query behind `txcript query` and the MCP search tool: the pattern
+    /// The query behind `seam query` and the MCP search tool: the pattern
     /// is one literal needle, spaces included, matched case-insensitively.
     /// Fuzzy scoring matches any line whose characters contain the pattern in
     /// order, which turns up lines that only look like matches.

@@ -12,6 +12,7 @@ pub mod chatgpt;
 pub mod claude_chat;
 pub mod claude_code;
 pub mod codex;
+mod codex_exec;
 pub mod cowork;
 mod cowork_files;
 pub mod cowork_remote;
@@ -26,6 +27,47 @@ pub mod pi;
 pub mod simple;
 
 pub(crate) mod jsonl;
+
+/// `text` as one POSIX shell word: bare when it is plainly safe, else in
+/// single quotes.
+pub(crate) fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '@' | ':' | '+' | ',')
+        })
+    {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// `path` as one shell word no command reads as an option.
+pub(crate) fn shell_path(path: &str) -> String {
+    if path.starts_with('-') {
+        shell_quote(&format!("./{path}"))
+    } else {
+        shell_quote(path)
+    }
+}
+
+/// `run` on the harness binary `bin`. npm-installed harnesses are `.cmd`
+/// shims on Windows, which `CreateProcess` won't resolve from the bare name;
+/// the explicit extension makes std route the launch through cmd.exe.
+///
+/// # Errors
+/// The bare name's error, when `run` fails on it (and on the shim).
+pub fn with_cmd_shim<T>(
+    bin: &str,
+    mut run: impl FnMut(&str) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    match run(bin) {
+        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
+            run(&format!("{bin}.cmd")).map_err(|_| e)
+        }
+        other => other,
+    }
+}
 
 /// Map `items` across the machine's cores, dropping the `None`s and keeping
 /// input order.
@@ -109,4 +151,27 @@ pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
     #[cfg(not(windows))]
     let home = std::env::var_os("HOME");
     home.filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_missing_bare_name_tries_the_npm_shim_only_on_windows() {
+        let mut tried = Vec::new();
+        let result = super::with_cmd_shim("codex", |program| {
+            tried.push(program.to_string());
+            if program == "codex" {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            } else {
+                Ok(())
+            }
+        });
+        if cfg!(windows) {
+            assert!(result.is_ok());
+            assert_eq!(tried, ["codex", "codex.cmd"]);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(tried, ["codex"]);
+        }
+    }
 }

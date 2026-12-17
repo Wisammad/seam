@@ -11,8 +11,10 @@ use txcript::common::{Block, ToolOutput};
 use txcript::harness::{claude_code, codex, opencode};
 use txcript::{Codec, TextCodec};
 
+// The reader only splits an exec script into canonical calls when it is plain
+// `text(await tools.x(..))` statements; control flow stays a raw `exec` call.
 const SCRIPT: &str =
-    "text(await tools.exec_command({cmd:\"cat marker.txt\",max_output_tokens:1000}));\n";
+    "for (const cmd of [\"cat marker.txt\"]) { text(await tools.exec_command({cmd})); }\n";
 const MARKER: &str = "The harbour gate code is 4471.";
 
 fn code_mode_session() -> String {
@@ -93,7 +95,7 @@ fn codex_code_mode_result_survives_and_opencode_input_is_an_object() {
     assert!(state["input"].is_object(), "{state}");
     assert_eq!(state["input"], json!({ "input": SCRIPT }));
     assert!(
-        state["output"]
+        state["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
             .contains(MARKER),
@@ -271,4 +273,35 @@ fn opencode_round_trip_restores_codex_freeform_input() {
         back_tool.to_canonical(),
         ("custom_tool".to_string(), json!({"input": "original"}))
     );
+}
+
+#[test]
+fn a_failed_script_left_whole_stays_failed_through_a_codex_round_trip() {
+    let session = code_mode_session().replace(
+        &json!([
+            {"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": format!("{{\"chunk_id\":\"61df54\",\"exit_code\":0,\"output\":\"{MARKER}\\n\"}}")},
+        ])
+        .to_string(),
+        &json!([
+            {"type": "input_text", "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": "Script error:\nReferenceError: cmd is not defined"},
+        ])
+        .to_string(),
+    );
+    let failed = |common: &txcript::Transcript<txcript::Common>| {
+        common
+            .body
+            .iter()
+            .flat_map(|m| &m.content)
+            .find_map(|b| match b {
+                Block::ToolResult { is_error, .. } => Some(*is_error),
+                _ => None,
+            })
+    };
+    let common = codex::Codex::to_common(&codex::Codex::from_text(&session).unwrap()).unwrap();
+    assert_eq!(failed(&common), Some(true));
+    let written = codex::Codex::to_text(&codex::Codex::from_common(&common).unwrap()).unwrap();
+    let back = codex::Codex::to_common(&codex::Codex::from_text(&written).unwrap()).unwrap();
+    assert_eq!(failed(&back), Some(true));
 }

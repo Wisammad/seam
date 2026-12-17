@@ -387,12 +387,41 @@ fn sample_common() -> Transcript<Common> {
     Transcript::new(meta, body)
 }
 
+/// Codex call ids are `call_<32 hex>`, so a round trip renames them; number
+/// them by first use to compare the rest.
+fn renumber_ids(mut t: Transcript<Common>) -> Transcript<Common> {
+    let mut ids = std::collections::HashMap::new();
+    let mut number = |id: &mut String| {
+        let next = ids.len() + 1;
+        *id = format!("call-{}", ids.entry(id.clone()).or_insert(next));
+    };
+    for block in t.body.iter_mut().flat_map(|m| m.content.iter_mut()) {
+        match block {
+            common::Block::ToolUse { id, .. } => number(id),
+            common::Block::ToolResult { tool_use_id, .. } => number(tool_use_id),
+            _ => {}
+        }
+    }
+    t
+}
+
+/// The JavaScript of every code-mode `exec` call, in order.
+fn exec_scripts(native: &Transcript<codex::Codex>) -> Vec<&str> {
+    native
+        .body
+        .iter()
+        .filter(|line| line.kind == "response_item" && line.payload["type"] == "custom_tool_call")
+        .filter(|line| line.payload["name"] == "exec")
+        .filter_map(|line| line.payload["input"].as_str())
+        .collect()
+}
+
 #[test]
 fn codec_fixpoint_through_common_loses_nothing() {
     let common = sample_common();
     let native = codex::Codex::from_common(&common).unwrap();
     let back = codex::Codex::to_common(&native).unwrap();
-    assert_eq!(common, back);
+    assert_eq!(renumber_ids(common), renumber_ids(back));
 }
 
 #[test]
@@ -449,25 +478,30 @@ fn from_common_preserves_interleaved_block_ordering() {
         kinds,
         vec![
             ("session_meta", None),
+            ("event_msg", Some("task_started")),
             ("turn_context", None),
+            ("event_msg", Some("item_completed")),
             ("response_item", Some("message")),
-            ("event_msg", Some("agent_message")),
-            ("response_item", Some("function_call")),
+            ("response_item", Some("custom_tool_call")),
+            ("event_msg", Some("item_completed")),
             ("response_item", Some("message")),
-            ("event_msg", Some("agent_message")),
+            ("event_msg", Some("task_complete")),
         ]
     );
 
     // Verify first message text came before the tool call
-    let first_text = native.body[2].payload["content"][0]["text"]
+    let first_text = native.body[4].payload["content"][0]["text"]
         .as_str()
         .unwrap();
     assert_eq!(first_text, "Checking the directory first.");
 
-    let call_id = native.body[4].payload["call_id"].as_str().unwrap();
-    assert_eq!(call_id, "call-ls");
+    assert_eq!(native.body[5].payload["name"], "exec");
+    assert_eq!(
+        native.body[5].payload["input"],
+        "text(await tools.exec_command({cmd:\"ls\"}))\n"
+    );
 
-    let second_text = native.body[5].payload["content"][0]["text"]
+    let second_text = native.body[7].payload["content"][0]["text"]
         .as_str()
         .unwrap();
     assert_eq!(second_text, "Directory check completed.");
@@ -484,41 +518,28 @@ fn from_common_denormalizes_bash_to_exec_command() {
         *workdir = Some("/repo with spaces".into());
     }
     let native = codex::Codex::from_common(&common).unwrap();
-    let mut found = false;
-    for line in &native.body {
-        if line.kind != "response_item"
-            || line.payload.get("type").and_then(serde_json::Value::as_str) != Some("function_call")
-        {
-            continue;
-        }
-        let name = line
-            .payload
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        // No generic canonical name may leak: Codex knows only exec_command.
-        assert_ne!(
-            name, "Bash",
-            "from_common must not emit the canonical Bash name"
-        );
-        if name == "exec_command" {
-            let args: serde_json::Value = line
-                .payload
-                .get("arguments")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(serde_json::Value::Null);
-            if args.get("cmd").and_then(serde_json::Value::as_str) == Some("ls") {
-                assert_eq!(args["workdir"], "/repo with spaces");
-                assert_eq!(line.payload["call_id"], "call-x");
-                found = true;
-            }
-        }
-    }
+    // Code mode has one tool, `exec`; no top-level `exec_command` function
+    // call and no generic Bash name may appear.
     assert!(
-        found,
-        "from_common must emit native exec_command instead of generic Bash"
+        !native.body.iter().any(|line| {
+            line.payload["type"] == "function_call" || line.payload["name"] == "Bash"
+        })
     );
+    assert_eq!(
+        exec_scripts(&native),
+        ["text(await tools.exec_command({cmd:\"ls\",workdir:\"/repo with spaces\"}))\n"]
+    );
+    let call = native
+        .body
+        .iter()
+        .find(|line| line.payload["type"] == "custom_tool_call")
+        .unwrap();
+    let result = native
+        .body
+        .iter()
+        .find(|line| line.payload["type"] == "custom_tool_call_output")
+        .unwrap();
+    assert_eq!(call.payload["call_id"], result.payload["call_id"]);
 }
 
 #[test]
@@ -536,7 +557,7 @@ fn from_common_denormalizes_edit_to_apply_patch_with_error_result() {
             },
         }],
         timestamp: ts("2026-01-02T03:04:11.000Z"),
-        model: None,
+        model: Some("gpt-5.2-codex".into()),
         stop_reason: None,
         usage: None,
     });
@@ -552,8 +573,6 @@ fn from_common_denormalizes_edit_to_apply_patch_with_error_result() {
         stop_reason: None,
         usage: None,
     });
-    // Structured output keeps its shape through the envelope's `output`
-    // field instead of flattening to text as `function_call_output` did.
     common.body.push(common::Message {
         role: common::Role::Assistant,
         content: vec![common::Block::ToolUse {
@@ -564,7 +583,7 @@ fn from_common_denormalizes_edit_to_apply_patch_with_error_result() {
             },
         }],
         timestamp: ts("2026-01-02T03:04:13.000Z"),
-        model: None,
+        model: Some("gpt-5.2-codex".into()),
         stop_reason: None,
         usage: None,
     });
@@ -586,15 +605,23 @@ fn from_common_denormalizes_edit_to_apply_patch_with_error_result() {
             line.kind == "response_item"
                 && line.payload.get("type").and_then(serde_json::Value::as_str)
                     == Some("custom_tool_call")
-                && line.payload.get("name").and_then(serde_json::Value::as_str)
-                    == Some("apply_patch")
+                && line.payload["input"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("tools.apply_patch("))
         }),
-        "from_common must emit native apply_patch instead of generic Edit"
+        "from_common must emit apply_patch through exec instead of generic Edit"
     );
-    // The envelope round-trips through to_common losslessly, including the
-    // error bit via exit_code.
+    // The error bit survives; a successful patch result comes back as the
+    // `{}` apply_patch prints, and an error's structured output as its text.
     let back = codex::Codex::to_common(&native).unwrap();
-    assert_eq!(common, back);
+    let mut expected = common;
+    let n = expected.body.len();
+    expected.body[n - 1].content = vec![common::Block::ToolResult {
+        tool_use_id: "call-patch-json".into(),
+        content: common::ToolOutput::Text("{}".into()),
+        is_error: false,
+    }];
+    assert_eq!(renumber_ids(expected), renumber_ids(back));
 }
 
 #[test]
@@ -635,7 +662,11 @@ fn from_common_patch_envelopes_encode_multiline_and_empty_files() {
             .iter()
             .find(|line| line.kind == "response_item" && line.payload["type"] == "custom_tool_call")
             .unwrap();
-        assert_eq!(call.payload["input"], expected_input);
+        let script = format!(
+            "text(await tools.apply_patch({}))\n",
+            serde_json::Value::from(expected_input)
+        );
+        assert_eq!(call.payload["input"], script);
     }
 }
 
@@ -643,13 +674,25 @@ fn from_common_patch_envelopes_encode_multiline_and_empty_files() {
 fn from_common_raw_patch_inputs_are_always_strings() {
     let patch =
         "*** Begin Patch\n*** Delete File: old.rs\n*** Add File: new.rs\n+hello\n*** End Patch";
-    for input in [
-        serde_json::json!({"patch": patch, "files": ["old.rs", "new.rs"]}),
+    let wrapped =
+        |input: serde_json::Value| serde_json::json!({"patch": input.to_string(), "files": []});
+    for (input, back_input) in [
+        (
+            serde_json::json!({"patch": patch, "files": ["old.rs", "new.rs"]}),
+            serde_json::json!({"patch": patch, "files": ["old.rs", "new.rs"]}),
+        ),
         // Failed native calls can carry malformed arguments. Their history
-        // still needs a string input, as required by Codex's CustomToolCall.
-        serde_json::json!({"unexpected": "argument"}),
-        serde_json::json!(["unexpected", "array"]),
-        serde_json::Value::Null,
+        // still needs a string input, as required by Codex's CustomToolCall,
+        // so they come back as that JSON text in `patch`.
+        (
+            serde_json::json!({"unexpected": "argument"}),
+            wrapped(serde_json::json!({"unexpected": "argument"})),
+        ),
+        (
+            serde_json::json!(["unexpected", "array"]),
+            wrapped(serde_json::json!(["unexpected", "array"])),
+        ),
+        (serde_json::Value::Null, wrapped(serde_json::Value::Null)),
     ] {
         let mut common = sample_common();
         common.body[2].content = vec![common::Block::ToolUse {
@@ -675,7 +718,21 @@ fn from_common_raw_patch_inputs_are_always_strings() {
             .unwrap();
         assert_eq!(call.payload["call_id"], result.payload["call_id"]);
         let back = codex::Codex::to_common(&native).unwrap();
-        assert_eq!(common, back);
+        // apply_patch prints `{}` whatever the result was.
+        let mut expected = common;
+        expected.body[2].content = vec![common::Block::ToolUse {
+            id: "call-x".into(),
+            tool: common::Tool::Raw {
+                tool_name: "ApplyPatch".into(),
+                input: back_input,
+            },
+        }];
+        expected.body[3].content = vec![common::Block::ToolResult {
+            tool_use_id: "call-x".into(),
+            content: common::ToolOutput::Text("{}".into()),
+            is_error: false,
+        }];
+        assert_eq!(renumber_ids(expected), renumber_ids(back));
     }
 }
 
@@ -690,23 +747,25 @@ fn from_common_keeps_foreign_web_search_paired_with_its_function_result() {
         },
     }];
     let native = codex::Codex::from_common(&common).unwrap();
-    // A foreign search input has no native WebSearchAction type tag, and
-    // its function result must keep a corresponding function call.
+    // A foreign search input has no native WebSearchAction type tag, so it
+    // becomes a nested tool call whose result stays paired with it.
     assert!(
         !native.body.iter().any(|line| {
             line.kind == "response_item" && line.payload["type"] == "web_search_call"
         })
     );
-    assert!(native.body.iter().any(|line| {
-        line.kind == "response_item"
-            && line.payload["type"] == "function_call"
-            && line.payload["name"] == "WebSearch"
-            && line.payload["call_id"] == "call-x"
-    }));
-    assert_eq!(common, codex::Codex::to_common(&native).unwrap());
+    assert_eq!(
+        exec_scripts(&native),
+        ["text(await tools.WebSearch({query:\"rust lang\"}))\n"]
+    );
+    assert_eq!(
+        renumber_ids(common),
+        renumber_ids(codex::Codex::to_common(&native).unwrap())
+    );
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn interleaved_tool_calls_keep_their_results_through_disk() {
     use common::{Block, Tool, ToolOutput};
 
@@ -771,13 +830,20 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
     let native = codex::Codex::from_common(&common).unwrap();
     let saved = store.save(&native).unwrap();
     let reloaded = store.load(&saved.reference).unwrap();
+    // Codex ids are minted, so name them a, b, c by first appearance.
+    let mut seen: Vec<&str> = Vec::new();
     let kinds: Vec<_> = reloaded
         .body
         .iter()
         .filter(|line| line.kind == "response_item")
         .map(|line| {
+            let id = line.payload["call_id"].as_str().unwrap();
+            let index = seen.iter().position(|s| *s == id).unwrap_or_else(|| {
+                seen.push(id);
+                seen.len() - 1
+            });
             (
-                line.payload["call_id"].as_str().unwrap(),
+                ["a", "b", "c"][index],
                 line.payload["type"].as_str().unwrap(),
             )
         })
@@ -787,12 +853,12 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
         [
             ("a", "custom_tool_call"),
             ("b", "custom_tool_call"),
-            ("c", "function_call"),
-            ("c", "function_call_output"),
+            ("c", "custom_tool_call"),
+            ("c", "custom_tool_call_output"),
             ("b", "custom_tool_call_output"),
-            ("b", "function_call"),
+            ("b", "custom_tool_call"),
             ("a", "custom_tool_call_output"),
-            ("b", "function_call_output"),
+            ("b", "custom_tool_call_output"),
         ]
     );
     let back = codex::Codex::to_common(&reloaded).unwrap();
@@ -804,7 +870,17 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
             .flat_map(|msg| msg.content)
             .collect::<Vec<_>>()
     };
-    assert_eq!(blocks(common), blocks(back));
+    // A patch result comes back as the `{}` apply_patch prints; an error's
+    // structured output as its text.
+    let mut expected = common;
+    expected.body[1].content[1] = result("b", ToolOutput::Text("{}".into()), false);
+    expected.body[3].content[0] = result(
+        "a",
+        ToolOutput::Text(r#"{"error":"conflict"}"#.into()),
+        true,
+    );
+    let renumbered = |t| blocks(renumber_ids(t));
+    assert_eq!(renumbered(expected), renumbered(back));
 }
 
 /// `discover` resolves lineage straight from `session_meta` — no `load` or
@@ -850,4 +926,378 @@ fn discover_resolves_lineage_from_session_meta() {
     assert_eq!(forked.relation, common::Relation::Fork);
 
     assert!(by_id("plain").meta.lineage.is_none());
+}
+
+/// `sample_common` with its one call replaced by `tool`, answered by
+/// `output`, written as Codex: the call's script and its output items.
+fn written_call(tool: common::Tool, output: &str) -> (String, Vec<String>) {
+    let mut common = sample_common();
+    common.body[2].content = vec![common::Block::ToolUse {
+        id: "call-x".into(),
+        tool,
+    }];
+    common.body[3].content = vec![common::Block::ToolResult {
+        tool_use_id: "call-x".into(),
+        content: common::ToolOutput::Text(output.into()),
+        is_error: false,
+    }];
+    let native = codex::Codex::from_common(&common).unwrap();
+    let script = exec_scripts(&native)[0].to_string();
+    let items = native
+        .body
+        .iter()
+        .find(|line| line.payload["type"] == "custom_tool_call_output")
+        .unwrap()
+        .payload["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap().to_string())
+        .collect();
+    (script, items)
+}
+
+#[test]
+fn a_content_search_keeps_a_matched_line_that_reads_like_a_count() {
+    let (_, items) = written_call(
+        common::Tool::Raw {
+            tool_name: "Grep".into(),
+            input: serde_json::json!({"pattern": "Found", "output_mode": "content", "-n": false}),
+        },
+        "Found 2 files\n",
+    );
+    assert!(items[1].contains(r#""exit_code":0"#), "{items:?}");
+    assert!(items[1].contains("Found 2 files"), "{items:?}");
+}
+
+#[test]
+fn a_read_with_an_unbounded_limit_does_not_overflow() {
+    let (script, _) = written_call(
+        common::Tool::Read {
+            file_path: "/repo/a.txt".into(),
+            offset: Some(1),
+            limit: Some(u64::MAX),
+        },
+        "1\tx\n",
+    );
+    assert!(
+        script.contains(&format!("sed -n '1,{}p'", u64::MAX)),
+        "{script}"
+    );
+}
+
+#[test]
+fn a_search_pattern_that_starts_with_a_dash_is_not_an_option() {
+    let (script, _) = written_call(
+        common::Tool::Raw {
+            tool_name: "Grep".into(),
+            input: serde_json::json!({"pattern": "--version", "output_mode": "content"}),
+        },
+        "a:1:--version\n",
+    );
+    assert!(script.contains("rg -n -e --version"), "{script}");
+}
+
+#[test]
+fn a_foreign_tool_name_with_a_dash_reads_back_as_a_call() {
+    let (script, _) = written_call(
+        common::Tool::Raw {
+            tool_name: "file-search".into(),
+            input: serde_json::json!({"q": "x"}),
+        },
+        "found",
+    );
+    assert_eq!(script, "text(await tools.file_search({q:\"x\"}))\n");
+
+    let mut common = sample_common();
+    common.body[2].content = vec![common::Block::ToolUse {
+        id: "call-x".into(),
+        tool: common::Tool::Raw {
+            tool_name: "file-search".into(),
+            input: serde_json::json!({"q": "x"}),
+        },
+    }];
+    let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+    let (
+        common::Block::ToolUse { id, tool },
+        common::Block::ToolResult {
+            tool_use_id,
+            content,
+            ..
+        },
+    ) = (&back.body[2].content[0], &back.body[3].content[0])
+    else {
+        panic!("not a call and its result");
+    };
+    assert!(matches!(tool, common::Tool::Raw { tool_name, .. } if tool_name == "file_search"));
+    assert_eq!(
+        (tool_use_id, content),
+        (id, &common::ToolOutput::Text("file1\nfile2\n".into()))
+    );
+}
+
+#[test]
+fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
+    let prompt = "# AGENTS.md instructions\nWhat does this heading mean?";
+    let rollout = [
+        r#"{"timestamp":"2026-04-01T00:00:00Z","type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#.to_string(),
+        serde_json::json!({"timestamp":"2026-04-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}}).to_string(),
+    ]
+    .join("\n");
+    let common =
+        codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+    assert_eq!(
+        common.body[0].content,
+        [common::Block::Text {
+            text: prompt.into()
+        }]
+    );
+}
+
+#[test]
+fn a_written_prompt_is_followed_by_its_event_and_reads_back() {
+    let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
+    let mut common = sample_common();
+    common.body[0].content = vec![common::Block::Text { text: block.into() }];
+    let native = codex::Codex::from_common(&common).unwrap();
+    let text = txcript::TextCodec::to_text(&native).unwrap();
+    let kinds: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            format!(
+                "{}/{}",
+                v["type"].as_str().unwrap(),
+                v["payload"]["type"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let prompt = kinds
+        .iter()
+        .position(|k| k == "response_item/message")
+        .unwrap();
+    assert_eq!(kinds[prompt + 1], "event_msg/item_completed", "{kinds:?}");
+    let back = codex::Codex::to_common(&native).unwrap();
+    assert_eq!(back.body[0].content, common.body[0].content);
+}
+
+#[test]
+fn a_typed_agents_md_block_is_a_prompt_and_an_injected_one_is_not() {
+    let block = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>";
+    let message = |ts: &str| {
+        serde_json::json!({"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": block}]}}).to_string()
+    };
+    let typed = |ts: &str, event: serde_json::Value| {
+        serde_json::json!({"timestamp": ts, "type": "event_msg", "payload": event}).to_string()
+    };
+    for event in [
+        serde_json::json!({"type": "user_message", "message": block}),
+        serde_json::json!({"type": "item_completed", "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": block}]}}),
+    ] {
+        let rollout = [
+            r#"{"timestamp":"2026-04-01T00:00:00Z","type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#.to_string(),
+            message("2026-04-01T00:00:01Z"),
+            message("2026-04-01T00:00:02Z"),
+            typed("2026-04-01T00:00:02Z", event),
+        ]
+        .join("\n");
+        let common =
+            codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+        assert_eq!(common.body.len(), 1, "{:?}", common.body);
+        assert_eq!(common.body[0].timestamp, ts("2026-04-01T00:00:02Z"));
+    }
+}
+
+#[test]
+fn a_model_switch_between_turns_survives_a_round_trip() {
+    let mut common = sample_common();
+    let mut second_prompt = common.body[0].clone();
+    second_prompt.timestamp = ts("2026-01-02T03:04:11.000Z");
+    let mut second_reply = common.body[4].clone();
+    second_reply.timestamp = ts("2026-01-02T03:04:12.000Z");
+    second_reply.model = Some("gpt-5.5".into());
+    second_reply.usage = None;
+    common.body.extend([second_prompt, second_reply]);
+    let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+    let models: Vec<Option<&str>> = back.body.iter().map(|m| m.model.as_deref()).collect();
+    assert_eq!(models[4], Some("gpt-5.2-codex"));
+    assert_eq!(models.last(), Some(&Some("gpt-5.5")));
+}
+
+#[test]
+fn a_command_that_never_started_keeps_its_reason() {
+    for reason in [
+        "working directory does not exist",
+        "This command requires approval",
+    ] {
+        let mut common = sample_common();
+        common.body[2].content = vec![common::Block::ToolUse {
+            id: "call-x".into(),
+            tool: common::Tool::Bash {
+                command: "ls".into(),
+                workdir: None,
+                timeout_ms: None,
+                description: None,
+                run_in_background: false,
+            },
+        }];
+        common.body[3].content = vec![common::Block::ToolResult {
+            tool_use_id: "call-x".into(),
+            content: common::ToolOutput::Text(reason.into()),
+            is_error: true,
+        }];
+        let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+        let common::Block::ToolResult {
+            content, is_error, ..
+        } = &back.body[3].content[0]
+        else {
+            panic!("not a result");
+        };
+        assert_eq!(
+            (content, *is_error),
+            (&common::ToolOutput::Text(reason.into()), true)
+        );
+    }
+}
+
+#[test]
+fn a_finished_write_stdin_reads_back_as_itself() {
+    for (output, is_error) in [("done\n", false), ("Exit code 2\nboom\n", true)] {
+        let mut common = sample_common();
+        let call = common::Tool::Raw {
+            tool_name: "write_stdin".into(),
+            input: serde_json::json!({"session_id": 7, "chars": "y\n"}),
+        };
+        common.body[2].content = vec![common::Block::ToolUse {
+            id: "call-x".into(),
+            tool: call.clone(),
+        }];
+        common.body[3].content = vec![common::Block::ToolResult {
+            tool_use_id: "call-x".into(),
+            content: common::ToolOutput::Text(output.into()),
+            is_error,
+        }];
+        let back = codex::Codex::to_common(&codex::Codex::from_common(&common).unwrap()).unwrap();
+        let (
+            common::Block::ToolUse { tool, .. },
+            common::Block::ToolResult {
+                content,
+                is_error: back_error,
+                ..
+            },
+        ) = (&back.body[2].content[0], &back.body[3].content[0])
+        else {
+            panic!("not a call and its result");
+        };
+        assert_eq!(tool, &call);
+        assert_eq!(
+            (content, *back_error),
+            (&common::ToolOutput::Text(output.into()), is_error)
+        );
+    }
+}
+
+#[test]
+fn a_full_page_keeps_its_blank_last_line() {
+    let read = |limit| common::Tool::Read {
+        file_path: "/repo/a.txt".into(),
+        offset: Some(1),
+        limit,
+    };
+    let (_, page) = written_call(read(Some(2)), "1\tone\n2\t");
+    assert!(page[1].contains(r#"1\tone\n     2\t\n""#), "{page:?}");
+    let (_, whole) = written_call(read(None), "1\tone\n2\t");
+    assert!(whole[1].contains(r#"1\tone\n""#), "{whole:?}");
+}
+
+/// The fixture rollout with its `apply_patch` input replaced by `patch`
+/// (JSON-escaped), read to Common: that call.
+fn read_patch_call(patch: &str) -> common::Tool {
+    let fixture = r"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n*** End Patch";
+    let rollout = exercise_rollout().replace(fixture, patch);
+    assert!(patch == fixture || rollout != exercise_rollout());
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rollout-x.jsonl");
+    std::fs::write(&src, rollout).unwrap();
+    let native = codex::CodexStore::new(dir.path()).load(&src).unwrap();
+    codex::Codex::to_common(&native)
+        .unwrap()
+        .body
+        .into_iter()
+        .flat_map(|m| m.content)
+        .find_map(|b| match b {
+            common::Block::ToolUse { id, tool } if id == "call-patch" => Some(tool),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_patch_placed_by_a_named_anchor_keeps_its_anchor() {
+    let tool = read_patch_call(
+        r"*** Begin Patch\n*** Update File: src/main.rs\n@@ fn main()\n-old\n+new\n*** End Patch",
+    );
+    let common::Tool::Raw { tool_name, input } = tool else {
+        panic!("an anchored hunk read as {tool:?}");
+    };
+    assert_eq!(tool_name, "ApplyPatch");
+    assert!(input["patch"].as_str().unwrap().contains("@@ fn main()"));
+}
+
+#[test]
+fn a_blank_context_line_stays_in_the_edit() {
+    let tool = read_patch_call(
+        r"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n\n+new\n*** End Patch",
+    );
+    let common::Tool::Edit {
+        old_string,
+        new_string,
+        ..
+    } = tool
+    else {
+        panic!("read as {tool:?}");
+    };
+    assert_eq!(
+        (old_string.as_str(), new_string.as_str()),
+        ("old\n", "\nnew")
+    );
+}
+
+#[test]
+fn a_script_that_is_a_json_literal_is_written_back_unchanged() {
+    let script = r#"\"x\""#;
+    let exec = format!(
+        r#"{{"timestamp":"2026-04-01T00:00:06Z","type":"response_item","payload":{{"type":"custom_tool_call","status":"completed","call_id":"call-exec","name":"exec","input":"{script}"}}}}"#
+    );
+    let output = r#"{"timestamp":"2026-04-01T00:00:07Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-exec","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"}]}}"#;
+    let mut lines: Vec<String> = exercise_rollout().lines().map(String::from).collect();
+    lines.splice(6..8, [exec, output.to_string()]);
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rollout-x.jsonl");
+    std::fs::write(&src, lines.join("\n")).unwrap();
+    let common =
+        codex::Codex::to_common(&codex::CodexStore::new(dir.path()).load(&src).unwrap()).unwrap();
+    let native = codex::Codex::from_common(&common).unwrap();
+    assert_eq!(exec_scripts(&native)[1], "\"x\"");
+}
+
+#[test]
+fn a_path_that_starts_with_a_dash_is_not_an_option() {
+    let read = common::Tool::Read {
+        file_path: "-report".into(),
+        offset: None,
+        limit: None,
+    };
+    let glob = common::Tool::Raw {
+        tool_name: "Glob".into(),
+        input: serde_json::json!({"pattern": "*.rs", "path": "-src"}),
+    };
+    let grep = common::Tool::Raw {
+        tool_name: "Grep".into(),
+        input: serde_json::json!({"pattern": "x", "path": "-src"}),
+    };
+    for (tool, path) in [(read, "./-report"), (glob, "./-src"), (grep, "./-src")] {
+        let (script, _) = written_call(tool, "");
+        assert!(script.contains(&format!(" {path}")), "{script}");
+    }
 }
