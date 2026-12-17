@@ -165,6 +165,18 @@ fn build(units: &[Unit]) -> Transcript<Common> {
             }
             Unit::ToolCall { tool, result } => {
                 calls += 1;
+                // OpenCode writes an edit's result as its own boilerplate
+                // (`Edited <path relative to cwd> (1 replacement)`), so an
+                // edit's result is that text for every codec.
+                let result = match tool {
+                    Tool::Edit { file_path, .. } => {
+                        format!(
+                            "Edited {} (1 replacement)",
+                            file_path.trim_start_matches("/repo/")
+                        )
+                    }
+                    _ => result.clone(),
+                };
                 let id = format!("call-{calls}");
                 body.push(msg(
                     Role::Assistant,
@@ -178,7 +190,7 @@ fn build(units: &[Unit]) -> Transcript<Common> {
                     Role::User,
                     vec![Block::ToolResult {
                         tool_use_id: id,
-                        content: ToolOutput::Text(result.clone()),
+                        content: ToolOutput::Text(result),
                         is_error: false,
                     }],
                     secs + 1,

@@ -93,7 +93,7 @@ fn codex_code_mode_result_survives_and_opencode_input_is_an_object() {
     assert!(state["input"].is_object(), "{state}");
     assert_eq!(state["input"], json!({ "input": SCRIPT }));
     assert!(
-        state["output"]
+        state["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
             .contains(MARKER),

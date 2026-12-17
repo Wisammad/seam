@@ -929,7 +929,15 @@ fn write_claude_code(common: &Transcript<Common>, root: Option<&Path>) -> Result
         None => required(claude_code::ClaudeStore::default_root())?,
     };
     let prepared = materialize_artifacts_for_claude_code(common, &store.root)?;
-    let native = claude_code::ClaudeCode::from_common(&prepared)?;
+    let mut native = claude_code::ClaudeCode::from_common(&prepared)?;
+    // Claude Code records the instructions it loads at session start; a
+    // live write reproduces that record from this machine's files.
+    if root.is_none()
+        && let (Some(cwd), Some(config_dir)) = (&common.meta.cwd, store.root.parent())
+    {
+        let files = claude_code::startup_instructions(config_dir, Path::new(cwd))?;
+        claude_code::insert_startup_instructions(&mut native.body, &files);
+    }
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,

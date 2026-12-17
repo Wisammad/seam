@@ -399,38 +399,35 @@ fn opencode_keeps_the_results_of_parallel_calls_written_one_per_message() {
     );
 
     let native = opencode::OpenCode::from_common(&common).unwrap();
-    let outputs: Vec<(String, String)> = native
-        .body
-        .messages
+    // The 2.x document keeps each result in its call's `state`; the call ids
+    // are re-derived in OpenCode's shape, so pair by order.
+    let opencode::Export::V2 { messages, .. } = &native.body else {
+        panic!("from_common must write the 2.x document");
+    };
+    let outputs: Vec<String> = messages
         .iter()
-        .flat_map(|m| m.parts.iter())
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
         .filter(|part| part["type"] == "tool")
         .map(|part| {
-            (
-                part["callID"].as_str().unwrap_or_default().to_string(),
-                part["state"]["output"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string(),
-            )
+            part["state"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
         })
         .collect();
-    let expected = vec![
-        ("call_a".to_string(), "content a".to_string()),
-        ("call_b".to_string(), "content b".to_string()),
-    ];
+    let expected = vec!["content a".to_string(), "content b".to_string()];
     assert_eq!(outputs, expected);
 
     let back = opencode::OpenCode::to_common(&native).unwrap().body;
-    let results: Vec<(String, String)> = back
+    let results: Vec<String> = back
         .iter()
         .flat_map(|m| m.content.iter())
         .filter_map(|block| match block {
             Block::ToolResult {
-                tool_use_id,
                 content: ToolOutput::Text(text),
                 ..
-            } => Some((tool_use_id.clone(), text.clone())),
+            } => Some(text.clone()),
             _ => None,
         })
         .collect();

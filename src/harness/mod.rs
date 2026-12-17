@@ -12,6 +12,7 @@ pub mod chatgpt;
 pub mod claude_chat;
 pub mod claude_code;
 pub mod codex;
+mod codex_exec;
 pub mod cowork;
 mod cowork_files;
 pub mod cowork_remote;
@@ -26,6 +27,20 @@ pub mod pi;
 pub mod simple;
 
 pub(crate) mod jsonl;
+
+/// `text` as one POSIX shell word: bare when it is plainly safe, else in
+/// single quotes.
+pub(crate) fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '@' | ':' | '+' | ','))
+    {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
 
 /// Map `items` across the machine's cores, dropping the `None`s and keeping
 /// input order.

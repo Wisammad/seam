@@ -18,6 +18,7 @@
 //! resumed. The store reads both; it always writes the plain form.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ use crate::common::{
     Block, ImageSource, Lineage, Message, Meta, Relation, Role, Tool, ToolOutput, Usage,
 };
 use crate::error::{Error, Result};
-use crate::harness::jsonl;
+use crate::harness::{codex_exec, jsonl};
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
 /// The Codex harness marker.
@@ -111,6 +112,9 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
     let mut call_occurrences = HashMap::new();
     let mut pending_web_search_ids: HashMap<String, Vec<String>> = HashMap::new();
     let mut unresolved_web_search_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    // Code-mode `exec` calls awaiting their output: the queued call's index
+    // and its script, so the output can split it into the calls it made.
+    let mut exec_calls: HashMap<String, (usize, String)> = HashMap::new();
 
     let model_for = |turn: &Option<String>, models: &HashMap<String, String>| {
         turn.as_ref().and_then(|t| models.get(t)).cloned()
@@ -363,6 +367,11 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 Some(other) => other.clone(),
                                 None => Value::Object(Map::new()),
                             };
+                            if raw_name == "exec"
+                                && let Some(Value::String(script)) = payload.get("input")
+                            {
+                                exec_calls.insert(call_id.clone(), (queued.len(), script.clone()));
+                            }
                             let (name, input) = normalize_custom_tool(&raw_name, raw_input);
                             queued.push(tool_use(
                                 ts,
@@ -381,6 +390,26 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             .and_then(Value::as_str)
                             .map(String::from)
                         {
+                            // A code-mode script that maps exactly onto
+                            // the tool calls it made reads as those calls.
+                            if let (Some((index, script)), Some(Value::Array(items))) =
+                                (exec_calls.remove(&call_id), payload.get("output"))
+                                && let Some(decoded) = codex_exec::split(&script, items)
+                            {
+                                let (calls, results) = split_exec_call(&call_id, decoded);
+                                queued[index].content = calls;
+                                canonical_results.insert(result_key(&call_id));
+                                let mut result = tool_result(
+                                    ts,
+                                    result_key(&call_id),
+                                    ToolOutput::Text(String::new()),
+                                    false,
+                                    false,
+                                );
+                                result.content = results;
+                                queued.push(result);
+                                continue;
+                            }
                             // Code mode (`exec`) writes the output as an
                             // array of `input_text` content items rather
                             // than a string; reading only strings dropped
@@ -457,6 +486,96 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
         .collect()
 }
 
+/// The canonical calls and results of one split `exec` call. A lone nested
+/// call keeps the `exec` call's id; several get `<id>_<n>`.
+fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Block>, Vec<Block>) {
+    let many = decoded.len() > 1;
+    decoded
+        .into_iter()
+        .enumerate()
+        .map(|(n, call)| {
+            let id = if many {
+                format!("{call_id}_{n}")
+            } else {
+                call_id.to_string()
+            };
+            let (name, input) = match call.name.as_str() {
+                "exec_command" => normalize_shell_tool_input(call.args),
+                "apply_patch" => normalize_apply_patch_input(call.args),
+                _ => (call.name, call.args),
+            };
+            let (content, is_error) = match call.outcome {
+                codex_exec::Outcome::Exited { code: 0, output }
+                | codex_exec::Outcome::Running { output }
+                | codex_exec::Outcome::Text(output) => (output, false),
+                // Claude's convention, which Common follows: a failed
+                // command's result leads with its exit code.
+                codex_exec::Outcome::Exited { code, output } => {
+                    (format!("Exit code {code}\n{output}"), true)
+                }
+                codex_exec::Outcome::Failed(error) => (failure_reason(&error), true),
+            };
+            (
+                Block::ToolUse {
+                    id: id.clone(),
+                    tool: Tool::from_canonical(&name, input),
+                },
+                Block::ToolResult {
+                    tool_use_id: id,
+                    content: ToolOutput::Text(content),
+                    is_error,
+                },
+            )
+        })
+        .unzip()
+}
+
+/// The reason a code-mode script failed, without the wrappers Codex puts
+/// around it: `Script error:\n`, and for a command it did not start,
+/// `exec_command failed: CreateProcess { message: "Rejected(\"…\")" }`
+/// (two levels of Rust debug quoting). A command its policy refused
+/// (`` `cmd` rejected: reason ``) never ran: canonically, that is the
+/// refusal Claude Code reports for a command it was not allowed to run.
+fn failure_reason(error: &str) -> String {
+    let error = error.strip_prefix("Script error:\n").unwrap_or(error);
+    let rejected = error
+        .strip_prefix("exec_command failed: CreateProcess { message: ")
+        .and_then(|rest| rest.strip_suffix(" }"))
+        .and_then(debug_unquote)
+        .and_then(|message| {
+            debug_unquote(message.strip_prefix("Rejected(")?.strip_suffix(')')?)
+        });
+    match rejected {
+        Some(text) if text.starts_with('`') && text.contains("` rejected: ") => {
+            "This command requires approval".to_string()
+        }
+        Some(text) => text,
+        None => error.to_string(),
+    }
+}
+
+/// The text of a Rust `{:?}`-quoted string, or `None` if `quoted` is not one.
+fn debug_unquote(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '0' => out.push('\0'),
+            other @ ('"' | '\\' | '\'') => out.push(other),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 fn plain(role: Role, content: Vec<Block>, ts: DateTime<Utc>, model: Option<String>) -> Queued {
     Queued {
         role,
@@ -514,57 +633,228 @@ fn tool_result(
 
 // ── codec: from_common ─────────────────────────────────────────────────
 
+/// Render a canonical conversation as a Codex 0.17x rollout: one turn
+/// (`task_started`, `turn_context`, …, `task_complete`) per user prompt, and
+/// every tool call as the code-mode `exec` call Codex itself makes, its
+/// result as the list output `exec` returns (see [`codex_exec`]).
 fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
-    let mut lines = Vec::new();
-
-    // session_meta — codex requires model_provider/base_instructions present
-    // or resume silently falls through to a fresh session. base_instructions
-    // may be null (codex substitutes its defaults), but model_provider must
-    // name a real provider: current codex resolves null to the empty provider
-    // name and fails resume with "Model provider `` not found". Native
-    // rollouts always carry "openai".
-    let mut payload = json!({
-        "id": meta.id,
-        "timestamp": meta.timestamp.to_rfc3339_opts(SecondsFormat::Millis, true),
-        "cwd": meta.cwd.clone().unwrap_or_default(),
-        "originator": "codex_cli_rs",
-        "cli_version": meta.cli_version.clone().unwrap_or_default(),
-        "source": "cli",
-        "model_provider": "openai",
-        "base_instructions": Value::Null,
-    });
-    if let Some(branch) = meta.git_branch.as_deref()
-        && let Value::Object(obj) = &mut payload
-    {
-        obj.insert("git".into(), json!({ "branch": branch }));
-    }
-    lines.push(meta_line(&meta.timestamp, "session_meta", payload));
-
-    // Only pending patch calls need custom-tool results. Completed IDs can
-    // be reused by a different tool later in the transcript.
-    let mut pending_patch_ids = HashSet::new();
-
-    for (i, msg) in messages.iter().enumerate() {
-        let ts = msg.timestamp.to_rfc3339_opts(SecondsFormat::Millis, true);
-
-        // A turn boundary carries model attribution and frames usage backfill.
-        let turn_id = format!("turn-{i}");
-        if matches!(msg.role, Role::Assistant) {
-            let mut tc = json!({ "turn_id": turn_id });
-            if let Some(model) = msg.model.as_deref()
-                && let Value::Object(obj) = &mut tc
-            {
-                obj.insert("model".into(), Value::String(model.into()));
-            }
-            lines.push(meta_line(&msg.timestamp, "turn_context", tc));
+    let mut writer = Writer {
+        meta,
+        lines: Vec::new(),
+        calls: HashMap::new(),
+        turn: None,
+        turns: 0,
+        last_agent_message: None,
+    };
+    writer.session_meta();
+    let finals = final_answers(messages);
+    for (msg, is_final) in messages.iter().zip(finals) {
+        let prompt = msg.role == Role::User
+            && msg
+                .content
+                .iter()
+                .any(|b| !matches!(b, Block::ToolResult { .. }));
+        if prompt || writer.turn.is_none() {
+            writer.end_turn(&msg.timestamp);
+            writer.start_turn(msg);
         }
+        writer.message(msg, is_final);
+    }
+    if let Some(last) = messages.last() {
+        writer.end_turn(&last.timestamp);
+    }
+    writer.lines
+}
 
-        push_message_lines(&mut lines, msg, &ts, &mut pending_patch_ids);
+/// Whether each message's text is the turn's final answer: an assistant
+/// message with no tool call after it before the next prompt.
+fn final_answers(messages: &[Message]) -> Vec<bool> {
+    let mut out = vec![false; messages.len()];
+    let mut tool_after = false;
+    for (i, msg) in messages.iter().enumerate().rev() {
+        let calls = msg
+            .content
+            .iter()
+            .any(|b| matches!(b, Block::ToolUse { .. }));
+        match msg.role {
+            Role::Assistant => {
+                out[i] = !tool_after && !calls;
+                tool_after |= calls;
+            }
+            Role::User => {
+                if msg
+                    .content
+                    .iter()
+                    .any(|b| !matches!(b, Block::ToolResult { .. }))
+                {
+                    tool_after = false;
+                }
+            }
+        }
+    }
+    out
+}
 
-        if matches!(msg.role, Role::Assistant)
+struct Writer<'a> {
+    meta: &'a Meta,
+    lines: Vec<Line>,
+    /// Calls awaiting their result, by canonical tool id.
+    calls: HashMap<String, Pending>,
+    turn: Option<String>,
+    turns: usize,
+    last_agent_message: Option<String>,
+}
+
+/// An `exec` call written, waiting for the result to render.
+struct Pending {
+    call_id: String,
+    kind: Nested,
+    /// The shell command an `exec_command` call runs.
+    cmd: Option<String>,
+    at: DateTime<Utc>,
+}
+
+/// How a nested call's result renders in the `exec` output.
+#[derive(Clone, Copy)]
+enum Nested {
+    /// `exec_command`: an exit-code chunk.
+    Shell,
+    /// `exec_command` running `nl -ba`: Claude's `N\tline` re-numbered.
+    Read,
+    /// `exec_command` running `rg`: Claude's `Found N files` header dropped.
+    Search,
+    /// `apply_patch`: `{}` on success.
+    Patch,
+    /// Any other nested tool: its text.
+    Plain,
+    /// An `exec` script kept whole: its own output items.
+    Script,
+}
+
+impl Writer<'_> {
+    fn id(&self, salt: &str) -> uuid::Uuid {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            format!("{}:{salt}", self.meta.id).as_bytes(),
+        )
+    }
+
+    fn push(&mut self, ts: &DateTime<Utc>, kind: &str, payload: Value) {
+        self.lines.push(meta_line(ts, kind, payload));
+    }
+
+    /// `session_meta`. Codex requires `model_provider` to name a real
+    /// provider, or resume fails with an empty "Model provider not found";
+    /// `base_instructions` may be null (Codex substitutes its own). The
+    /// account-bound keys native rollouts carry (`creator_*`,
+    /// `account_scoped`) are not written: they are not ours to claim.
+    fn session_meta(&mut self) {
+        let meta = self.meta;
+        let cwd = meta.cwd.clone().unwrap_or_default();
+        let mut payload = json!({
+            "id": meta.id,
+            "session_id": meta.id,
+            "timestamp": meta.timestamp.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "cwd": cwd,
+            "runtime_workspace_roots": [cwd],
+            "originator": "codex_cli_rs",
+            "cli_version": meta.cli_version.clone().unwrap_or_default(),
+            "source": "cli",
+            "thread_source": "user",
+            "model_provider": "openai",
+            "base_instructions": Value::Null,
+        });
+        if let Some(branch) = meta.git_branch.as_deref()
+            && let Value::Object(obj) = &mut payload
+        {
+            obj.insert("git".into(), json!({ "branch": branch }));
+        }
+        self.push(&meta.timestamp, "session_meta", payload);
+    }
+
+    fn start_turn(&mut self, msg: &Message) {
+        let turn_id = self.id(&format!("turn:{}", self.turns)).to_string();
+        self.turns += 1;
+        self.push(
+            &msg.timestamp,
+            "event_msg",
+            json!({
+                "type": "task_started",
+                "turn_id": turn_id,
+                "started_at": msg.timestamp.timestamp(),
+                "collaboration_mode_kind": "default",
+            }),
+        );
+        let mut context = json!({
+            "turn_id": turn_id,
+            "cwd": self.meta.cwd.clone().unwrap_or_default(),
+        });
+        if let Some(model) = msg.model.as_deref().or(self.meta.model.as_deref())
+            && let Value::Object(obj) = &mut context
+        {
+            obj.insert("model".into(), Value::String(model.into()));
+        }
+        self.push(&msg.timestamp, "turn_context", context);
+        self.turn = Some(turn_id);
+    }
+
+    fn end_turn(&mut self, ts: &DateTime<Utc>) {
+        if let Some(turn_id) = self.turn.take() {
+            let last = self.last_agent_message.take();
+            self.push(
+                ts,
+                "event_msg",
+                json!({ "type": "task_complete", "turn_id": turn_id, "last_agent_message": last }),
+            );
+        }
+    }
+
+    fn message(&mut self, msg: &Message, is_final: bool) {
+        let mut content: Vec<Value> = Vec::new();
+        for block in &msg.content {
+            match block {
+                Block::Text { text } => content.push(text_item(msg.role, text)),
+                Block::Artifact { artifact } => {
+                    content.push(text_item(msg.role, &artifact.display_text()));
+                }
+                Block::Image { source } => content.push(json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{};{},{}", source.media_type, source.source_type, source.data),
+                })),
+                Block::Thinking {
+                    text, encrypted, ..
+                } => {
+                    self.flush(msg, &mut content, is_final);
+                    let summary: Vec<Value> = if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![json!({ "type": "summary_text", "text": text })]
+                    };
+                    self.push(
+                        &msg.timestamp,
+                        "response_item",
+                        json!({ "type": "reasoning", "summary": summary, "encrypted_content": encrypted }),
+                    );
+                }
+                Block::ToolUse { id, tool } => {
+                    self.flush(msg, &mut content, is_final);
+                    self.call(&msg.timestamp, id, tool);
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    content: output,
+                    is_error,
+                } => {
+                    self.flush(msg, &mut content, is_final);
+                    self.result(&msg.timestamp, tool_use_id, output, *is_error);
+                }
+            }
+        }
+        self.flush(msg, &mut content, is_final);
+        if msg.role == Role::Assistant
             && let Some(usage) = msg.usage.as_ref()
         {
-            lines.push(meta_line(
+            self.push(
                 &msg.timestamp,
                 "event_msg",
                 json!({
@@ -575,256 +865,415 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
                         "cached_input_tokens": usage.cache_read_input_tokens.unwrap_or(0),
                     }},
                 }),
-            ));
-            lines.push(meta_line(
-                &msg.timestamp,
-                "event_msg",
-                json!({ "type": "task_complete", "turn_id": turn_id }),
-            ));
-        }
-    }
-    lines
-}
-
-fn flush_message_content(
-    lines: &mut Vec<Line>,
-    message_content: &mut Vec<Value>,
-    text_chunks: &mut Vec<String>,
-    role: Role,
-    role_str: &str,
-    ts: &str,
-) {
-    if !message_content.is_empty() {
-        lines.push(meta_line_str(
-            ts,
-            "response_item",
-            json!({ "type": "message", "role": role_str, "content": std::mem::take(message_content) }),
-        ));
-        if !text_chunks.is_empty() {
-            let combined = std::mem::take(text_chunks).join("\n\n");
-            let event = match role {
-                Role::User => {
-                    json!({ "type": "user_message", "message": combined, "kind": "plain" })
-                }
-                Role::Assistant => json!({ "type": "agent_message", "message": combined }),
-            };
-            lines.push(meta_line_str(ts, "event_msg", event));
-        }
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn push_message_lines<'a>(
-    lines: &mut Vec<Line>,
-    msg: &'a Message,
-    ts: &str,
-    pending_patch_ids: &mut HashSet<&'a str>,
-) {
-    let role_str = match msg.role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
-    };
-    let mut message_content: Vec<Value> = Vec::new();
-    let mut text_chunks: Vec<String> = Vec::new();
-
-    for block in &msg.content {
-        match block {
-            Block::Text { text } => {
-                let kind = match msg.role {
-                    Role::Assistant => "output_text",
-                    Role::User => "input_text",
-                };
-                message_content.push(json!({ "type": kind, "text": text }));
-                text_chunks.push(text.clone());
-            }
-            Block::Image { source } => {
-                message_content.push(json!({
-                    "type": "input_image",
-                    "image_url": format!("data:{};{},{}", source.media_type, source.source_type, source.data),
-                }));
-            }
-            Block::Artifact { artifact } => {
-                let text = artifact.display_text();
-                let kind = match msg.role {
-                    Role::Assistant => "output_text",
-                    Role::User => "input_text",
-                };
-                message_content.push(json!({ "type": kind, "text": text }));
-                text_chunks.push(text);
-            }
-            Block::Thinking { text, .. } => {
-                flush_message_content(
-                    lines,
-                    &mut message_content,
-                    &mut text_chunks,
-                    msg.role,
-                    role_str,
-                    ts,
-                );
-                lines.push(meta_line_str(
-                    ts,
-                    "response_item",
-                    json!({
-                        "type": "reasoning",
-                        "summary": [{ "type": "summary_text", "text": text }],
-                        "encrypted_content": Value::Null,
-                    }),
-                ));
-                lines.push(meta_line_str(
-                    ts,
-                    "event_msg",
-                    json!({ "type": "agent_reasoning", "text": text }),
-                ));
-            }
-            Block::ToolUse { id, tool } => {
-                flush_message_content(
-                    lines,
-                    &mut message_content,
-                    &mut text_chunks,
-                    msg.role,
-                    role_str,
-                    ts,
-                );
-                if is_patch_tool(tool) {
-                    pending_patch_ids.insert(id.as_str());
-                } else {
-                    pending_patch_ids.remove(id.as_str());
-                }
-                push_tool_use_lines(lines, ts, id, tool);
-            }
-            Block::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            } => {
-                flush_message_content(
-                    lines,
-                    &mut message_content,
-                    &mut text_chunks,
-                    msg.role,
-                    role_str,
-                    ts,
-                );
-                let (kind, output) = if pending_patch_ids.remove(tool_use_id.as_str()) {
-                    (
-                        "custom_tool_call_output",
-                        custom_tool_output(content, *is_error),
-                    )
-                } else {
-                    ("function_call_output", tool_output_text(content))
-                };
-                lines.push(meta_line_str(
-                    ts,
-                    "response_item",
-                    json!({ "type": kind, "call_id": tool_use_id, "output": output }),
-                ));
-            }
-        }
-    }
-
-    flush_message_content(
-        lines,
-        &mut message_content,
-        &mut text_chunks,
-        msg.role,
-        role_str,
-        ts,
-    );
-}
-
-/// Emit the native call line for one tool invocation: `exec_command` for
-/// shell and `custom_tool_call` for edits. Foreign tools keep their canonical
-/// function-call form and their paired function-call results.
-fn push_tool_use_lines(lines: &mut Vec<Line>, ts: &str, id: &str, tool: &Tool) {
-    match tool {
-        Tool::Bash {
-            command, workdir, ..
-        } => {
-            // `exec_command` takes `cmd`/`workdir`; the remaining
-            // `Bash` extras (timeout, description, background) have
-            // no native slot and are dropped — matching the inbound
-            // normalizer, which keeps the same two fields.
-            let mut args = Map::new();
-            args.insert("cmd".into(), Value::String(command.clone()));
-            if let Some(w) = workdir {
-                args.insert("workdir".into(), Value::String(w.clone()));
-            }
-            lines.push(meta_line_str(
-                ts,
-                "response_item",
-                json!({
-                    "type": "function_call",
-                    "name": "exec_command",
-                    "arguments": Value::Object(args).to_string(),
-                    "call_id": id,
-                }),
-            ));
-        }
-        Tool::Edit {
-            file_path,
-            old_string,
-            new_string,
-            ..
-        } => {
-            push_custom_tool_call(
-                lines,
-                ts,
-                id,
-                &apply_patch_update(file_path, old_string, new_string),
             );
         }
-        Tool::Write { file_path, content } => {
-            push_custom_tool_call(lines, ts, id, &apply_patch_add(file_path, content));
+    }
+
+    /// Write the message items gathered so far, and the `item_completed`
+    /// event Codex logs beside each.
+    fn flush(&mut self, msg: &Message, content: &mut Vec<Value>, is_final: bool) {
+        if content.is_empty() {
+            return;
         }
-        Tool::Raw { tool_name, input } if tool_name == "ApplyPatch" => {
-            // The fallback shape inbound keeps is
-            // `{"patch": <envelope>, "files": [...]}`; unwrap it
-            // so live Codex sees the string input it wrote.
-            let input = match input.get("patch").and_then(Value::as_str) {
-                Some(patch) => patch.to_owned(),
-                None => match input {
-                    Value::String(text) => text.clone(),
-                    // Even a malformed historical call must satisfy Codex's
-                    // string input type. The reader decodes JSON strings.
-                    other => other.to_string(),
-                },
-            };
-            push_custom_tool_call(lines, ts, id, &input);
-        }
-        _ => {
+        let items = std::mem::take(content);
+        let text: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect();
+        let text = text.join("\n\n");
+        let seq = self.lines.len();
+        let (payload, item) = match msg.role {
+            Role::User => (
+                json!({ "type": "message", "role": "user", "content": items }),
+                json!({
+                    "type": "UserMessage",
+                    "id": self.id(&format!("item:{seq}")).to_string(),
+                    "content": [{ "type": "text", "text": text, "text_elements": [] }],
+                }),
+            ),
+            Role::Assistant => {
+                let phase = if is_final { "final_answer" } else { "commentary" };
+                self.last_agent_message = Some(text.clone());
+                (
+                    json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
+                    json!({
+                        "type": "AgentMessage",
+                        "id": format!("msg_{}", self.id(&format!("item:{seq}")).simple()),
+                        "content": [{ "type": "Text", "text": text }],
+                        "phase": phase,
+                    }),
+                )
+            }
+        };
+        let millis = msg.timestamp.timestamp_millis();
+        self.push(
+            &msg.timestamp,
+            "event_msg",
+            json!({
+                "type": "item_completed",
+                "thread_id": self.meta.id,
+                "turn_id": self.turn,
+                "item": item,
+                "started_at_ms": millis,
+                "completed_at_ms": millis,
+            }),
+        );
+        self.push(&msg.timestamp, "response_item", payload);
+    }
+
+    fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {
+        let call_id = self.call_id(id);
+        let Some((name, args, kind)) = nested_call(tool) else {
+            // A user's slash command is no model call: keep its record.
             let (name, input) = tool.to_canonical();
-            lines.push(meta_line_str(
+            self.push(
                 ts,
                 "response_item",
                 json!({
                     "type": "function_call",
                     "name": openai_tool_name(&name),
                     "arguments": input.to_string(),
-                    "call_id": id,
+                    "call_id": call_id,
                 }),
-            ));
+            );
+            return;
+        };
+        let cmd = (name == "exec_command")
+            .then(|| args.get("cmd").and_then(Value::as_str).map(str::to_string))
+            .flatten();
+        let input = match (&kind, &args) {
+            (Nested::Script, Value::String(script)) => script.clone(),
+            _ => codex_exec::script(&[(name.as_str(), &args)]),
+        };
+        self.push(
+            ts,
+            "response_item",
+            json!({
+                "type": "custom_tool_call",
+                "status": "completed",
+                "call_id": call_id,
+                "name": "exec",
+                "input": input,
+            }),
+        );
+        self.calls.insert(
+            id.to_string(),
+            Pending {
+                call_id,
+                kind,
+                cmd,
+                at: *ts,
+            },
+        );
+    }
+
+    fn result(&mut self, ts: &DateTime<Utc>, id: &str, output: &ToolOutput, is_error: bool) {
+        let Some(pending) = self.calls.remove(id) else {
+            let call_id = self.call_id(id);
+            self.push(
+                ts,
+                "response_item",
+                json!({ "type": "function_call_output", "call_id": call_id, "output": tool_output_text(output) }),
+            );
+            return;
+        };
+        let millis = (*ts - pending.at).num_milliseconds().max(0);
+        let wall = f64::from(u32::try_from(millis).unwrap_or(u32::MAX)) / 1000.0;
+        let chunk_id = self.id(&format!("chunk:{id}")).simple().to_string();
+        let items = exec_output(
+            pending.kind,
+            pending.cmd.as_deref(),
+            output,
+            is_error,
+            wall,
+            &chunk_id[..6],
+        );
+        self.push(
+            ts,
+            "response_item",
+            json!({ "type": "custom_tool_call_output", "call_id": pending.call_id, "output": items }),
+        );
+    }
+
+    /// Codex's call id shape, `call_<32 hex>`; a foreign id maps to one
+    /// derived from it, so the same session converts to the same ids.
+    fn call_id(&self, id: &str) -> String {
+        let native = id
+            .strip_prefix("call_")
+            .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        if native {
+            id.to_string()
+        } else {
+            format!("call_{}", self.id(&format!("call:{id}")).simple())
         }
     }
 }
 
-/// A call Codex issued as `custom_tool_call` (`apply_patch`), so its result
-/// must be a `custom_tool_call_output` to pair on replay.
-fn is_patch_tool(tool: &Tool) -> bool {
-    matches!(tool, Tool::Edit { .. } | Tool::Write { .. })
-        || matches!(tool, Tool::Raw { tool_name, .. } if tool_name == "ApplyPatch")
+fn text_item(role: Role, text: &str) -> Value {
+    let kind = match role {
+        Role::Assistant => "output_text",
+        Role::User => "input_text",
+    };
+    json!({ "type": kind, "text": text })
 }
 
-/// Rebuild the single-hunk `*** Update File` envelope the inbound parser
-/// folds into `Edit`, so the call re-imports identically. `replace_all` has
-/// no envelope equivalent; the patch applies once.
-fn apply_patch_update(file_path: &str, old_string: &str, new_string: &str) -> String {
+/// The nested tool a canonical call is made with in code mode, its
+/// argument, and how its result renders. `None` for a user's slash command.
+fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
+    let shell = |cmd: String, kind| Some(("exec_command".to_string(), json!({ "cmd": cmd }), kind));
+    let patch = |patch: String| Some(("apply_patch".to_string(), Value::String(patch), Nested::Patch));
+    match tool {
+        Tool::Command { .. } => None,
+        Tool::Bash {
+            command, workdir, ..
+        } => {
+            // `exec_command` takes `cmd`/`workdir`; Bash's timeout,
+            // description and background flag have no slot there.
+            let mut args = Map::new();
+            args.insert("cmd".into(), Value::String(command.clone()));
+            if let Some(dir) = workdir {
+                args.insert("workdir".into(), Value::String(dir.clone()));
+            }
+            Some(("exec_command".to_string(), Value::Object(args), Nested::Shell))
+        }
+        Tool::Read {
+            file_path,
+            offset,
+            limit,
+        } => shell(read_command(file_path, *offset, *limit), Nested::Read),
+        Tool::Write { file_path, content } => patch(apply_patch_add(file_path, content)),
+        Tool::Edit {
+            file_path,
+            old_string,
+            new_string,
+            ..
+        } => patch(apply_patch_update(file_path, &[(old_string, new_string)])),
+        Tool::MultiEdit { file_path, edits } => patch(apply_patch_update(
+            file_path,
+            &edits
+                .iter()
+                .map(|e| (e.old_string.as_str(), e.new_string.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        Tool::Raw { tool_name, input } => match tool_name.as_str() {
+            "ApplyPatch" => patch(match input.get("patch").and_then(Value::as_str) {
+                Some(text) => text.to_string(),
+                None => match input {
+                    Value::String(text) => text.clone(),
+                    // Even a malformed historical call must satisfy Codex's
+                    // string input type. The reader decodes JSON strings.
+                    other => other.to_string(),
+                },
+            }),
+            "exec" => Some(("exec".to_string(), input.clone(), Nested::Script)),
+            "Glob" => glob_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
+            "Grep" => grep_command(input).and_then(|cmd| shell(cmd, Nested::Search)),
+            name => Some((openai_tool_name(name), input.clone(), Nested::Plain)),
+        }
+        .or_else(|| {
+            Some((
+                openai_tool_name(tool_name),
+                input.clone(),
+                Nested::Plain,
+            ))
+        }),
+    }
+}
+
+/// `nl -ba` prints a file the way Claude's Read shows it: every line
+/// numbered.
+fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
+    let path = super::shell_quote(path);
+    match (offset, limit) {
+        (None, None) => format!("nl -ba {path}"),
+        (start, limit) => {
+            let start = start.unwrap_or(1).max(1);
+            let end = limit.map_or_else(|| "$".to_string(), |n| (start + n.max(1) - 1).to_string());
+            format!("nl -ba {path} | sed -n '{start},{end}p'")
+        }
+    }
+}
+
+fn glob_command(input: &Value) -> Option<String> {
+    let obj = input.as_object()?;
+    if obj.keys().any(|k| !matches!(k.as_str(), "pattern" | "path")) {
+        return None;
+    }
+    let pattern = super::shell_quote(obj.get("pattern")?.as_str()?);
+    Some(match obj.get("path").and_then(Value::as_str) {
+        Some(path) => format!("rg --files -g {pattern} {}", super::shell_quote(path)),
+        None => format!("rg --files -g {pattern}"),
+    })
+}
+
+/// Claude's Grep is ripgrep underneath: its arguments are rg's flags.
+fn grep_command(input: &Value) -> Option<String> {
+    let obj = input.as_object()?;
+    let mut cmd = vec!["rg".to_string()];
+    let mut head = None;
+    match obj.get("output_mode").and_then(Value::as_str) {
+        None | Some("files_with_matches") => cmd.push("-l".into()),
+        Some("count") => cmd.push("-c".into()),
+        Some("content") => {
+            if obj.get("-n").and_then(Value::as_bool) != Some(false) {
+                cmd.push("-n".into());
+            }
+        }
+        Some(_) => return None,
+    }
+    for (key, value) in obj {
+        match (key.as_str(), value) {
+            ("pattern" | "path" | "output_mode" | "-n", _)
+            | ("-i" | "multiline", Value::Bool(false)) => {}
+            ("-i", Value::Bool(true)) => cmd.push("-i".into()),
+            ("multiline", Value::Bool(true)) => cmd.push("-U --multiline-dotall".into()),
+            ("-A" | "-B" | "-C", Value::Number(n)) => cmd.push(format!("{key} {n}")),
+            ("glob", Value::String(g)) => cmd.push(format!("-g {}", super::shell_quote(g))),
+            ("type", Value::String(t)) => cmd.push(format!("-t {}", super::shell_quote(t))),
+            ("head_limit", Value::Number(n)) => head = Some(n.to_string()),
+            _ => return None,
+        }
+    }
+    cmd.push(super::shell_quote(obj.get("pattern")?.as_str()?));
+    if let Some(path) = obj.get("path").and_then(Value::as_str) {
+        cmd.push(super::shell_quote(path));
+    }
+    let cmd = cmd.join(" ");
+    Some(match head {
+        Some(n) => format!("{cmd} | head -n {n}"),
+        None => cmd,
+    })
+}
+
+/// The `exec` output list for one nested call's result.
+fn exec_output(
+    kind: Nested,
+    cmd: Option<&str>,
+    output: &ToolOutput,
+    is_error: bool,
+    wall: f64,
+    chunk_id: &str,
+) -> Vec<Value> {
+    let text = tool_output_text(output);
+    match kind {
+        Nested::Script => match output {
+            ToolOutput::Json(Value::Array(items)) => items.clone(),
+            _ => vec![codex_exec::text_item(&text)],
+        },
+        Nested::Shell | Nested::Read | Nested::Search => {
+            let (code, out) = exit_and_output(&text, is_error);
+            match code {
+                // A failure with no exit code never ran: the script raised,
+                // for a refused command in Codex's own refusal shape.
+                None => vec![
+                    codex_exec::header(true, wall),
+                    codex_exec::text_item(&format!(
+                        "Script error:\n{}",
+                        cmd.map_or(out.clone(), |cmd| refusal(cmd, &out))
+                    )),
+                ],
+                Some(code) => {
+                    let out = match kind {
+                        Nested::Read if code == 0 => numbered_lines(&out).unwrap_or(out),
+                        Nested::Search => search_output(&out),
+                        _ => out,
+                    };
+                    let code = if matches!(kind, Nested::Search) && out.is_empty() { 1 } else { code };
+                    vec![
+                        codex_exec::header(false, wall),
+                        codex_exec::chunk(chunk_id, wall, code, &out),
+                    ]
+                }
+            }
+        }
+        Nested::Patch if !is_error => {
+            vec![codex_exec::header(false, wall), codex_exec::text_item("{}")]
+        }
+        Nested::Patch | Nested::Plain if is_error => vec![
+            codex_exec::header(true, wall),
+            codex_exec::text_item(&format!("Script error:\n{text}")),
+        ],
+        Nested::Patch | Nested::Plain => {
+            vec![codex_exec::header(false, wall), codex_exec::text_item(&text)]
+        }
+    }
+}
+
+/// How Codex reports a command it refused to start: the reason inside two
+/// levels of Rust debug quoting, after the command as `bash -lc` ran it.
+fn refusal(cmd: &str, reason: &str) -> String {
+    let quoted = format!("'{}'", cmd.replace('\'', "'\"'\"'"));
+    let rejected = format!("Rejected({:?})", format!("`/bin/bash -lc {quoted}` rejected: {reason}"));
+    format!("exec_command failed: CreateProcess {{ message: {rejected:?} }}")
+}
+
+/// The exit code and output of a canonical shell result: Claude's
+/// `Exit code N\n` lead on a failure, 0 on success, and none for a failure
+/// that carries no code (the command was refused or never ran).
+fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
+    if !is_error {
+        return (Some(0), text.to_string());
+    }
+    let coded = text.strip_prefix("Exit code ").and_then(|rest| {
+        let (code, output) = rest.split_once('\n').unwrap_or((rest, ""));
+        Some((code.parse::<i64>().ok()?, output.to_string()))
+    });
+    match coded {
+        Some((code, output)) => (Some(code), output),
+        None => (None, text.to_string()),
+    }
+}
+
+/// Claude's Read text (`N\tline`) as `nl -ba` prints it. The empty line
+/// Claude numbers after a file's last newline is not a line to `nl`.
+fn numbered_lines(text: &str) -> Option<String> {
+    let mut lines: Vec<(u64, &str)> = text
+        .split('\n')
+        .map(|line| {
+            let (n, rest) = line.split_once('\t')?;
+            Some((n.trim_start().parse().ok()?, rest))
+        })
+        .collect::<Option<_>>()?;
+    if lines.len() > 1 && lines.last().is_some_and(|(_, l)| l.is_empty()) {
+        lines.pop();
+    }
+    Some(lines.iter().fold(String::new(), |mut out, (n, l)| {
+        let _ = writeln!(out, "{n:>6}\t{l}");
+        out
+    }))
+}
+
+/// Claude's Grep/Glob text as rg prints it: no `Found N files` lead, and
+/// nothing at all for no match.
+fn search_output(text: &str) -> String {
+    if matches!(text.trim(), "No files found" | "No matches found") {
+        return String::new();
+    }
+    let first = text.lines().next().unwrap_or_default();
+    let found = first
+        .strip_prefix("Found ")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(n, _)| n.parse::<u64>().is_ok());
+    if found {
+        text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_string())
+    } else {
+        text.to_string()
+    }
+}
+
+/// The `*** Update File` envelope the inbound parser folds back into Edit
+/// (one hunk) or keeps as `ApplyPatch` (several). `replace_all` has no
+/// envelope equivalent; each hunk applies once.
+fn apply_patch_update(file_path: &str, hunks: &[(&str, &str)]) -> String {
     let mut patch = vec![
         "*** Begin Patch".to_string(),
         format!("*** Update File: {file_path}"),
-        "@@".to_string(),
     ];
-    patch.extend(old_string.lines().map(|l| format!("-{l}")));
-    patch.extend(new_string.lines().map(|l| format!("+{l}")));
+    for (old, new) in hunks {
+        patch.push("@@".to_string());
+        patch.extend(old.lines().map(|l| format!("-{l}")));
+        patch.extend(new.lines().map(|l| format!("+{l}")));
+    }
     patch.push("*** End Patch".to_string());
     patch.join("\n")
 }
@@ -840,37 +1289,6 @@ fn apply_patch_add(file_path: &str, content: &str) -> String {
     patch.join("\n")
 }
 
-fn push_custom_tool_call(lines: &mut Vec<Line>, ts: &str, id: &str, input: &str) {
-    lines.push(meta_line_str(
-        ts,
-        "response_item",
-        json!({
-            "type": "custom_tool_call",
-            "status": "completed",
-            "call_id": id,
-            "name": "apply_patch",
-            "input": input,
-        }),
-    ));
-}
-
-/// Mirror the `custom_tool_call_output` envelope Codex writes (see
-/// `parse_custom_tool_output`): `output` carries the payload, `exit_code`
-/// carries the error bit, so the result re-imports with `is_error` intact.
-fn custom_tool_output(content: &ToolOutput, is_error: bool) -> String {
-    let output = match content {
-        ToolOutput::Text(s) => Value::String(s.clone()),
-        ToolOutput::Json(v) => v.clone(),
-    };
-    json!({
-        "output": output,
-        "metadata": {
-            "exit_code": i64::from(is_error),
-            "duration_seconds": 0.0,
-        },
-    })
-    .to_string()
-}
 
 /// The `OpenAI` API validates replayed function-call names with `[A-Za-z0-9_-]+`.
 /// Foreign harnesses permit broader names, so replace unsupported characters
@@ -1603,7 +2021,9 @@ fn is_setup_message(content: &Value) -> bool {
 
 fn is_setup_text(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with("<environment_context>")
+    // Codex injects the project's AGENTS.md as a user message of its own.
+    t.starts_with("# AGENTS.md instructions")
+        || t.starts_with("<environment_context>")
         || t.starts_with("<permissions instructions>")
         || t.starts_with("<collaboration_mode>")
         || t.starts_with("<sandbox_mode>")

@@ -54,7 +54,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use txcript::harness::{amp, chatgpt, claude_chat, cowork_remote, simple};
+use txcript::harness::{amp, chatgpt, claude_chat, claude_code, cowork_remote, simple};
 use txcript::{Codec, Common, HarnessId, Store, TextCodec, Transcript, local};
 
 pub mod cache;
@@ -1988,6 +1988,26 @@ fn write_and_report(
     out: Option<&std::path::Path>,
     metadata: Option<&serde_json::Value>,
 ) -> Result<String, String> {
+    // A copy into another harness carries nothing only the source can vouch
+    // for, and names the version of the target CLI that will resume it.
+    let foreign;
+    let common = if source == target {
+        common
+    } else {
+        let mut copy = common.clone();
+        copy.shed_source_provenance();
+        if matches!(target, HarnessId::ClaudeCode | HarnessId::OpenCode) {
+            copy.split_patch_calls();
+        }
+        if target == HarnessId::ClaudeCode {
+            claude_code::adopt_foreign_calls(&mut copy);
+        }
+        if out.is_none() {
+            copy.meta.cli_version = installed_version(target)?;
+        }
+        foreign = copy;
+        &foreign
+    };
     let written = local::write_with(
         target,
         common,
@@ -2007,6 +2027,26 @@ fn write_and_report(
         style::dim(written.location.trim_matches('"'), on)
     );
     Ok(written.id)
+}
+
+/// The installed version of the CLI that resumes `target`, for the
+/// harnesses whose sessions record it (`claude --version` prints `2.1.351
+/// (Claude Code)`, `codex --version` `codex-cli 0.172.0`).
+fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
+    let bin = match target {
+        HarnessId::ClaudeCode => "claude",
+        HarnessId::Codex => "codex",
+        _ => return Ok(None),
+    };
+    let output = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|version| Some(version.to_string()))
+        .ok_or_else(|| format!("`{bin} --version` printed no version: {}", text.trim()))
 }
 
 /// Exec (or print) the harness resume command for `resume_id`.

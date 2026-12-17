@@ -228,6 +228,85 @@ impl Transcript<Common> {
     pub fn tool_pairs(&self) -> std::result::Result<Vec<(usize, usize)>, CropError> {
         tool_pairs(&self.body)
     }
+
+    /// Shed what only the source harness can vouch for, before the
+    /// transcript is written into a different one: reasoning (signed or
+    /// encrypted by the source's provider, or plain text the target's model
+    /// never wrote), and the source's model, usage and CLI version. Messages
+    /// left with no content are dropped.
+    /// Each `apply_patch` call (Codex's patch envelope) whose patch only
+    /// adds files and edits them by anchored hunks, as the Write and Edit
+    /// calls that make the same change, for a harness without that tool.
+    /// The call's result answers each of them.
+    pub fn split_patch_calls(&mut self) {
+        let mut split: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for message in &mut self.body {
+            let mut content = Vec::with_capacity(message.content.len());
+            for block in std::mem::take(&mut message.content) {
+                match block {
+                    crate::common::Block::ToolUse {
+                        id,
+                        tool: crate::common::Tool::Raw { tool_name, input },
+                    } if tool_name == "ApplyPatch" => {
+                        let edits = input
+                            .get("patch")
+                            .or(Some(&input))
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(crate::common::patch_edits)
+                            .filter(|edits| !edits.is_empty());
+                        let Some(edits) = edits else {
+                            content.push(crate::common::Block::ToolUse {
+                                id,
+                                tool: crate::common::Tool::Raw { tool_name, input },
+                            });
+                            continue;
+                        };
+                        let ids: Vec<String> =
+                            (0..edits.len()).map(|n| format!("{id}#{n}")).collect();
+                        for (id, tool) in ids.iter().zip(edits) {
+                            content.push(crate::common::Block::ToolUse {
+                                id: id.clone(),
+                                tool,
+                            });
+                        }
+                        split.insert(id, ids);
+                    }
+                    crate::common::Block::ToolResult {
+                        tool_use_id,
+                        content: output,
+                        is_error,
+                    } if split.contains_key(&tool_use_id) => {
+                        for id in split.get(&tool_use_id).into_iter().flatten() {
+                            content.push(crate::common::Block::ToolResult {
+                                tool_use_id: id.clone(),
+                                content: output.clone(),
+                                is_error,
+                            });
+                        }
+                    }
+                    other => content.push(other),
+                }
+            }
+            message.content = content;
+        }
+    }
+
+    /// Drop what only the source harness can vouch for, before a copy goes
+    /// to another one: its reasoning blocks (signed or encrypted for its own
+    /// models) and the models, usage and CLI version it recorded.
+    pub fn shed_source_provenance(&mut self) {
+        for message in &mut self.body {
+            message
+                .content
+                .retain(|block| !matches!(block, crate::common::Block::Thinking { .. }));
+            message.model = None;
+            message.usage = None;
+        }
+        self.body.retain(|message| !message.content.is_empty());
+        self.meta.model = None;
+        self.meta.cli_version = None;
+    }
 }
 
 fn tool_pairs(body: &[Message]) -> std::result::Result<Vec<(usize, usize)>, CropError> {

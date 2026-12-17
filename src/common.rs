@@ -617,3 +617,84 @@ pub struct EditOp {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_all: bool,
 }
+
+/// The file edits an `apply_patch` envelope (Codex's patch format) makes,
+/// as the canonical calls a harness without that tool makes them with: an
+/// added file is one [`Tool::Write`], each hunk of an updated file one
+/// [`Tool::Edit`]. `None` for a delete or a move, a hunk that only inserts
+/// (an edit needs text to anchor on), or a patch that does not parse.
+#[must_use]
+pub fn patch_edits(patch: &str) -> Option<Vec<Tool>> {
+    enum File {
+        Add(String, Vec<String>),
+        Update(String, Vec<(Vec<String>, Vec<String>)>),
+    }
+    fn finish(file: File, out: &mut Vec<Tool>) -> Option<()> {
+        match file {
+            File::Add(file_path, lines) => out.push(Tool::Write {
+                file_path,
+                content: lines.join("\n"),
+            }),
+            File::Update(file_path, hunks) => {
+                for (old, new) in hunks {
+                    if old.is_empty() {
+                        return None;
+                    }
+                    out.push(Tool::Edit {
+                        file_path: file_path.clone(),
+                        old_string: old.join("\n"),
+                        new_string: new.join("\n"),
+                        replace_all: false,
+                    });
+                }
+            }
+        }
+        Some(())
+    }
+    let mut out = Vec::new();
+    let mut file: Option<File> = None;
+    for line in patch.lines() {
+        if matches!(line, "*** Begin Patch" | "*** End Patch" | "*** End of File") {
+            continue;
+        }
+        let header = line
+            .strip_prefix("*** Add File: ")
+            .map(|p| File::Add(p.to_string(), Vec::new()))
+            .or_else(|| {
+                line.strip_prefix("*** Update File: ")
+                    .map(|p| File::Update(p.to_string(), Vec::new()))
+            });
+        if let Some(next) = header {
+            if let Some(done) = file.replace(next) {
+                finish(done, &mut out)?;
+            }
+            continue;
+        }
+        match file.as_mut()? {
+            File::Add(_, lines) => lines.push(line.strip_prefix('+')?.to_string()),
+            File::Update(_, hunks) => {
+                if line.starts_with("@@") {
+                    hunks.push((Vec::new(), Vec::new()));
+                    continue;
+                }
+                if hunks.is_empty() {
+                    hunks.push((Vec::new(), Vec::new()));
+                }
+                let (old, new) = hunks.last_mut()?;
+                let (kind, text) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+                match kind {
+                    " " | "" => {
+                        old.push(text.to_string());
+                        new.push(text.to_string());
+                    }
+                    "-" => old.push(text.to_string()),
+                    "+" => new.push(text.to_string()),
+                    // `*** Delete File`, `*** Move to` and anything else.
+                    _ => return None,
+                }
+            }
+        }
+    }
+    finish(file?, &mut out)?;
+    Some(out)
+}

@@ -92,7 +92,7 @@ fn sample() -> Transcript<Common> {
         common::Message {
             role: common::Role::Assistant,
             content: vec![common::Block::ToolUse {
-                id: "call-1".into(),
+                id: "call_0123456789abcdef01234567".into(),
                 tool: common::Tool::Edit {
                     file_path: "/repo/a.rs".into(),
                     old_string: "i <= n".into(),
@@ -108,8 +108,8 @@ fn sample() -> Transcript<Common> {
         common::Message {
             role: common::Role::User,
             content: vec![common::Block::ToolResult {
-                tool_use_id: "call-1".into(),
-                content: common::ToolOutput::Text("patched".into()),
+                tool_use_id: "call_0123456789abcdef01234567".into(),
+                content: common::ToolOutput::Text("Edited a.rs (1 replacement)".into()),
                 is_error: false,
             }],
             timestamp: ts("2026-01-02T03:04:07.000Z"),
@@ -157,7 +157,7 @@ fn sample_with_raw_tool(tool_name: &str) -> Transcript<Common> {
         common::Message {
             role: common::Role::Assistant,
             content: vec![common::Block::ToolUse {
-                id: "call-1".into(),
+                id: "call_0123456789abcdef01234567".into(),
                 tool: common::Tool::Raw {
                     tool_name: tool_name.into(),
                     input: serde_json::json!({ "query": "txcript" }),
@@ -171,7 +171,7 @@ fn sample_with_raw_tool(tool_name: &str) -> Transcript<Common> {
         common::Message {
             role: common::Role::User,
             content: vec![common::Block::ToolResult {
-                tool_use_id: "call-1".into(),
+                tool_use_id: "call_0123456789abcdef01234567".into(),
                 content: common::ToolOutput::Text("executed".into()),
                 is_error: false,
             }],
