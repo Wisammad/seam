@@ -605,7 +605,10 @@ fn strip_html_comments(text: &str) -> String {
             break;
         };
         rest = &rest[start + len + 3..];
-        rest = rest.strip_prefix('\n').unwrap_or(rest);
+        // Only a comment on a line of its own takes its line break with it.
+        if out.is_empty() || out.ends_with('\n') {
+            rest = rest.strip_prefix('\n').unwrap_or(rest);
+        }
     }
     out.push_str(rest);
     out
@@ -2178,5 +2181,23 @@ mod startup_instructions_tests {
         fs::write(home.path().join("secret.md"), "SECRET").unwrap();
         fs::write(project.join("CLAUDE.md"), "root @../secret.md").unwrap();
         assert!(startup_instructions(&config, &project).is_err());
+    }
+
+    #[test]
+    fn a_comment_after_text_keeps_its_line_break() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".claude");
+        let project = home.path().join("project");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("rules.md"), "RULES").unwrap();
+        fs::write(
+            project.join("CLAUDE.md"),
+            "<!-- own line -->\nfoo<!-- after text -->\n@rules.md\n",
+        )
+        .unwrap();
+        let loaded = startup_instructions(&config, &project).unwrap();
+        let contents: Vec<&str> = loaded.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(contents, ["foo\n@rules.md", "RULES"]);
     }
 }
