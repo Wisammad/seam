@@ -2236,22 +2236,22 @@ mod store {
                    1778834704600,1778834704600,1778834704700);",
             )
             .unwrap();
-            // Inserted out of `seq` order on purpose.
+            // Neither insertion order nor id order is `seq` order.
             for (id, kind, seq, data) in [
                 (
-                    "msg_b",
+                    "msg_a",
                     "assistant",
                     2,
                     r#"{"agent":"build","model":{"id":"deepseek","providerID":"opencode-go"},"finish":"stop","content":[{"type":"text","text":"hi there"}],"time":{"created":1778834704540}}"#,
                 ),
                 (
-                    "msg_a",
+                    "msg_c",
                     "user",
                     1,
                     r#"{"text":"hello","files":[],"time":{"created":1778834704520}}"#,
                 ),
                 (
-                    "msg_c",
+                    "msg_b",
                     "idle",
                     3,
                     r#"{"outcome":"succeeded","time":{"created":1778834704600}}"#,
@@ -2293,7 +2293,7 @@ mod store {
             assert_eq!(info["model"]["providerID"], "opencode-go");
             assert_eq!(info["location"]["directory"], "/work");
             let ids: Vec<_> = messages.iter().map(|m| m["id"].as_str().unwrap()).collect();
-            assert_eq!(ids, ["msg_a", "msg_b", "msg_c"]);
+            assert_eq!(ids, ["msg_c", "msg_a", "msg_b"]);
             assert_eq!(messages[0]["type"], "user");
 
             let msgs = OpenCode::to_common(&native).unwrap().body;

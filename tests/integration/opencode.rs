@@ -403,6 +403,21 @@ fn v2_ids_are_deterministic_and_opencode_shaped() {
         let id = m["id"].as_str().unwrap();
         assert!(id.starts_with("msg_") && id.len() == 30, "{id}");
     }
+    // `id` is the `session_message` primary key, even within one millisecond.
+    let mut same_ms = common.clone();
+    let first = same_ms.body[0].timestamp;
+    for m in &mut same_ms.body {
+        m.timestamp = first;
+    }
+    let opencode::Export::V2 {
+        messages: same_ms, ..
+    } = opencode::OpenCode::from_common(&same_ms).unwrap().body
+    else {
+        panic!("not 2.x");
+    };
+    let ids: std::collections::HashSet<&str> =
+        same_ms.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), same_ms.len());
     // An id already shaped `ses…` is kept.
     common.meta.id = session.to_string();
     let again = opencode::OpenCode::from_common(&common).unwrap().body;

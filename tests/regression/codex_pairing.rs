@@ -90,6 +90,17 @@ fn reused_call_ids_preserve_result_types_and_round_trip() {
     }
     // Codex renames ids; the reused one is still one id for every call.
     let mut back = codex::Codex::to_common(&native).unwrap();
+    let read_ids: Vec<&str> = back
+        .body
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|block| match block {
+            Block::ToolUse { id, .. } => Some(id.as_str()),
+            Block::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read_ids, vec![read_ids[0]; 14]);
     for block in back.body.iter_mut().flat_map(|m| m.content.iter_mut()) {
         match block {
             Block::ToolUse { id, .. } => *id = "reused".into(),
