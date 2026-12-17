@@ -24,12 +24,19 @@ impl Env {
         let cwd = env.project().display().to_string();
         let folder = env.home.path().join(".claude/projects/p");
         fs::create_dir_all(&folder).unwrap();
-        let user = format!(
-            r#"{{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"{ID}","cwd":"{cwd}","timestamp":"2026-01-02T03:04:01.000Z","message":{{"role":"user","content":"hello"}}}}"#
-        );
-        let reply = format!(
-            r#"{{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"{ID}","cwd":"{cwd}","timestamp":"2026-01-02T03:04:02.000Z","message":{{"role":"assistant","model":"claude-opus-5-5","content":[{{"type":"thinking","thinking":"PLAIN-REASONING","signature":"sig"}},{{"type":"text","text":"hi"}}]}}}}"#
-        );
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u1", "parentUuid": null, "sessionId": ID, "cwd": cwd,
+            "timestamp": "2026-01-02T03:04:01.000Z",
+            "message": {"role": "user", "content": "hello"},
+        });
+        let reply = serde_json::json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": ID, "cwd": cwd,
+            "timestamp": "2026-01-02T03:04:02.000Z",
+            "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "thinking", "thinking": "PLAIN-REASONING", "signature": "sig"},
+                {"type": "text", "text": "hi"},
+            ]},
+        });
         fs::write(
             folder.join(format!("{ID}.jsonl")),
             format!("{user}\n{reply}\n"),
