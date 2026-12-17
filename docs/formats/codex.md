@@ -132,7 +132,10 @@ Writing lineage back into a rollout is not implemented yet — `from_common` nev
   `text(await Promise.allSettled([tools.exec_command(literal), …]))`, whose printed array is in
   call order. Any other script (variables, loops, template strings, chunks the script prints
   itself) stays one raw `exec` call, its output items joined into one text
-  (`src/harness/codex_exec.rs`).
+  (`src/harness/codex_exec.rs`). A split `exec_command` keeps only `cmd` and `workdir`, as a
+  top-level one does: canonical `Bash` has no place for `max_output_tokens` or
+  `yield_time_ms`, so they are dropped (keeping such scripts whole would leave about half the
+  calls in a real history unsplit).
 - **Writing code mode.** Every call becomes one `exec` script, `text(await tools.X(args))`:
   `Bash` is `exec_command` with `cmd` and optional `workdir` (timeout, description and the
   background flag have no slot); `Read`, `Glob` and `Grep` become the `exec_command` shell
