@@ -310,41 +310,46 @@ fn bare_seam_without_a_terminal_names_the_command_to_use() {
 
 #[cfg(unix)]
 #[test]
-fn a_copy_into_opencode_imports_with_a_given_model_when_none_is_configured() {
+fn a_copy_into_opencode_imports_with_a_given_model_over_any_configured_one() {
     let env = Env::new();
     let script = "case \"$1 $2\" in\n\
         \"--version \") echo 'opencode v2.1.4' ;;\n\
-        \"debug config\") echo '[]' ;;\n\
+        \"debug config\") echo \"$CONFIG\" ;;\n\
         \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; echo 'Imported session: ses_fake' ;;\n\
         *) exit 1 ;;\n\
         esac";
     fake_cli(&env, "opencode", script, "");
     let imported = env.dir("imported.json");
     let path = format!("{}:/usr/bin:/bin", env.dir("bin").display());
-    let (ok, out) = env.run(
-        &[
-            "continue",
-            ID,
-            "--from",
-            "claude-code",
-            "--with",
-            "opencode",
-            "--metadata",
-            r#"{"model":{"id":"m","providerID":"p","variant":"high"}}"#,
-        ],
-        &[
-            ("PATH", &path),
-            ("IMPORTED", &imported.display().to_string()),
-            ("XDG_STATE_HOME", &env.dir("state").display().to_string()),
-        ],
-    );
-    assert!(ok, "{out}");
-    let doc: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
-    assert_eq!(
-        doc["info"]["model"],
-        serde_json::json!({"id": "m", "providerID": "p", "variant": "high"})
-    );
+    let configured = r#"[{"type":"document","path":"c","info":{"model":"other/configured#low"}}]"#;
+    for config in ["[]", configured] {
+        let (ok, out) = env.run(
+            &[
+                "continue",
+                ID,
+                "--from",
+                "claude-code",
+                "--with",
+                "opencode",
+                "--metadata",
+                r#"{"model":{"id":"m","providerID":"p","variant":"high"}}"#,
+            ],
+            &[
+                ("PATH", &path),
+                ("CONFIG", config),
+                ("IMPORTED", &imported.display().to_string()),
+                ("XDG_STATE_HOME", &env.dir("state").display().to_string()),
+            ],
+        );
+        assert!(ok, "{out}");
+        let doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&imported).unwrap()).unwrap();
+        assert_eq!(
+            doc["info"]["model"],
+            serde_json::json!({"id": "m", "providerID": "p", "variant": "high"}),
+            "{config}"
+        );
+    }
 }
 
 #[cfg(unix)]
