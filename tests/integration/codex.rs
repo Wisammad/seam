@@ -517,6 +517,21 @@ fn from_common_preserves_interleaved_block_ordering() {
 }
 
 #[test]
+fn a_reply_after_its_tool_results_is_the_final_answer() {
+    let native = codex::Codex::from_common(&sample_common()).unwrap();
+    let at = native
+        .body
+        .iter()
+        .position(|line| {
+            line.payload["type"] == "agent_message" && line.payload["message"] == "Done."
+        })
+        .unwrap();
+    assert_eq!(native.body[at].payload["phase"], "final_answer");
+    assert_eq!(native.body[at + 1].payload["type"], "message");
+    assert_eq!(native.body[at + 1].payload["phase"], "final_answer");
+}
+
+#[test]
 fn from_common_denormalizes_bash_to_exec_command() {
     let mut common = sample_common();
     if let common::Block::ToolUse {
