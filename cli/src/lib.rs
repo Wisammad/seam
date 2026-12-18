@@ -2073,20 +2073,7 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let (bin, _) = local::resume_command(target, "");
-    let output = txcript::harness::with_cmd_shim(&bin, |program| {
-        std::process::Command::new(program)
-            .arg("--version")
-            .output()
-    })
-    .map_err(|e| format!("running `{bin} --version` to stamp the converted session: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "`{bin} --version` failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = output(&bin, &["--version"])?;
     let line = text.trim();
     let (version, shape) = if target == HarnessId::ClaudeCode {
         (
@@ -2100,6 +2087,27 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && !v.contains(char::is_whitespace))
         .map(|v| Some(v.to_string()))
         .ok_or_else(|| format!("`{bin} --version` printed `{line}`, not `{shape}`"))
+}
+
+/// Run `bin args` and return its stdout, or why it failed.
+pub(crate) fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, String> {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let shown = format!("{bin} {}", args.join(" "));
+    let out = txcript::harness::with_cmd_shim(bin, |program| {
+        std::process::Command::new(program)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+    })
+    .map_err(|e| format!("running `{shown}`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{shown}` failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("`{shown}` printed invalid UTF-8: {e}"))
 }
 
 /// Exec (or print) the harness resume command for `resume_id`.

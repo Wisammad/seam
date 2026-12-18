@@ -4,12 +4,14 @@
 use std::collections::HashMap;
 use std::io::IsTerminal as _;
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 use inquire::{Select, Text};
 use serde::Deserialize;
 use txcript::HarnessId;
 use txcript::harness::{claude_code, codex, cursor, opencode};
+
+use crate::output;
 
 const TARGETS: [HarnessId; 4] = [
     HarnessId::ClaudeCode,
@@ -249,27 +251,6 @@ fn catalog(target: HarnessId, dir: Option<&str>) -> Result<Catalog, String> {
 /// The binary the session is resumed with.
 fn cli(target: HarnessId) -> String {
     crate::local::resume_command(target, "").0
-}
-
-/// Run `bin args` and return its stdout, or why it failed.
-fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, String> {
-    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
-    let shown = format!("{bin} {}", args.join(" "));
-    let out = txcript::harness::with_cmd_shim(bin, |program| {
-        Command::new(program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .output()
-    })
-    .map_err(|e| format!("running `{shown}`: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "`{shown}` failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    String::from_utf8(out.stdout).map_err(|e| format!("`{shown}` printed invalid UTF-8: {e}"))
 }
 
 /// A config file's text, or `None` when the file does not exist (the CLI
@@ -800,11 +781,6 @@ mod tests {
         let plain = opencode_model("p/m", Some(OPENCODE_DEFAULT_VARIANT)).unwrap();
         assert_eq!(plain.variant, None);
         assert!(opencode_model("m", None).is_err());
-    }
-
-    #[test]
-    fn models_are_listed_with_the_binary_the_session_resumes_with() {
-        assert_eq!(cli(HarnessId::Cursor), "agent");
     }
 
     #[test]

@@ -349,6 +349,52 @@ fn a_copy_into_opencode_imports_with_a_given_model_when_none_is_configured() {
 
 #[cfg(unix)]
 #[test]
+fn a_copy_into_opencode_that_fails_before_import_writes_no_attachments() {
+    let env = Env::new();
+    let script = "[ \"$*\" = --version ] && echo \"$VERSION\" && exit 0\n\
+        [ \"$1 $2\" = \"debug config\" ] && echo '[]' && exit 0\n\
+        exit 1";
+    fake_cli(&env, "opencode", script, "");
+    let doc = env.dir("doc.json");
+    fs::write(
+        &doc,
+        r#"{"messages":[
+            {"role":"user","content":[{"type":"artifact","artifact":{"id":"a1","name":"notes.txt","source":{"type":"text","text":"hi"}}}]},
+            {"role":"assistant","content":"ok"}]}"#,
+    )
+    .unwrap();
+    let db = env.dir("oc").join("opencode.db");
+    let path = format!("{}:/usr/bin:/bin", env.dir("bin").display());
+    let picked = r#"{"model":{"id":"m","providerID":"p"}}"#;
+    for (version, metadata, error) in [
+        ("opencode v2.1.4", r#"{"model":"p/m"}"#, "invalid type"),
+        ("opencode v2.1.4", "{}", "no model to import with"),
+        ("1.19.6", picked, "needs OpenCode 2.x"),
+    ] {
+        let (ok, out) = env.run(
+            &[
+                "continue",
+                &doc.display().to_string(),
+                "--with",
+                "opencode",
+                "--metadata",
+                metadata,
+            ],
+            &[
+                ("PATH", &path),
+                ("VERSION", version),
+                ("OPENCODE_DB", &db.display().to_string()),
+                ("XDG_STATE_HOME", &env.dir("state").display().to_string()),
+            ],
+        );
+        assert!(!ok, "{out}");
+        assert!(out.contains(error), "{out}");
+        assert!(!env.dir("oc").join("txcript-artifacts").exists(), "{out}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_copy_into_opencode_1_x_names_the_version_it_needs() {
     let env = Env::new();
     fake_cli(

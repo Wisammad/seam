@@ -1101,18 +1101,19 @@ fn write_opencode(
     metadata: Option<&serde_json::Value>,
 ) -> Result<Written> {
     let store = required(opencode::OpenCodeStore::default_db())?;
+    let picked = metadata
+        .and_then(|m| m.get("model"))
+        .map(|model| serde_json::from_value(model.clone()))
+        .transpose()?;
+    // Settled before any attachment is written, so a refused copy leaves none.
+    let model = opencode::import_model(common.meta.cwd.as_deref(), picked)?;
     let parent = store
         .db_path
         .parent()
         .ok_or_else(|| artifact_error("OpenCode database has no parent directory"))?;
     let prepared = materialize_artifacts(common, &parent.join("txcript-artifacts"))?;
     let mut native = opencode::OpenCode::from_common(&prepared)?;
-    match metadata.and_then(|m| m.get("model")) {
-        Some(model) => {
-            opencode::stamp_picked_model(&mut native, &serde_json::from_value(model.clone())?)?;
-        }
-        None => opencode::stamp_local_model(&mut native)?,
-    }
+    opencode::stamp_import_model(&mut native, &model)?;
     let saved = store.save(&native)?;
     Ok(Written {
         id: saved.id,
