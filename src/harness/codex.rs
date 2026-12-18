@@ -906,8 +906,8 @@ impl Writer<'_> {
         }
     }
 
-    /// Write the message items gathered so far, and the `item_completed`
-    /// event Codex logs beside each.
+    /// Codex's TUI redraws a resumed session from the events it logs beside
+    /// each message item, in its order.
     fn flush(&mut self, msg: &Message, content: &mut Vec<Value>, is_final: bool) {
         if content.is_empty() {
             return;
@@ -918,50 +918,57 @@ impl Writer<'_> {
             .filter_map(|item| item.get("text").and_then(Value::as_str))
             .collect();
         let text = text.join("\n\n");
-        let seq = self.lines.len();
-        let (payload, item) = match msg.role {
-            Role::User => (
-                json!({ "type": "message", "role": "user", "content": items }),
-                json!({
-                    "type": "UserMessage",
-                    "id": self.id(&format!("item:{seq}")).to_string(),
-                    "content": [{ "type": "text", "text": text, "text_elements": [] }],
-                }),
-            ),
+        match msg.role {
+            Role::User => {
+                let images: Vec<&Value> = items
+                    .iter()
+                    .filter(|item| item["type"] == "input_image")
+                    .map(|item| &item["image_url"])
+                    .collect();
+                self.push(
+                    &msg.timestamp,
+                    "response_item",
+                    json!({ "type": "message", "role": "user", "content": items }),
+                );
+                let client = self.id("client").to_string();
+                self.push(
+                    &msg.timestamp,
+                    "event_msg",
+                    json!({
+                        "type": "user_message",
+                        "client_id": client,
+                        "message": text,
+                        "images": images,
+                        "local_images": [],
+                        "audio": [],
+                        "local_audio": [],
+                        "text_elements": [],
+                    }),
+                );
+            }
             Role::Assistant => {
                 let phase = if is_final {
                     "final_answer"
                 } else {
                     "commentary"
                 };
-                self.last_agent_message = Some(text.clone());
-                (
-                    json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
+                self.push(
+                    &msg.timestamp,
+                    "event_msg",
                     json!({
-                        "type": "AgentMessage",
-                        "id": format!("msg_{}", self.id(&format!("item:{seq}")).simple()),
-                        "content": [{ "type": "Text", "text": text }],
+                        "type": "agent_message",
+                        "message": text,
                         "phase": phase,
+                        "memory_citation": null,
                     }),
-                )
+                );
+                self.last_agent_message = Some(text);
+                self.push(
+                    &msg.timestamp,
+                    "response_item",
+                    json!({ "type": "message", "role": "assistant", "content": items, "phase": phase }),
+                );
             }
-        };
-        let millis = msg.timestamp.timestamp_millis();
-        let event = json!({
-            "type": "item_completed",
-            "thread_id": self.meta.id,
-            "turn_id": self.turn,
-            "item": item,
-            "started_at_ms": millis,
-            "completed_at_ms": millis,
-        });
-        // Codex logs a prompt's event after its message, a reply's before.
-        if msg.role == Role::User {
-            self.push(&msg.timestamp, "response_item", payload);
-            self.push(&msg.timestamp, "event_msg", event);
-        } else {
-            self.push(&msg.timestamp, "event_msg", event);
-            self.push(&msg.timestamp, "response_item", payload);
         }
     }
 

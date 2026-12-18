@@ -32,6 +32,8 @@ clap = { version = "4.6.1", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6.7"
 crossterm = "0.29.0"
 flate2 = "1.1.9"
+# The no-argument picker's prompts; built on the crossterm already in the graph.
+inquire = { version = "=0.9.5", default-features = false, features = ["crossterm"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # The crop editor runs the user's editor in a pane: a pseudo-terminal, a
 # screen parsed from its output, and a widget that paints it.
@@ -44,6 +46,8 @@ schemars = { version = "1.2.1", optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 terminal_size = "0.4.3"
+# Codex's config.toml, read for the picker's defaults.
+toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "1.48.0", features = ["io-std", "macros", "rt"], optional = true }
 tui-term = { version = "0.3.4", default-features = false, features = ["vt100"] }
 txcript = { version = "0.14.4", path = "..", features = ["opencode", "search"] }

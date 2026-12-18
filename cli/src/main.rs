@@ -18,8 +18,10 @@ use clap::{CommandFactory, Parser, Subcommand};
     after_help = txcript_cli::HARNESSES
 )]
 struct Cli {
+    /// Without one, `seam` asks for a session's resume command and opens it
+    /// in the agent, model and effort you pick.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
     /// Keep a persistent search cache at this path, so `query` (and the MCP
     /// search tool) re-read only the sessions that changed since the last
     /// run. Without it every run parses every session afresh.
@@ -57,7 +59,10 @@ enum Shell {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    let command = match cli.command {
+    let Some(command) = cli.command else {
+        return txcript_cli::pick();
+    };
+    let command = match command {
         Command::Init { shell } => {
             // A failed stdout write means the reader is gone (`… | head`);
             // end quietly.

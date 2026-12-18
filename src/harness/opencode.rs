@@ -1509,7 +1509,7 @@ fn msg_timestamp(info: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
 // ── store (SQLite) ─────────────────────────────────────────────────────
 
 #[cfg(feature = "opencode")]
-pub use store::{OpenCodeStore, stamp_local_model};
+pub use store::{OpenCodeStore, import_model, stamp_import_model};
 
 #[cfg(feature = "opencode")]
 mod store {
@@ -2022,18 +2022,29 @@ mod store {
             .map(String::from)
     }
 
-    /// Give a converted session the model this machine's `OpenCode` would use
-    /// in its directory: `session import` needs one it can run.
+    /// The model to import a session from `directory` with: `picked`, else
+    /// the one this machine's `OpenCode` would use there (`session import`
+    /// needs one it can run).
     ///
     /// # Errors
     ///
-    /// When the installed `OpenCode` is not 2.x, `opencode debug config`
-    /// cannot run or fails, no model is configured or picked, or the
-    /// document is not a 2.x export.
-    pub fn stamp_local_model(transcript: &mut Transcript<OpenCode>) -> Result<()> {
+    /// When the installed `OpenCode` is not 2.x, or with nothing picked,
+    /// `opencode debug config` cannot run or fails or no model is configured.
+    pub fn import_model(directory: Option<&str>, picked: Option<ModelRef>) -> Result<ModelRef> {
         require_v2()?;
-        let model = target_model(transcript.meta.cwd.as_deref())?;
-        stamp_model(&mut transcript.body, &model)
+        picked.map_or_else(|| target_model(directory), Ok)
+    }
+
+    /// Give a converted session `model`.
+    ///
+    /// # Errors
+    ///
+    /// When the document is not a 2.x export.
+    pub fn stamp_import_model(
+        transcript: &mut Transcript<OpenCode>,
+        model: &ModelRef,
+    ) -> Result<()> {
+        stamp_model(&mut transcript.body, model)
     }
 
     /// seam writes 2.x only: 1.x has no `session import`, and its config is
