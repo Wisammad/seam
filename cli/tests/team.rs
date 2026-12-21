@@ -46,7 +46,12 @@ impl Env {
         let mut cmd = Command::new(program);
         cmd.current_dir(dir)
             .env("HOME", self.path("home"))
+            .env("USERPROFILE", self.path("home"))
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
+            .env("PI_CODING_AGENT_SESSION_DIR", self.path("home/pi"))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.autocrlf")
+            .env("GIT_CONFIG_VALUE_0", "false")
             .env("GIT_AUTHOR_NAME", "Ann")
             .env("GIT_AUTHOR_EMAIL", "ann@example.com")
             .env("GIT_COMMITTER_NAME", "Ann")
@@ -65,9 +70,14 @@ impl Env {
     }
 
     fn seam(&self, dir: &Path, args: &[&str]) -> (bool, String) {
+        self.seam_env(dir, args, &[])
+    }
+
+    fn seam_env(&self, dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> (bool, String) {
         let out = self
             .command(env!("CARGO_BIN_EXE_seam"), dir)
             .args(args)
+            .envs(vars.iter().copied())
             .output()
             .unwrap();
         let text = format!(
@@ -92,6 +102,26 @@ impl Env {
     }
 }
 
+/// The one session written to pi's store: its header and the whole text.
+fn pi_session(env: &Env) -> (serde_json::Value, String) {
+    let dirs: Vec<_> = fs::read_dir(env.path("home/pi")).unwrap().collect();
+    assert_eq!(dirs.len(), 1);
+    let files: Vec<_> = fs::read_dir(dirs[0].as_ref().unwrap().path())
+        .unwrap()
+        .collect();
+    assert_eq!(files.len(), 1);
+    let text = fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+    let header = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    (header, text)
+}
+
+fn share(env: &Env, cwd: &Path) -> String {
+    let file = env.session(cwd);
+    let (ok, out) = env.seam(cwd, &["share", file.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    share_id(&out)
+}
+
 fn share_id(out: &str) -> String {
     out.lines()
         .find_map(|l| l.strip_prefix("shared as branch seam/"))
@@ -106,7 +136,10 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
     fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
     fs::write(work.join("sub/new.txt"), "fresh\n").unwrap();
     fs::write(work.join("secret.env"), "KEY=1\n").unwrap();
+    fs::write(work.join("staged.txt"), "staged\n").unwrap();
+    env.git(&work, &["add", "staged.txt"]);
     let before = env.git(&work, &["status", "--porcelain=v2", "--branch"]);
+    let staged = env.git(&work, &["diff", "--cached"]);
     let file = env.session(&work.join("sub"));
 
     let (ok, out) = env.seam(
@@ -121,18 +154,11 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
         env.git(&work, &["status", "--porcelain=v2", "--branch"]),
         before
     );
-    assert_eq!(env.git(&work, &["diff", "--cached", "--name-only"]), "");
-
-    let (ok, out) = env.seam(&env.path("mate"), &["shared"]);
-    assert!(ok, "{out}");
-    assert!(
-        out.contains(&id) && out.contains("Ann") && out.contains("try this"),
-        "{out}"
-    );
+    assert_eq!(env.git(&work, &["diff", "--cached"]), staged);
 
     let (ok, out) = env.seam(
         &env.path("mate"),
-        &["take", &id, "--with", "claude_code", "--no-resume"],
+        &["take", &id, "--with", "pi", "--no-resume"],
     );
     assert!(ok, "{out}");
     let tree = env.path(&format!("home/seam/mate-{id}"));
@@ -144,22 +170,99 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
         fs::read_to_string(tree.join("sub/new.txt")).unwrap(),
         "fresh\n"
     );
+    assert!(tree.join("staged.txt").exists());
     assert!(!tree.join("secret.env").exists());
     assert!(!tree.join(".seam").exists());
     assert!(
         env.git(&tree, &["branch", "--show-current"])
             .contains(&format!("seam/{id}"))
     );
-    let sessions = fs::read_dir(env.path("home/.claude/projects"))
-        .unwrap()
-        .count();
-    assert_eq!(sessions, 1);
+    let (header, text) = pi_session(&env);
+    assert_eq!(
+        header["cwd"].as_str().map(PathBuf::from),
+        Some(tree.join("sub")),
+        "{text}"
+    );
+    assert!(text.contains("hi there"), "{text}");
+
+    let (ok, out) = env.seam(&env.path("mate"), &["shared"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains(&id) && out.contains("Ann") && out.contains("try this"),
+        "{out}"
+    );
 
     let (ok, out) = env.seam(
         &env.path("mate"),
-        &["take", &id, "--with", "claude_code", "--no-resume"],
+        &["take", &id, "--with", "pi", "--no-resume"],
     );
     assert!(!ok && out.contains("already exists"), "{out}");
+}
+
+#[test]
+fn a_failed_take_leaves_nothing_behind() {
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let missing = env.path("no-such-claude").display().to_string();
+    let (ok, out) = env.seam_env(
+        &env.path("mate"),
+        &["take", &id, "--with", "claude_code", "--no-resume"],
+        &[("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD", &missing)],
+    );
+    assert!(!ok, "{out}");
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi", "--no-resume"],
+    );
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn take_resolves_a_relative_dir_from_where_it_runs() {
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let sub = env.path("mate/deep");
+    fs::create_dir_all(&sub).unwrap();
+    let (ok, out) = env.seam(
+        &sub,
+        &["take", &id, "--with", "pi", "--no-resume", "--dir", "here"],
+    );
+    assert!(ok, "{out}");
+    assert!(sub.join("here/a.txt").exists(), "{out}");
+}
+
+#[test]
+fn an_empty_session_directory_is_recreated() {
+    let env = Env::new();
+    let empty = env.path("work/empty");
+    fs::create_dir_all(&empty).unwrap();
+    let id = share(&env, &empty);
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi", "--no-resume"],
+    );
+    assert!(ok, "{out}");
+    let tree = env.path(&format!("home/seam/mate-{id}"));
+    assert_eq!(
+        pi_session(&env).0["cwd"].as_str().map(PathBuf::from),
+        Some(tree.join("empty"))
+    );
+}
+
+#[test]
+fn shared_lists_only_share_branches() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(
+        &work,
+        &["push", "-q", "origin", "HEAD:refs/heads/seam/fix-login"],
+    );
+    let id = share(&env, &work);
+    let (ok, out) = env.seam(&env.path("mate"), &["shared"]);
+    assert!(
+        ok && out.contains(&id) && !out.contains("fix-login"),
+        "{out}"
+    );
 }
 
 #[test]
