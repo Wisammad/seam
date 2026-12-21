@@ -844,3 +844,29 @@ fn share_refuses_an_unpushed_submodule_commit() {
     let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
     assert!(!ok, "{out}");
 }
+
+#[test]
+fn inherited_pathspec_modes_do_not_leak_the_chat_file() {
+    let env = Env::new();
+    let work = env.path("work");
+    let doc = work.join("chat.json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let source = format!("{}#1", doc.display());
+    let (ok, out) = env.seam_env(
+        &work,
+        &["share", &source],
+        &[("GIT_LITERAL_PATHSPECS", "1")],
+    );
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("chat.json"), "{snapshot}");
+}
