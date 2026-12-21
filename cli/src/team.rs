@@ -191,15 +191,19 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
     std::fs::copy(&real_index, &index.0)
         .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
     let listed = index.git(top, &["ls-files", "-v", "-z"])?;
-    let assumed: Vec<&str> = listed
+    let assumed: String = listed
         .split('\0')
         .filter(|e| e.starts_with(|c: char| c.is_ascii_lowercase()))
         .filter_map(|e| e.get(2..))
+        .flat_map(|path| [path, "\0"])
         .collect();
     if !assumed.is_empty() {
-        let mut args = vec!["update-index", "--no-assume-unchanged", "--"];
-        args.extend(assumed);
-        index.git(top, &args)?;
+        git(
+            top,
+            &["update-index", "--no-assume-unchanged", "-z", "--stdin"],
+            &[("GIT_INDEX_FILE", index.0.as_os_str())],
+            Some(assumed.as_bytes()),
+        )?;
     }
     index.git(top, &["add", "-A", "--sparse"])?;
     if let Some(doc) = document {

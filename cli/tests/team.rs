@@ -389,7 +389,7 @@ fn a_failed_launch_keeps_the_imported_handoff() {
             &format!("{missing} --session {{id}}"),
         )],
     );
-    assert!(!ok, "{out}");
+    assert!(!ok && out.contains("failed to launch"), "{out}");
     let tree = env.path(&format!("home/seam/mate-{id}"));
     assert!(tree.join("a.txt").exists(), "{out}");
     assert_eq!(
