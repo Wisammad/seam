@@ -14,7 +14,7 @@ use txcript::{Common, HarnessId, Transcript};
 
 use crate::{
     DocInput, document_source, document_to_common, export, fragment, fresh_identity, launch_via,
-    view, write_and_report,
+    strip_verbatim_prefix, view, write_and_report,
 };
 
 const CHAT_PATH: &str = ".seam/chat.json";
@@ -70,19 +70,6 @@ fn git_raw(
         ));
     }
     Ok(out.stdout)
-}
-
-/// `path` without Windows' verbatim prefix (`\\?\C:\x` → `C:\x`), which git and
-/// harness stores cannot use; other paths are unchanged.
-fn plain(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) => match rest.strip_prefix(r"UNC\") {
-            Some(share) => PathBuf::from(format!(r"\\{share}")),
-            None => PathBuf::from(rest),
-        },
-        None => path.to_path_buf(),
-    }
 }
 
 fn toplevel(dir: &Path) -> Result<PathBuf, String> {
@@ -427,7 +414,9 @@ pub fn cmd_take(
     }
     let top = toplevel(Path::new("."))?;
     let dir = if let Some(dir) = dir {
-        plain(&std::path::absolute(dir).map_err(|e| format!("resolving {}: {e}", dir.display()))?)
+        strip_verbatim_prefix(
+            &std::path::absolute(dir).map_err(|e| format!("resolving {}: {e}", dir.display()))?,
+        )
     } else {
         let home = std::env::home_dir().ok_or("no home directory; pass --dir")?;
         let name = top
@@ -510,7 +499,11 @@ pub fn cmd_take(
         }
     };
     if no_resume {
-        println!("  first: cd '{}'", cwd.replace('\'', "'\\''"));
+        if cfg!(windows) {
+            println!("  first: cd /d \"{cwd}\"");
+        } else {
+            println!("  first: cd '{}'", cwd.replace('\'', "'\\''"));
+        }
     }
     launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
 }
@@ -574,28 +567,17 @@ fn import_into(
             cwd.display()
         ));
     }
-    let cwd = plain(&cwd).to_string_lossy().into_owned();
+    let cwd = strip_verbatim_prefix(&cwd).to_string_lossy().into_owned();
     common.meta.cwd = Some(cwd.clone());
     fresh_identity(&mut common, with, None);
-    println!("worktree: {}", plain(&dir).display());
+    println!("worktree: {}", strip_verbatim_prefix(&dir).display());
     let resume_id = write_and_report(HarnessId::Simple, with, &common, None, None)?;
     Ok((resume_id, cwd))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{github_tree_url, plain, trailer};
-
-    #[test]
-    fn verbatim_windows_paths_become_plain() {
-        use std::path::{Path, PathBuf};
-        assert_eq!(plain(Path::new(r"\\?\C:\a\b")), PathBuf::from(r"C:\a\b"));
-        assert_eq!(
-            plain(Path::new(r"\\?\UNC\srv\share\x")),
-            PathBuf::from(r"\\srv\share\x")
-        );
-        assert_eq!(plain(Path::new("/home/a")), PathBuf::from("/home/a"));
-    }
+    use super::{github_tree_url, trailer};
 
     #[test]
     fn only_github_remotes_get_a_tree_url() {

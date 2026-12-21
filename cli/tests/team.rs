@@ -182,9 +182,14 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
     let head = env.git(&work, &["rev-parse", "HEAD"]);
     let parent = env.git(&env.path("mate"), &["rev-parse", &format!("seam/{id}^")]);
     assert_eq!(parent, head);
+    let (open, close) = if cfg!(windows) {
+        ("first: cd /d \"", '"')
+    } else {
+        ("first: cd '", '\'')
+    };
     let first = out
-        .split_once("first: cd '")
-        .and_then(|(_, rest)| rest.split_once('\''))
+        .split_once(open)
+        .and_then(|(_, rest)| rest.split_once(close))
         .map(|(dir, _)| PathBuf::from(dir));
     assert_eq!(first, Some(tree.join("sub")), "{out}");
     let (header, text) = pi_session(&env);
