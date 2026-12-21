@@ -842,7 +842,14 @@ fn share_refuses_an_unpushed_submodule_commit() {
     env.git(&work, &["add", "lib"]);
     let file = env.session(&work);
     let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
-    assert!(!ok, "{out}");
+    assert!(!ok && out.contains("submodule"), "{out}");
+    env.git(
+        &lib,
+        &["config", "receive.denyCurrentBranch", "updateInstead"],
+    );
+    env.git(&work.join("lib"), &["push", "-q", "origin", "HEAD"]);
+    let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
+    assert!(ok, "{out}");
 }
 
 #[test]
@@ -869,4 +876,26 @@ fn inherited_pathspec_modes_do_not_leak_the_chat_file() {
         ],
     );
     assert!(!snapshot.contains("chat.json"), "{snapshot}");
+}
+
+#[test]
+fn an_unreachable_submodule_does_not_block_shared_or_take() {
+    let env = Env::new();
+    env.git(&env.path("."), &["init", "-q", "lib"]);
+    let lib = env.path("lib");
+    fs::write(lib.join("l.txt"), "lib\n").unwrap();
+    env.git(&lib, &["add", "l.txt"]);
+    env.git(&lib, &["commit", "-q", "-m", "lib"]);
+    let work = env.path("work");
+    env.git(&work, &["submodule", "add", "-q", "../lib", "lib"]);
+    env.git(&work, &["commit", "-q", "-m", "submodule"]);
+    env.git(&work, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let mate = env.path("mate");
+    env.git(&mate, &["pull", "-q", "origin", "main"]);
+    env.git(&mate, &["submodule", "update", "-q", "--init"]);
+    let id = share(&env, &work);
+    fs::remove_dir_all(&lib).unwrap();
+    env.git(&mate, &["config", "fetch.recurseSubmodules", "true"]);
+    let (ok, out) = env.seam(&mate, &["shared"]);
+    assert!(ok && out.contains(&id), "{out}");
 }
