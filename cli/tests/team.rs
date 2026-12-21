@@ -284,3 +284,58 @@ fn take_of_an_unknown_id_fails() {
     );
     assert!(!ok && out.contains("no shared chat deadbeef"), "{out}");
 }
+
+#[test]
+fn share_by_session_id_from_a_harness_store() {
+    let env = Env::new();
+    let work = env.path("work");
+    let file = env.session(&work);
+    let (ok, out) = env.seam(
+        &work,
+        &[
+            "continue",
+            file.to_str().unwrap(),
+            "--with",
+            "pi",
+            "--no-resume",
+        ],
+    );
+    assert!(ok, "{out}");
+    let session = out.split_once("pi --session ").map_or_else(
+        || panic!("no resume line in {out}"),
+        |(_, id)| id.trim().to_string(),
+    );
+    let (ok, out) = env.seam(&work, &["share", &session, "--from", "pi"]);
+    assert!(ok, "{out}");
+    share_id(&out);
+}
+
+#[test]
+fn a_project_file_named_seam_does_not_block_sharing() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::write(work.join(".seam"), "mine\n").unwrap();
+    let id = share(&env, &work);
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi", "--no-resume"],
+    );
+    assert!(ok, "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_checkout_hook_leaves_nothing_behind() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let hook = env.path("mate/.git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let take = ["take", id.as_str(), "--with", "pi", "--no-resume"];
+    let (ok, out) = env.seam(&env.path("mate"), &take);
+    assert!(!ok, "{out}");
+    fs::remove_file(&hook).unwrap();
+    let (ok, out) = env.seam(&env.path("mate"), &take);
+    assert!(ok, "{out}");
+}

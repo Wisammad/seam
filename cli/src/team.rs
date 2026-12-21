@@ -198,6 +198,7 @@ pub fn cmd_share(
         &[
             "update-index",
             "--add",
+            "--replace",
             "--cacheinfo",
             &format!("100644,{blob},{CHAT_PATH}"),
         ],
@@ -350,7 +351,16 @@ pub fn cmd_take(
     }
 
     let branch = format!("seam/{id}");
-    git(
+    let exists = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{branch}"),
+    ];
+    if git(&top, &exists, &[], None).is_ok() {
+        return Err(format!("branch {branch} already exists here"));
+    }
+    let result = git(
         &top,
         &[
             "worktree",
@@ -362,8 +372,8 @@ pub fn cmd_take(
         ],
         &[],
         None,
-    )?;
-    let result = continue_in(&dir, rel, &mut doc, with, no_resume);
+    )
+    .and_then(|_| continue_in(&dir, rel, &mut doc, with, no_resume));
     if result.is_err() {
         // Undo this attempt's worktree and branch so a retry starts clean.
         let _ = git(
