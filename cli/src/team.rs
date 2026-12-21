@@ -387,6 +387,7 @@ pub fn cmd_shared() -> Result<ExitCode, String> {
             "--no-prune-tags",
             "--no-tags",
             "--no-write-fetch-head",
+            "--refmap=",
         ],
         &[],
         None,
@@ -447,6 +448,7 @@ pub fn cmd_take(
             "--no-prune",
             "--no-prune-tags",
             "--no-write-fetch-head",
+            "--refmap=",
             "origin",
             &format!("+refs/heads/seam/{id}:{remote_ref}"),
         ],
@@ -513,7 +515,8 @@ pub fn cmd_take(
     launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
 }
 
-/// `worktree add` copies the recipient's sparse-checkout patterns; the handoff needs every file.
+/// `worktree add` copies the recipient's sparse-checkout patterns and leaves
+/// submodules empty; the handoff needs every file.
 fn check_out_everything(dir: &Path) -> Result<(), String> {
     let sparse = [
         "config",
@@ -523,6 +526,14 @@ fn check_out_everything(dir: &Path) -> Result<(), String> {
     ];
     if git(dir, &sparse, &[], None)? == "true" {
         git(dir, &["sparse-checkout", "disable"], &[], None)?;
+    }
+    if dir.join(".gitmodules").is_file() {
+        git(
+            dir,
+            &["submodule", "update", "--init", "--recursive"],
+            &[],
+            None,
+        )?;
     }
     Ok(())
 }

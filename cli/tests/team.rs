@@ -49,9 +49,11 @@ impl Env {
             .env("PI_CODING_AGENT_SESSION_DIR", self.path("home/pi"))
             .env_remove("TRANSCRIPT_PI_RESUME_CMD")
             .env_remove("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD")
-            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_COUNT", "2")
             .env("GIT_CONFIG_KEY_0", "core.autocrlf")
             .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_CONFIG_KEY_1", "protocol.file.allow")
+            .env("GIT_CONFIG_VALUE_1", "always")
             .env("GIT_AUTHOR_NAME", "Ann")
             .env("GIT_AUTHOR_EMAIL", "ann@example.com")
             .env("GIT_COMMITTER_NAME", "Ann")
@@ -180,10 +182,11 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
     let head = env.git(&work, &["rev-parse", "HEAD"]);
     let parent = env.git(&env.path("mate"), &["rev-parse", &format!("seam/{id}^")]);
     assert_eq!(parent, head);
-    assert!(
-        out.contains(&format!("first: cd '{}'", tree.join("sub").display())),
-        "{out}"
-    );
+    let first = out
+        .split_once("first: cd '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(dir, _)| PathBuf::from(dir));
+    assert_eq!(first, Some(tree.join("sub")), "{out}");
     let (header, text) = pi_session(&env);
     assert_eq!(
         header["cwd"].as_str().map(PathBuf::from),
@@ -394,7 +397,11 @@ fn a_failed_launch_keeps_the_imported_handoff() {
             &format!("{missing} --session {{id}}"),
         )],
     );
-    assert!(!ok && out.contains("failed to launch"), "{out}");
+    // Unix reports the failed exec; Windows runs the missing program through cmd, which exits 1.
+    assert!(
+        !ok && (!cfg!(unix) || out.contains("failed to launch")),
+        "{out}"
+    );
     let tree = env.path(&format!("home/seam/mate-{id}"));
     assert!(tree.join("a.txt").exists(), "{out}");
     assert_eq!(
@@ -466,6 +473,7 @@ fn a_chat_file_named_like_a_pattern_is_not_in_the_snapshot() {
         ],
     );
     assert!(!snapshot.contains("chat[1].json"), "{snapshot}");
+    assert!(snapshot.lines().any(|l| l == "chat1.json"), "{snapshot}");
 }
 
 #[test]
@@ -688,7 +696,8 @@ fn the_taken_session_records_the_share_branch() {
     let fake = env.path("fake-claude");
     fs::write(&fake, "#!/bin/sh\necho '2.1.351 (Claude Code)'\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let template = format!("{} --resume {{id}}", fake.display());
+    // Relative to `mate`, where seam runs: the template is split on whitespace.
+    let template = "../fake-claude --resume {id}".to_string();
     let (ok, out) = env.seam_env(
         &env.path("mate"),
         &["take", &id, "--with", "claude_code", "--no-resume"],
@@ -715,4 +724,45 @@ fn share_pushes_the_branch_whatever_submodule_push_setting() {
     let id = share(&env, &work);
     let branches = env.git(&env.path("origin.git"), &["branch", "--list", "seam/*"]);
     assert!(branches.contains(&id), "{branches}");
+}
+
+#[test]
+fn take_never_writes_local_seam_branches_through_fetch_config() {
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let mate = env.path("mate");
+    env.git(
+        &mate,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/seam/*:refs/heads/seam/*",
+        ],
+    );
+    let (ok, out) = env.seam(&mate, &["shared"]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.seam(&mate, &["take", &id, "--with", "pi", "--no-resume"]);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn take_checks_out_submodules() {
+    let env = Env::new();
+    env.git(&env.path("."), &["init", "-q", "lib"]);
+    let lib = env.path("lib");
+    fs::write(lib.join("l.txt"), "lib\n").unwrap();
+    env.git(&lib, &["add", "l.txt"]);
+    env.git(&lib, &["commit", "-q", "-m", "lib"]);
+    let work = env.path("work");
+    env.git(&work, &["submodule", "add", "-q", "../lib", "lib"]);
+    env.git(&work, &["commit", "-q", "-m", "submodule"]);
+    let id = share(&env, &work);
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi", "--no-resume"],
+    );
+    assert!(ok, "{out}");
+    let tree = env.path(&format!("home/seam/mate-{id}"));
+    assert!(tree.join("lib/l.txt").exists(), "{out}");
 }
