@@ -99,8 +99,13 @@ impl TempIndex {
         [("GIT_INDEX_FILE", OsStr::new(&self.for_git))]
     }
 
+    /// `args` for git on this index; never split, so git cannot expire a shared index the real one uses.
+    fn args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [&["-c", "core.splitIndex=false"], args].concat()
+    }
+
     fn git(&self, top: &Path, args: &[&str]) -> Result<String, String> {
-        git(top, args, &self.env(), None)
+        git(top, &Self::args(args), &self.env(), None)
     }
 }
 
@@ -195,6 +200,31 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
     Ok(())
 }
 
+/// A repository nested in the work tree that is not a submodule would be shared
+/// as an empty directory: refuse it instead.
+fn refuse_new_gitlinks(top: &Path, index: &TempIndex) -> Result<(), String> {
+    let gitlinks = |listing: String| -> Vec<String> {
+        listing
+            .split('\0')
+            .filter(|e| e.starts_with("160000 "))
+            .filter_map(|e| e.split_once('\t').map(|(_, path)| path.to_string()))
+            .collect()
+    };
+    let known = gitlinks(git(top, &["ls-files", "-s", "-z"], &[], None)?);
+    let nested: Vec<String> = gitlinks(index.git(top, &["ls-files", "-s", "-z"])?)
+        .into_iter()
+        .filter(|path| !known.contains(path))
+        .collect();
+    if nested.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is a git repository inside the project but not a submodule; its files would not be shared (add it as a submodule, or move it out)",
+            nested.join(", ")
+        ))
+    }
+}
+
 /// The repository root holding `cwd`, and `cwd` relative to it with `/` separators.
 fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
     let cwd = cwd.canonicalize().map_err(|e| {
@@ -240,7 +270,12 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
         .open(&index.file)
         .and_then(|f| f.set_modified(meta.modified()?))
         .map_err(|e| format!("dating {}: {e}", index.file.display()))?;
-    let listed = git_raw(top, &["ls-files", "-v", "-z"], &index.env(), None)?;
+    let listed = git_raw(
+        top,
+        &TempIndex::args(&["ls-files", "-v", "-z"]),
+        &index.env(),
+        None,
+    )?;
     let assumed: Vec<u8> = listed
         .split(|&b| b == 0)
         .filter(|e| e.first().is_some_and(u8::is_ascii_lowercase))
@@ -250,12 +285,13 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
     if !assumed.is_empty() {
         git(
             top,
-            &["update-index", "--no-assume-unchanged", "-z", "--stdin"],
+            &TempIndex::args(&["update-index", "--no-assume-unchanged", "-z", "--stdin"]),
             &index.env(),
             Some(&assumed),
         )?;
     }
     index.git(top, &["add", "-A", "--sparse"])?;
+    refuse_new_gitlinks(top, &index)?;
     if let Some(doc) = document {
         let doc = doc
             .canonicalize()

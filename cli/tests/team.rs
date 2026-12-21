@@ -800,3 +800,28 @@ fn a_chat_file_named_like_a_stage_is_not_in_the_snapshot() {
     );
     assert!(!snapshot.contains("0:chat.json"), "{snapshot}");
 }
+
+#[test]
+fn share_leaves_a_split_index_usable() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(&work, &["config", "core.splitIndex", "true"]);
+    env.git(&work, &["config", "splitIndex.sharedIndexExpire", "now"]);
+    env.git(&work, &["update-index", "--split-index"]);
+    fs::write(work.join("a.txt"), "edited\n").unwrap();
+    share(&env, &work);
+    env.git(&work, &["status", "--porcelain"]);
+}
+
+#[test]
+fn share_refuses_a_nested_repository_that_is_not_a_submodule() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(&work, &["init", "-q", "nested"]);
+    fs::write(work.join("nested/n.txt"), "n\n").unwrap();
+    env.git(&work.join("nested"), &["add", "n.txt"]);
+    env.git(&work.join("nested"), &["commit", "-q", "-m", "n"]);
+    let file = env.session(&work);
+    let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
+    assert!(!ok && out.contains("nested is a git repository"), "{out}");
+}
