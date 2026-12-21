@@ -825,3 +825,22 @@ fn share_refuses_a_nested_repository_that_is_not_a_submodule() {
     let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
     assert!(!ok && out.contains("nested is a git repository"), "{out}");
 }
+
+#[test]
+fn share_refuses_an_unpushed_submodule_commit() {
+    let env = Env::new();
+    env.git(&env.path("."), &["init", "-q", "lib"]);
+    let lib = env.path("lib");
+    fs::write(lib.join("l.txt"), "lib\n").unwrap();
+    env.git(&lib, &["add", "l.txt"]);
+    env.git(&lib, &["commit", "-q", "-m", "lib"]);
+    let work = env.path("work");
+    env.git(&work, &["submodule", "add", "-q", "../lib", "lib"]);
+    env.git(&work, &["commit", "-q", "-m", "submodule"]);
+    fs::write(work.join("lib/l.txt"), "local\n").unwrap();
+    env.git(&work.join("lib"), &["commit", "-q", "-am", "local only"]);
+    env.git(&work, &["add", "lib"]);
+    let file = env.session(&work);
+    let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+}

@@ -14,7 +14,7 @@ use txcript::{Common, HarnessId, Transcript};
 
 use crate::{
     DocInput, document_source, document_to_common, export, fragment, fresh_identity, launch_via,
-    strip_verbatim_prefix, view, write_and_report,
+    strip_verbatim_prefix, write_and_report,
 };
 
 const CHAT_PATH: &str = ".seam/chat.json";
@@ -149,25 +149,22 @@ fn load_chat(
     } else {
         document_source(source)
     };
-    let (common, request, file) = match document {
+    match document {
         Some((DocInput::File(path), request)) => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("reading {}: {e}", path.display()))?;
-            (document_to_common(&text, Some(&path))?, request, Some(path))
+            let common = document_to_common(&text, Some(&path))?;
+            let common = match &request {
+                Some(req) => fragment::sliced(&common, req)?,
+                None => common,
+            };
+            Ok((common, Some(path)))
         }
         Some((DocInput::Stdin, _)) => {
-            return Err("share needs a session or a document file, not stdin".into());
+            Err("share needs a session or a document file, not stdin".into())
         }
-        None => {
-            let (common, request) = view::load_source(source, from)?;
-            (common, request, None)
-        }
-    };
-    let common = match &request {
-        Some(req) => fragment::sliced(&common, req)?,
-        None => common,
-    };
-    Ok((common, file))
+        None => Ok((export::selected(source, from)?, None)),
+    }
 }
 
 /// Keep the shared document file out of the snapshot unless the project tracks it:
@@ -376,7 +373,7 @@ pub fn cmd_share(
         &[
             "push",
             "--no-follow-tags",
-            "--no-recurse-submodules",
+            "--recurse-submodules=check",
             "origin",
             &format!("{chat}:refs/heads/seam/{id}"),
         ],
