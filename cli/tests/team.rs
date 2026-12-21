@@ -175,6 +175,13 @@ fn share_snapshots_the_work_tree_and_take_restores_it() {
         env.git(&tree, &["branch", "--show-current"])
             .contains(&format!("seam/{id}"))
     );
+    let head = env.git(&work, &["rev-parse", "HEAD"]);
+    let parent = env.git(&env.path("mate"), &["rev-parse", &format!("seam/{id}^")]);
+    assert_eq!(parent, head);
+    assert!(
+        out.contains(&format!("first: cd '{}'", tree.join("sub").display())),
+        "{out}"
+    );
     let (header, text) = pi_session(&env);
     assert_eq!(
         header["cwd"].as_str().map(PathBuf::from),
@@ -668,4 +675,32 @@ fn a_session_directory_through_a_symlink_is_refused_before_creating_anything() {
     );
     assert!(!ok && out.contains("outside the worktree"), "{out}");
     assert!(!outside.join("new").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_taken_session_records_the_share_branch() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let fake = env.path("fake-claude");
+    fs::write(&fake, "#!/bin/sh\necho '2.1.351 (Claude Code)'\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let template = format!("{} --resume {{id}}", fake.display());
+    let (ok, out) = env.seam_env(
+        &env.path("mate"),
+        &["take", &id, "--with", "claude_code", "--no-resume"],
+        &[("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD", &template)],
+    );
+    assert!(ok, "{out}");
+    let projects = env.path("home/.claude/projects");
+    let written: String = fs::read_dir(&projects)
+        .unwrap()
+        .flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap())
+        .map(|f| fs::read_to_string(f.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(
+        written.contains(&format!(r#""gitBranch":"seam/{id}""#)),
+        "{written}"
+    );
 }

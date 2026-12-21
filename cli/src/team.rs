@@ -78,22 +78,35 @@ fn toplevel(dir: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{} is not inside a git work tree ({e})", dir.display()))
 }
 
-struct TempIndex(PathBuf);
+/// A scratch index: `file` for this process, `for_git` as git spelled it, since
+/// git cannot lock a Windows verbatim (`\\?\`) path.
+struct TempIndex {
+    file: PathBuf,
+    for_git: String,
+}
 
 impl TempIndex {
     fn new(top: &Path) -> Result<Self, String> {
         let name = format!("seam-index-{}", uuid::Uuid::new_v4());
-        git(top, &["rev-parse", "--git-path", &name], &[], None).map(|p| Self(top.join(p)))
+        let for_git = git(top, &["rev-parse", "--git-path", &name], &[], None)?;
+        Ok(Self {
+            file: top.join(&for_git),
+            for_git,
+        })
+    }
+
+    fn env(&self) -> [(&str, &OsStr); 1] {
+        [("GIT_INDEX_FILE", OsStr::new(&self.for_git))]
     }
 
     fn git(&self, top: &Path, args: &[&str]) -> Result<String, String> {
-        git(top, args, &[("GIT_INDEX_FILE", self.0.as_os_str())], None)
+        git(top, args, &self.env(), None)
     }
 }
 
 impl Drop for TempIndex {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -219,20 +232,15 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
             real_index.display()
         )
     })?;
-    std::fs::copy(&real_index, &index.0)
+    std::fs::copy(&real_index, &index.file)
         .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
     // Keep the index's mtime: git rechecks entries by comparing file mtimes against it.
     std::fs::File::options()
         .write(true)
-        .open(&index.0)
+        .open(&index.file)
         .and_then(|f| f.set_modified(meta.modified()?))
-        .map_err(|e| format!("dating {}: {e}", index.0.display()))?;
-    let listed = git_raw(
-        top,
-        &["ls-files", "-v", "-z"],
-        &[("GIT_INDEX_FILE", index.0.as_os_str())],
-        None,
-    )?;
+        .map_err(|e| format!("dating {}: {e}", index.file.display()))?;
+    let listed = git_raw(top, &["ls-files", "-v", "-z"], &index.env(), None)?;
     let assumed: Vec<u8> = listed
         .split(|&b| b == 0)
         .filter(|e| e.first().is_some_and(u8::is_ascii_lowercase))
@@ -243,7 +251,7 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
         git(
             top,
             &["update-index", "--no-assume-unchanged", "-z", "--stdin"],
-            &[("GIT_INDEX_FILE", index.0.as_os_str())],
+            &index.env(),
             Some(&assumed),
         )?;
     }
@@ -440,7 +448,8 @@ pub fn cmd_take(
         &[],
         None,
     )?;
-    let common = document_to_common(&chat, None)?;
+    let mut common = document_to_common(&chat, None)?;
+    common.meta.git_branch = Some(format!("seam/{id}"));
     let message = git(&top, &["log", "-1", "--format=%B", &chat_commit], &[], None)?;
     let rel =
         Path::new(trailer(&message, "Seam-Cwd").ok_or("the shared commit has no Seam-Cwd line")?);
@@ -484,6 +493,9 @@ pub fn cmd_take(
             return Err(e);
         }
     };
+    if no_resume {
+        println!("  first: cd '{}'", cwd.replace('\'', "'\\''"));
+    }
     launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
 }
 
