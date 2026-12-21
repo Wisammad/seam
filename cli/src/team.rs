@@ -158,8 +158,13 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
     let Ok(rel) = doc.strip_prefix(top) else {
         return Ok(());
     };
-    let rel = format!(":(literal){}", rel.to_string_lossy());
-    let tracked = ["ls-files", "--error-unmatch", "--", &rel];
+    let rel = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let tracked = ["rev-parse", "--verify", "--quiet", &format!(":{rel}")];
+    let rel = format!(":(literal){rel}");
     if git(top, &tracked, &[], None).is_err() {
         index.git(
             top,
@@ -208,8 +213,20 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
     let index = TempIndex::new(top)?;
     // Seeded from the real index, so files the user untracked stay out even if still on disk.
     let real_index = top.join(git(top, &["rev-parse", "--git-path", "index"], &[], None)?);
+    let meta = std::fs::metadata(&real_index).map_err(|e| {
+        format!(
+            "this clone has no index at {} (cloned with --no-checkout?): {e}",
+            real_index.display()
+        )
+    })?;
     std::fs::copy(&real_index, &index.0)
         .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
+    // Keep the index's mtime: git rechecks entries by comparing file mtimes against it.
+    std::fs::File::options()
+        .write(true)
+        .open(&index.0)
+        .and_then(|f| f.set_modified(meta.modified()?))
+        .map_err(|e| format!("dating {}: {e}", index.0.display()))?;
     let listed = git_raw(
         top,
         &["ls-files", "-v", "-z"],
@@ -324,7 +341,7 @@ pub fn cmd_share(
 
     println!("shared as branch seam/{id}");
     println!("teammate: seam take {id} --with <harness>");
-    if let Some(url) = git(&top, &["remote", "get-url", "origin"], &[], None)
+    if let Some(url) = git(&top, &["remote", "get-url", "--push", "origin"], &[], None)
         .ok()
         .and_then(|remote| github_tree_url(&remote, &id))
     {
@@ -347,6 +364,7 @@ pub fn cmd_shared() -> Result<ExitCode, String> {
             "--prune",
             "--no-prune-tags",
             "--no-tags",
+            "--no-write-fetch-head",
         ],
         &[],
         None,
@@ -404,6 +422,9 @@ pub fn cmd_take(
         &[
             "fetch",
             "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-write-fetch-head",
             "origin",
             &format!("+refs/heads/seam/{id}:{remote_ref}"),
         ],
@@ -491,8 +512,20 @@ fn import_into(
     let dir = dir
         .canonicalize()
         .map_err(|e| format!("resolving {}: {e}", dir.display()))?;
+    let target = dir.join(rel);
+    if let Some(existing) = target.ancestors().find(|a| a.exists()) {
+        let existing = existing
+            .canonicalize()
+            .map_err(|e| format!("resolving {}: {e}", existing.display()))?;
+        if !existing.starts_with(&dir) {
+            return Err(format!(
+                "the shared working directory resolves outside the worktree, to {}",
+                existing.display()
+            ));
+        }
+    }
     // Git stores no empty directories, so the session's own may be absent.
-    std::fs::create_dir_all(dir.join(rel))
+    std::fs::create_dir_all(&target)
         .map_err(|e| format!("creating {}: {e}", dir.join(rel).display()))?;
     let cwd = dir
         .join(rel)

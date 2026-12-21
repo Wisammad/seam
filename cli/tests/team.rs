@@ -24,16 +24,12 @@ impl Env {
         fs::write(work.join(".gitignore"), "secret.env\n").unwrap();
         env.git(&work, &["add", "."]);
         env.git(&work, &["commit", "-q", "-m", "init"]);
-        env.git(
-            &work,
-            &[
-                "remote",
-                "add",
-                "origin",
-                env.path("origin.git").to_str().unwrap(),
-            ],
-        );
+        env.git(&work, &["remote", "add", "origin", "../origin.git"]);
         env.git(&work, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        env.git(
+            &env.path("origin.git"),
+            &["symbolic-ref", "HEAD", "refs/heads/main"],
+        );
         env.git(&env.path("."), &["clone", "-q", "origin.git", "mate"]);
         env
     }
@@ -537,5 +533,139 @@ fn assume_unchanged_files_with_non_utf8_names_are_shared() {
         .unwrap();
     assert!(out.status.success());
     fs::write(work.join(name), "new\n").unwrap();
-    share(&env, &work);
+    let id = share(&env, &work);
+    let mut spec = format!("origin/seam/{id}^:").into_bytes();
+    spec.extend_from_slice(name.as_bytes());
+    let out = env
+        .command("git", &work)
+        .arg("show")
+        .arg(std::ffi::OsStr::from_bytes(&spec))
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, b"new\n");
+}
+
+#[test]
+fn take_keeps_local_tags_and_fetch_head() {
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let mate = env.path("mate");
+    env.git(&mate, &["config", "fetch.prune", "true"]);
+    env.git(&mate, &["config", "fetch.pruneTags", "true"]);
+    env.git(&mate, &["tag", "local-only"]);
+    env.git(&mate, &["fetch", "-q", "origin", "main"]);
+    let fetch_head = fs::read_to_string(mate.join(".git/FETCH_HEAD")).unwrap();
+    let (ok, out) = env.seam(&mate, &["shared"]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.seam(&mate, &["take", &id, "--with", "pi", "--no-resume"]);
+    assert!(ok, "{out}");
+    assert!(env.git(&mate, &["tag", "--list"]).contains("local-only"));
+    assert_eq!(
+        fs::read_to_string(mate.join(".git/FETCH_HEAD")).unwrap(),
+        fetch_head
+    );
+}
+
+#[test]
+fn share_links_the_repository_it_pushed_to() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/o/fetch.git",
+        ],
+    );
+    env.git(
+        &work,
+        &["remote", "set-url", "--push", "origin", "../origin.git"],
+    );
+    let file = env.session(&work);
+    let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
+    assert!(ok && !out.contains("github.com"), "{out}");
+}
+
+#[test]
+fn a_chat_file_replacing_a_tracked_directory_is_not_in_the_snapshot() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::create_dir_all(work.join("chat.json")).unwrap();
+    fs::write(work.join("chat.json/x"), "x\n").unwrap();
+    env.git(&work, &["add", "chat.json/x"]);
+    env.git(&work, &["commit", "-q", "-m", "dir"]);
+    fs::remove_dir_all(work.join("chat.json")).unwrap();
+    let doc = work.join("chat.json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let source = format!("{}#1", doc.display());
+    let (ok, out) = env.seam(&work, &["share", &source]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.lines().any(|l| l == "chat.json"), "{snapshot}");
+}
+
+#[test]
+fn share_explains_a_clone_without_an_index() {
+    let env = Env::new();
+    env.git(
+        &env.path("."),
+        &["clone", "-q", "--no-checkout", "origin.git", "bare-ish"],
+    );
+    let clone = env.path("bare-ish");
+    let file = env.session(&clone);
+    let (ok, out) = env.seam(&clone, &["share", file.to_str().unwrap()]);
+    assert!(!ok && out.contains("no index"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_directory_through_a_symlink_is_refused_before_creating_anything() {
+    let env = Env::new();
+    let work = env.path("work");
+    let outside = env.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("link")).unwrap();
+    env.git(&work, &["add", "link"]);
+    env.git(&work, &["commit", "-q", "-m", "link"]);
+    let id = share(&env, &work);
+    let chat = format!("origin/seam/{id}");
+    let message = "seam: crafted\n\nSeam-Id: deadbeef\nSeam-Cwd: link/new\n";
+    let tree = env.git(&work, &["rev-parse", &format!("{chat}^{{tree}}")]);
+    let crafted = env.git(
+        &work,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &format!("{chat}^"),
+            "-m",
+            message,
+        ],
+    );
+    env.git(
+        &work,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{}:refs/heads/seam/deadbeef", crafted.trim()),
+        ],
+    );
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", "deadbeef", "--with", "pi", "--no-resume"],
+    );
+    assert!(!ok && out.contains("outside the worktree"), "{out}");
+    assert!(!outside.join("new").exists());
 }
