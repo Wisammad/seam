@@ -68,6 +68,7 @@ mod graphics;
 pub mod mcp;
 mod pager;
 mod picker;
+mod team;
 mod view;
 
 pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex, opencode, pi, campfire, cursor, cursor_desktop, grok, fx, hermes, \
@@ -250,6 +251,38 @@ pub enum SessionCommand {
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         out: Option<PathBuf>,
     },
+    /// Share a session and its git work tree state with teammates
+    ///
+    /// Pushes a `seam/<id>` branch to `origin`: a snapshot of the work tree
+    /// (uncommitted and untracked files included, gitignored files not) plus
+    /// the chat. Your index, working tree and branches are left untouched.
+    Share {
+        /// Session id or exact title (optional `#range`), or a Simple document file
+        #[arg(value_hint = clap::ValueHint::Other)]
+        source: String,
+        /// Only look for the session in this harness
+        #[arg(long, value_name = "HARNESS", value_parser = HarnessParser)]
+        from: Option<HarnessId>,
+        /// Commit subject shown in `shared` (default: the session title)
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// List the chats shared on this repository's origin
+    Shared,
+    /// Take a shared chat: a new git worktree with its code, and the chat continued there
+    Take {
+        /// Id printed by `share` or listed by `shared`
+        id: String,
+        /// Continue in this harness
+        #[arg(long, value_name = "HARNESS", value_parser = HarnessParser)]
+        with: HarnessId,
+        /// Worktree location (default: ~/seam/<repo>-<id>)
+        #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+        /// Write the session but don't launch the harness
+        #[arg(long)]
+        no_resume: bool,
+    },
     /// Search session content; without a pattern, open an interactive picker
     ///
     /// Matching is literal and case-insensitive: the pattern must appear in a
@@ -426,6 +459,16 @@ pub fn run_session(command: SessionCommand, options: &Options) -> Result<ExitCod
         SessionCommand::Export { source, from, out } => {
             export::cmd_export(&source, from, out.as_deref())
         }
+        SessionCommand::Share { source, from, note } => {
+            team::cmd_share(&source, from, note.as_deref())
+        }
+        SessionCommand::Shared => team::cmd_shared(),
+        SessionCommand::Take {
+            id,
+            with,
+            dir,
+            no_resume,
+        } => team::cmd_take(&id, with, dir.as_deref(), no_resume),
         SessionCommand::Query {
             pattern,
             tool_output,

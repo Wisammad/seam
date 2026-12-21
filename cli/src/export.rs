@@ -20,12 +20,7 @@ pub fn cmd_export(
     from: Option<HarnessId>,
     out: Option<&Path>,
 ) -> Result<ExitCode, String> {
-    let (common, request) = view::load_source(source, from)?;
-    let common = match &request {
-        Some(req) => fragment::sliced(&common, req)?,
-        None => common,
-    };
-    let text = render(&common)?;
+    let text = render(&selected(source, from)?)?;
     match out {
         Some(path) => {
             std::fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
@@ -37,6 +32,15 @@ pub fn cmd_export(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The session `source` names, cut to its `#range` if it has one.
+pub fn selected(source: &str, from: Option<HarnessId>) -> Result<Transcript<Common>, String> {
+    let (common, request) = view::load_source(source, from)?;
+    match &request {
+        Some(req) => fragment::sliced(&common, req),
+        None => Ok(common),
+    }
 }
 
 /// The Simple document for `common`: the canonical model rendered through

@@ -57,6 +57,22 @@ seam continue ./session.json --with claude_code      # on the other one
 
 The recorded working directory is kept when it exists on the importing machine and otherwise replaced by the directory `continue` runs in. `export` accepts the same `#range` suffix and `--from` scope as `view`.
 
+### Team handoffs
+
+Hand a chat and the exact state of its git work tree to a teammate through a `seam/<id>` branch on `origin`:
+
+```sh
+seam share <id>[#range]                  # push the session and a work-tree snapshot
+    [--from <harness>]                    #   scope the id lookup to one harness
+    [--note <text>]                       #   subject shown in `shared` (default: title)
+seam shared                              # list shares on origin (run inside the repo)
+seam take <share-id> --with <harness>    # new worktree with the code, chat continued there
+    [--dir <dir>]                         #   worktree location (default ~/seam/<repo>-<id>)
+    [--no-resume]                         #   write the session but don't launch
+```
+
+`share` snapshots tracked files plus new files that are not gitignored, through a temporary index, so your index, work tree and branches are untouched. The push also carries any unpushed commits on your branch. Edits inside submodules are not included. `take` checks the snapshot out, submodules included, on a new `seam/<id>` branch and points the chat's working directory at it; if the checkout or the import into the harness fails, the worktree and branch are removed so a retry starts clean. If only the launch fails, they are kept: resume with the printed command.
+
 ### Search
 
 ```sh
