@@ -35,7 +35,9 @@ impl Env {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.root.path().canonicalize().unwrap().join(name)
+        let root = self.root.path().canonicalize().unwrap();
+        let root = root.to_string_lossy();
+        PathBuf::from(root.strip_prefix(r"\\?\").unwrap_or(&root)).join(name)
     }
 
     fn command(&self, program: &str, dir: &Path) -> Command {
@@ -703,4 +705,14 @@ fn the_taken_session_records_the_share_branch() {
         written.contains(&format!(r#""gitBranch":"seam/{id}""#)),
         "{written}"
     );
+}
+
+#[test]
+fn share_pushes_the_branch_whatever_submodule_push_setting() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(&work, &["config", "push.recurseSubmodules", "only"]);
+    let id = share(&env, &work);
+    let branches = env.git(&env.path("origin.git"), &["branch", "--list", "seam/*"]);
+    assert!(branches.contains(&id), "{branches}");
 }

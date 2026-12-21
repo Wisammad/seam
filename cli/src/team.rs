@@ -72,6 +72,19 @@ fn git_raw(
     Ok(out.stdout)
 }
 
+/// `path` without Windows' verbatim prefix (`\\?\C:\x` → `C:\x`), which git and
+/// harness stores cannot use; other paths are unchanged.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => PathBuf::from(rest),
+        },
+        None => path.to_path_buf(),
+    }
+}
+
 fn toplevel(dir: &Path) -> Result<PathBuf, String> {
     git(dir, &["rev-parse", "--show-toplevel"], &[], None)
         .map(PathBuf::from)
@@ -340,6 +353,7 @@ pub fn cmd_share(
         &[
             "push",
             "--no-follow-tags",
+            "--no-recurse-submodules",
             "origin",
             &format!("{chat}:refs/heads/seam/{id}"),
         ],
@@ -412,7 +426,7 @@ pub fn cmd_take(
     }
     let top = toplevel(Path::new("."))?;
     let dir = if let Some(dir) = dir {
-        std::path::absolute(dir).map_err(|e| format!("resolving {}: {e}", dir.display()))?
+        plain(&std::path::absolute(dir).map_err(|e| format!("resolving {}: {e}", dir.display()))?)
     } else {
         let home = std::env::home_dir().ok_or("no home directory; pass --dir")?;
         let name = top
@@ -549,17 +563,28 @@ fn import_into(
             cwd.display()
         ));
     }
-    let cwd = cwd.to_string_lossy().into_owned();
+    let cwd = plain(&cwd).to_string_lossy().into_owned();
     common.meta.cwd = Some(cwd.clone());
     fresh_identity(&mut common, with, None);
-    println!("worktree: {}", dir.display());
+    println!("worktree: {}", plain(&dir).display());
     let resume_id = write_and_report(HarnessId::Simple, with, &common, None, None)?;
     Ok((resume_id, cwd))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{github_tree_url, trailer};
+    use super::{github_tree_url, plain, trailer};
+
+    #[test]
+    fn verbatim_windows_paths_become_plain() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(plain(Path::new(r"\\?\C:\a\b")), PathBuf::from(r"C:\a\b"));
+        assert_eq!(
+            plain(Path::new(r"\\?\UNC\srv\share\x")),
+            PathBuf::from(r"\\srv\share\x")
+        );
+        assert_eq!(plain(Path::new("/home/a")), PathBuf::from("/home/a"));
+    }
 
     #[test]
     fn only_github_remotes_get_a_tree_url() {
