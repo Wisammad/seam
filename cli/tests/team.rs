@@ -396,3 +396,36 @@ fn a_failed_launch_keeps_the_imported_handoff() {
         Some(tree)
     );
 }
+
+#[test]
+fn assume_unchanged_edits_are_shared() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(&work, &["update-index", "--assume-unchanged", "a.txt"]);
+    fs::write(work.join("a.txt"), "edited\n").unwrap();
+    let id = share(&env, &work);
+    let shared = env.git(&work, &["show", &format!("origin/seam/{id}^:a.txt")]);
+    assert_eq!(shared, "edited\n");
+}
+
+#[test]
+fn a_chat_file_inside_the_project_is_not_in_the_snapshot() {
+    let env = Env::new();
+    let work = env.path("work");
+    let doc = work.join("chat.json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let source = format!("{}#1", doc.display());
+    let (ok, out) = env.seam(&work, &["share", &source]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("chat.json"), "{snapshot}");
+}

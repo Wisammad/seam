@@ -109,27 +109,52 @@ fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
 }
 
-fn load_chat(source: &str, from: Option<HarnessId>) -> Result<Transcript<Common>, String> {
+/// The chat to share, and the document file it was read from, if any.
+fn load_chat(
+    source: &str,
+    from: Option<HarnessId>,
+) -> Result<(Transcript<Common>, Option<PathBuf>), String> {
     let document = if from.is_some() {
         None
     } else {
         document_source(source)
     };
-    let (common, request) = match document {
+    let (common, request, file) = match document {
         Some((DocInput::File(path), request)) => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("reading {}: {e}", path.display()))?;
-            (document_to_common(&text, Some(&path))?, request)
+            (document_to_common(&text, Some(&path))?, request, Some(path))
         }
         Some((DocInput::Stdin, _)) => {
             return Err("share needs a session or a document file, not stdin".into());
         }
-        None => view::load_source(source, from)?,
+        None => {
+            let (common, request) = view::load_source(source, from)?;
+            (common, request, None)
+        }
     };
-    match &request {
-        Some(req) => fragment::sliced(&common, req),
-        None => Ok(common),
+    let common = match &request {
+        Some(req) => fragment::sliced(&common, req)?,
+        None => common,
+    };
+    Ok((common, file))
+}
+
+/// Keep the shared document file out of the snapshot unless the project tracks it:
+/// the chat travels separately, possibly cut to a range.
+fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), String> {
+    let Ok(rel) = doc.strip_prefix(top) else {
+        return Ok(());
+    };
+    let rel = rel.to_string_lossy();
+    let tracked = ["ls-files", "--error-unmatch", "--", &rel];
+    if git(top, &tracked, &[], None).is_err() {
+        index.git(
+            top,
+            &["rm", "--cached", "-q", "--ignore-unmatch", "--", &rel],
+        )?;
     }
+    Ok(())
 }
 
 /// The repository root holding `cwd`, and `cwd` relative to it with `/` separators.
@@ -158,12 +183,40 @@ fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
     Ok((top, if rel.is_empty() { ".".to_string() } else { rel }))
 }
 
+/// The tree of the work tree as it is now: tracked and new non-ignored files.
+fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> {
+    let index = TempIndex::new(top)?;
+    // Seeded from the real index, so files the user untracked stay out even if still on disk.
+    let real_index = top.join(git(top, &["rev-parse", "--git-path", "index"], &[], None)?);
+    std::fs::copy(&real_index, &index.0)
+        .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
+    let listed = index.git(top, &["ls-files", "-v", "-z"])?;
+    let assumed: Vec<&str> = listed
+        .split('\0')
+        .filter(|e| e.starts_with(|c: char| c.is_ascii_lowercase()))
+        .filter_map(|e| e.get(2..))
+        .collect();
+    if !assumed.is_empty() {
+        let mut args = vec!["update-index", "--no-assume-unchanged", "--"];
+        args.extend(assumed);
+        index.git(top, &args)?;
+    }
+    index.git(top, &["add", "-A"])?;
+    if let Some(doc) = document {
+        let doc = doc
+            .canonicalize()
+            .map_err(|e| format!("resolving {}: {e}", doc.display()))?;
+        exclude_untracked(top, &index, &doc)?;
+    }
+    index.git(top, &["write-tree"])
+}
+
 pub fn cmd_share(
     source: &str,
     from: Option<HarnessId>,
     note: Option<&str>,
 ) -> Result<ExitCode, String> {
-    let common = load_chat(source, from)?;
+    let (common, document) = load_chat(source, from)?;
     let cwd = common
         .meta
         .cwd
@@ -175,13 +228,7 @@ pub fn cmd_share(
         .map_err(|e| format!("the repository has no commits yet ({e})"))?;
     let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
 
-    let index = TempIndex::new(&top)?;
-    // Seeded from the real index, so files the user untracked stay out even if still on disk.
-    let real_index = top.join(git(&top, &["rev-parse", "--git-path", "index"], &[], None)?);
-    std::fs::copy(&real_index, &index.0)
-        .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
-    index.git(&top, &["add", "-A"])?;
-    let tree = index.git(&top, &["write-tree"])?;
+    let tree = snapshot_tree(&top, document.as_deref())?;
     let code = git(
         &top,
         &[
