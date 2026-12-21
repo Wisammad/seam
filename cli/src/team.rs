@@ -189,7 +189,7 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/");
-    let tracked = ["rev-parse", "--verify", "--quiet", &format!(":{rel}")];
+    let tracked = ["rev-parse", "--verify", "--quiet", &format!(":0:{rel}")];
     let rel = format!(":(literal){rel}");
     if git(top, &tracked, &[], None).is_err() {
         index.git(
@@ -530,7 +530,7 @@ fn check_out_everything(dir: &Path) -> Result<(), String> {
     if dir.join(".gitmodules").is_file() {
         git(
             dir,
-            &["submodule", "update", "--init", "--recursive"],
+            &["submodule", "update", "--init", "--recursive", "--checkout"],
             &[],
             None,
         )?;

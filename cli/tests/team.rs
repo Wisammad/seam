@@ -758,6 +758,10 @@ fn take_checks_out_submodules() {
     env.git(&work, &["submodule", "add", "-q", "../lib", "lib"]);
     env.git(&work, &["commit", "-q", "-m", "submodule"]);
     let id = share(&env, &work);
+    env.git(
+        &env.path("mate"),
+        &["config", "submodule.lib.update", "none"],
+    );
     let (ok, out) = env.seam(
         &env.path("mate"),
         &["take", &id, "--with", "pi", "--no-resume"],
@@ -765,4 +769,29 @@ fn take_checks_out_submodules() {
     assert!(ok, "{out}");
     let tree = env.path(&format!("home/seam/mate-{id}"));
     assert!(tree.join("lib/l.txt").exists(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_file_named_like_a_stage_is_not_in_the_snapshot() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::write(work.join("chat.json"), "tracked\n").unwrap();
+    env.git(&work, &["add", "chat.json"]);
+    env.git(&work, &["commit", "-q", "-m", "chat"]);
+    let doc = work.join("0:chat.json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let (ok, out) = env.seam(&work, &["share", doc.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("0:chat.json"), "{snapshot}");
 }
