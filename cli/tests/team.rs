@@ -478,3 +478,64 @@ fn edits_outside_a_sparse_checkout_are_shared() {
     let far = env.git(&work, &["show", &format!("origin/seam/{id}^:far/f.txt")]);
     assert_eq!(far, "new\n");
 }
+
+#[test]
+fn a_chat_file_outside_a_sparse_checkout_is_not_in_the_snapshot() {
+    let env = Env::new();
+    let work = env.path("work");
+    env.git(&work, &["sparse-checkout", "set", "sub"]);
+    fs::create_dir_all(work.join("far")).unwrap();
+    let doc = work.join("far/chat.json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let (ok, out) = env.seam(&work, &["share", doc.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("far/chat.json"), "{snapshot}");
+}
+
+#[test]
+fn take_checks_out_every_file_in_a_sparse_recipient() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::create_dir_all(work.join("far")).unwrap();
+    fs::write(work.join("far/f.txt"), "far\n").unwrap();
+    let id = share(&env, &work);
+    env.git(&env.path("mate"), &["sparse-checkout", "set", "sub"]);
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi", "--no-resume"],
+    );
+    assert!(ok, "{out}");
+    let tree = env.path(&format!("home/seam/mate-{id}"));
+    assert!(tree.join("far/f.txt").exists(), "{out}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn assume_unchanged_files_with_non_utf8_names_are_shared() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let env = Env::new();
+    let work = env.path("work");
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+    fs::write(work.join(name), "old\n").unwrap();
+    env.git(&work, &["add", "-A"]);
+    env.git(&work, &["commit", "-q", "-m", "bad"]);
+    let out = env
+        .command("git", &work)
+        .args(["update-index", "--assume-unchanged", "--"])
+        .arg(name)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    fs::write(work.join(name), "new\n").unwrap();
+    share(&env, &work);
+}

@@ -25,6 +25,20 @@ fn git(
     env: &[(&str, &OsStr)],
     stdin: Option<&[u8]>,
 ) -> Result<String, String> {
+    git_raw(dir, args, env, stdin).map(|out| {
+        String::from_utf8_lossy(&out)
+            .trim_end_matches('\n')
+            .to_string()
+    })
+}
+
+/// `git` with stdout as bytes, for paths that need not be UTF-8.
+fn git_raw(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -55,9 +69,7 @@ fn git(
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_string())
+    Ok(out.stdout)
 }
 
 fn toplevel(dir: &Path) -> Result<PathBuf, String> {
@@ -151,7 +163,15 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
     if git(top, &tracked, &[], None).is_err() {
         index.git(
             top,
-            &["rm", "--cached", "-q", "--ignore-unmatch", "--", &rel],
+            &[
+                "rm",
+                "--cached",
+                "--sparse",
+                "-q",
+                "--ignore-unmatch",
+                "--",
+                &rel,
+            ],
         )?;
     }
     Ok(())
@@ -190,19 +210,24 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
     let real_index = top.join(git(top, &["rev-parse", "--git-path", "index"], &[], None)?);
     std::fs::copy(&real_index, &index.0)
         .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
-    let listed = index.git(top, &["ls-files", "-v", "-z"])?;
-    let assumed: String = listed
-        .split('\0')
-        .filter(|e| e.starts_with(|c: char| c.is_ascii_lowercase()))
+    let listed = git_raw(
+        top,
+        &["ls-files", "-v", "-z"],
+        &[("GIT_INDEX_FILE", index.0.as_os_str())],
+        None,
+    )?;
+    let assumed: Vec<u8> = listed
+        .split(|&b| b == 0)
+        .filter(|e| e.first().is_some_and(u8::is_ascii_lowercase))
         .filter_map(|e| e.get(2..))
-        .flat_map(|path| [path, "\0"])
+        .flat_map(|path| path.iter().copied().chain([0]))
         .collect();
     if !assumed.is_empty() {
         git(
             top,
             &["update-index", "--no-assume-unchanged", "-z", "--stdin"],
             &[("GIT_INDEX_FILE", index.0.as_os_str())],
-            Some(assumed.as_bytes()),
+            Some(&assumed),
         )?;
     }
     index.git(top, &["add", "-A", "--sparse"])?;
@@ -427,7 +452,8 @@ pub fn cmd_take(
         &[],
         None,
     )
-    .and_then(|_| import_into(&dir, rel, common, with));
+    .and_then(|_| check_out_everything(&dir))
+    .and_then(|()| import_into(&dir, rel, common, with));
     let (resume_id, cwd) = match imported {
         Ok(imported) => imported,
         Err(e) => {
@@ -438,6 +464,20 @@ pub fn cmd_take(
         }
     };
     launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
+}
+
+/// `worktree add` copies the recipient's sparse-checkout patterns; the handoff needs every file.
+fn check_out_everything(dir: &Path) -> Result<(), String> {
+    let sparse = [
+        "config",
+        "--type=bool",
+        "--default=false",
+        "core.sparseCheckout",
+    ];
+    if git(dir, &sparse, &[], None)? == "true" {
+        git(dir, &["sparse-checkout", "disable"], &[], None)?;
+    }
+    Ok(())
 }
 
 /// Write the shared chat into `with`'s store with its working directory in
