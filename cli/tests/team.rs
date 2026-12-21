@@ -662,7 +662,12 @@ fn a_session_directory_through_a_symlink_is_refused_before_creating_anything() {
     env.git(&work, &["commit", "-q", "-m", "link"]);
     let id = share(&env, &work);
     let chat = format!("origin/seam/{id}");
-    let message = "seam: crafted\n\nSeam-Id: deadbeef\nSeam-Cwd: link/new\n";
+    let crafted_id = if id == "deadbeef" {
+        "deadbeee"
+    } else {
+        "deadbeef"
+    };
+    let message = format!("seam: crafted\n\nSeam-Id: {crafted_id}\nSeam-Cwd: link/new\n");
     let tree = env.git(&work, &["rev-parse", &format!("{chat}^{{tree}}")]);
     let crafted = env.git(
         &work,
@@ -672,7 +677,7 @@ fn a_session_directory_through_a_symlink_is_refused_before_creating_anything() {
             "-p",
             &format!("{chat}^"),
             "-m",
-            message,
+            &message,
         ],
     );
     env.git(
@@ -681,12 +686,12 @@ fn a_session_directory_through_a_symlink_is_refused_before_creating_anything() {
             "push",
             "-q",
             "origin",
-            &format!("{}:refs/heads/seam/deadbeef", crafted.trim()),
+            &format!("{}:refs/heads/seam/{crafted_id}", crafted.trim()),
         ],
     );
     let (ok, out) = env.seam(
         &env.path("mate"),
-        &["take", "deadbeef", "--with", "pi", "--no-resume"],
+        &["take", crafted_id, "--with", "pi", "--no-resume"],
     );
     assert!(!ok && out.contains("outside the worktree"), "{out}");
     assert!(!outside.join("new").exists());
@@ -898,4 +903,69 @@ fn an_unreachable_submodule_does_not_block_shared_or_take() {
     env.git(&mate, &["config", "fetch.recurseSubmodules", "true"]);
     let (ok, out) = env.seam(&mate, &["shared"]);
     assert!(ok && out.contains(&id), "{out}");
+    env.git(&mate, &["submodule", "deinit", "-q", "--all"]);
+    let (ok, out) = env.seam(&mate, &["take", &id, "--with", "pi", "--no-resume"]);
+    assert!(!ok && !out.contains("Fetching submodule"), "{out}");
+}
+
+#[test]
+fn share_prints_the_github_link_for_a_github_remote() {
+    let env = Env::new();
+    let work = env.path("work");
+    let github = "https://github.com/o/r.git";
+    env.git(&work, &["remote", "set-url", "origin", github]);
+    let local = env.path("origin.git").display().to_string();
+    env.git(
+        &work,
+        &["config", &format!("url.{local}.insteadOf"), github],
+    );
+    let file = env.session(&work);
+    let (ok, out) = env.seam(&work, &["share", file.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    assert!(
+        out.contains(&format!("https://github.com/o/r/tree/seam/{id}")),
+        "{out}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn take_refuses_control_characters_in_the_shared_directory() {
+    let env = Env::new();
+    let work = env.path("work");
+    let id = share(&env, &work);
+    let chat = format!("origin/seam/{id}");
+    let crafted_id = if id == "deadbeef" {
+        "deadbeee"
+    } else {
+        "deadbeef"
+    };
+    let message = format!("seam: crafted\n\nSeam-Id: {crafted_id}\nSeam-Cwd: x\u{1b}[2J\n");
+    let tree = env.git(&work, &["rev-parse", &format!("{chat}^{{tree}}")]);
+    let crafted = env.git(
+        &work,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &format!("{chat}^"),
+            "-m",
+            &message,
+        ],
+    );
+    env.git(
+        &work,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{}:refs/heads/seam/{crafted_id}", crafted.trim()),
+        ],
+    );
+    let (ok, out) = env.seam(
+        &env.path("mate"),
+        &["take", crafted_id, "--with", "pi", "--no-resume"],
+    );
+    assert!(!ok && out.contains("refusing Seam-Cwd"), "{out}");
 }

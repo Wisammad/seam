@@ -241,8 +241,12 @@ fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
         .strip_prefix(&top)
         .map_err(|e| format!("{} is outside {}: {e}", cwd.display(), top.display()))?
         .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
+        .map(|c| {
+            c.as_os_str()
+                .to_str()
+                .ok_or_else(|| format!("{} is not valid UTF-8", cwd.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?
         .join("/");
     if rel.contains('\n') {
         return Err(format!(
@@ -387,8 +391,10 @@ pub fn cmd_share(
 
     println!("shared as branch seam/{id}");
     println!("teammate: seam take {id} --with <harness>");
-    if let Some(url) = git(&top, &["remote", "get-url", "--push", "origin"], &[], None)
-        .ok()
+    // The configured URL, before insteadOf rewriting: the address a browser can open.
+    let configured = |key| git(&top, &["config", "--get", key], &[], None).ok();
+    if let Some(url) = configured("remote.origin.pushurl")
+        .or_else(|| configured("remote.origin.url"))
         .and_then(|remote| github_tree_url(&remote, &id))
     {
         println!("{url}");
@@ -500,6 +506,7 @@ pub fn cmd_take(
     if rel
         .components()
         .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        || rel.to_string_lossy().contains(char::is_control)
     {
         return Err(format!(
             "refusing Seam-Cwd {}: not a path inside the repository",

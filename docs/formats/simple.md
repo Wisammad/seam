@@ -37,7 +37,8 @@ directly — there is no managed directory, no discovery, and nothing appears
 in `seam list`. The document itself is the session: keep it wherever you
 like, or never materialize it at all and pipe it in.
 
-Handing it over is the entire import story:
+Handing it over is how a document is imported (`seam take` does the same with
+the copy a teammate's `seam share` put on a branch):
 
 ```sh
 seam continue ./run.json --with claude_code    # a file
