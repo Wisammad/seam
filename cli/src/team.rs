@@ -12,7 +12,10 @@ use std::process::{Command, ExitCode, Stdio};
 
 use txcript::{Common, HarnessId, Transcript};
 
-use crate::{DocInput, cmd_continue, document_source, document_to_common, export, fragment, view};
+use crate::{
+    DocInput, document_source, document_to_common, export, fragment, fresh_identity, launch_via,
+    view, write_and_report,
+};
 
 const CHAT_PATH: &str = ".seam/chat.json";
 
@@ -107,7 +110,12 @@ fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn load_chat(source: &str, from: Option<HarnessId>) -> Result<Transcript<Common>, String> {
-    let (common, request) = match document_source(source) {
+    let document = if from.is_some() {
+        None
+    } else {
+        document_source(source)
+    };
+    let (common, request) = match document {
         Some((DocInput::File(path), request)) => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("reading {}: {e}", path.display()))?;
@@ -163,12 +171,15 @@ pub fn cmd_share(
         .ok_or("the session has no recorded working directory")?;
     let (top, rel) = repo_and_relative_cwd(Path::new(cwd))?;
 
-    git(&top, &["rev-parse", "--verify", "HEAD"], &[], None)
+    let head = git(&top, &["rev-parse", "--verify", "HEAD"], &[], None)
         .map_err(|e| format!("the repository has no commits yet ({e})"))?;
     let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
 
     let index = TempIndex::new(&top)?;
-    index.git(&top, &["read-tree", "HEAD"])?;
+    // Seeded from the real index, so files the user untracked stay out even if still on disk.
+    let real_index = top.join(git(&top, &["rev-parse", "--git-path", "index"], &[], None)?);
+    std::fs::copy(&real_index, &index.0)
+        .map_err(|e| format!("copying {}: {e}", real_index.display()))?;
     index.git(&top, &["add", "-A"])?;
     let tree = index.git(&top, &["write-tree"])?;
     let code = git(
@@ -177,7 +188,7 @@ pub fn cmd_share(
             "commit-tree",
             &tree,
             "-p",
-            "HEAD",
+            &head,
             "-m",
             &format!("seam: code snapshot {id}"),
         ],
@@ -332,11 +343,7 @@ pub fn cmd_take(
         &[],
         None,
     )?;
-    let mut doc: serde_json::Value =
-        serde_json::from_str(&chat).map_err(|e| format!("parsing the shared chat: {e}"))?;
-    if !doc.is_object() {
-        return Err("the shared chat is not a JSON object".into());
-    }
+    let common = document_to_common(&chat, None)?;
     let message = git(&top, &["log", "-1", "--format=%B", &chat_commit], &[], None)?;
     let rel =
         Path::new(trailer(&message, "Seam-Cwd").ok_or("the shared commit has no Seam-Cwd line")?);
@@ -360,40 +367,36 @@ pub fn cmd_take(
     if git(&top, &exists, &[], None).is_ok() {
         return Err(format!("branch {branch} already exists here"));
     }
-    let result = git(
+    let dir_arg = dir
+        .to_str()
+        .ok_or_else(|| format!("{} is not valid UTF-8", dir.display()))?;
+    let imported = git(
         &top,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            &branch,
-            &dir.to_string_lossy(),
-            &code,
-        ],
+        &["worktree", "add", "-b", &branch, dir_arg, &code],
         &[],
         None,
     )
-    .and_then(|_| continue_in(&dir, rel, &mut doc, with, no_resume));
-    if result.is_err() {
-        // Undo this attempt's worktree and branch so a retry starts clean.
-        let _ = git(
-            &top,
-            &["worktree", "remove", "--force", &dir.to_string_lossy()],
-            &[],
-            None,
-        );
-        let _ = git(&top, &["branch", "-D", &branch], &[], None);
-    }
-    result
+    .and_then(|_| import_into(&dir, rel, common, with));
+    let (resume_id, cwd) = match imported {
+        Ok(imported) => imported,
+        Err(e) => {
+            // Undo this attempt's worktree and branch so a retry starts clean.
+            let _ = git(&top, &["worktree", "remove", "--force", dir_arg], &[], None);
+            let _ = git(&top, &["branch", "-D", &branch], &[], None);
+            return Err(e);
+        }
+    };
+    launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
 }
 
-fn continue_in(
+/// Write the shared chat into `with`'s store with its working directory in
+/// the new worktree; returns the id to resume and that directory.
+fn import_into(
     dir: &Path,
     rel: &Path,
-    doc: &mut serde_json::Value,
+    mut common: Transcript<Common>,
     with: HarnessId,
-    no_resume: bool,
-) -> Result<ExitCode, String> {
+) -> Result<(String, String), String> {
     let dir = dir
         .canonicalize()
         .map_err(|e| format!("resolving {}: {e}", dir.display()))?;
@@ -410,26 +413,12 @@ fn continue_in(
             cwd.display()
         ));
     }
-    if let Some(object) = doc.as_object_mut() {
-        object.insert("cwd".into(), cwd.to_string_lossy().into_owned().into());
-    }
-    // Inside the new worktree's private git dir: /tmp is readable by every user on a shared server.
-    let file = PathBuf::from(git(&dir, &["rev-parse", "--absolute-git-dir"], &[], None)?)
-        .join("seam-chat.json");
-    std::fs::write(&file, doc.to_string())
-        .map_err(|e| format!("writing {}: {e}", file.display()))?;
-
+    let cwd = cwd.to_string_lossy().into_owned();
+    common.meta.cwd = Some(cwd.clone());
+    fresh_identity(&mut common, with, None);
     println!("worktree: {}", dir.display());
-    let result = cmd_continue(
-        &file.to_string_lossy(),
-        Some(with),
-        None,
-        None,
-        no_resume,
-        &[],
-    );
-    let _ = std::fs::remove_file(&file);
-    result
+    let resume_id = write_and_report(HarnessId::Simple, with, &common, None, None)?;
+    Ok((resume_id, cwd))
 }
 
 #[cfg(test)]

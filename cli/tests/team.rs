@@ -49,6 +49,8 @@ impl Env {
             .env("USERPROFILE", self.path("home"))
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
             .env("PI_CODING_AGENT_SESSION_DIR", self.path("home/pi"))
+            .env_remove("TRANSCRIPT_PI_RESUME_CMD")
+            .env_remove("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "core.autocrlf")
             .env("GIT_CONFIG_VALUE_0", "false")
@@ -210,6 +212,11 @@ fn a_failed_take_leaves_nothing_behind() {
         &[("TRANSCRIPT_CLAUDE_CODE_RESUME_CMD", &missing)],
     );
     assert!(!ok, "{out}");
+    assert!(!env.path(&format!("home/seam/mate-{id}")).exists(), "{out}");
+    assert_eq!(
+        env.git(&env.path("mate"), &["branch", "--list", "seam/*"]),
+        ""
+    );
     let (ok, out) = env.seam(
         &env.path("mate"),
         &["take", &id, "--with", "pi", "--no-resume"],
@@ -321,6 +328,10 @@ fn a_project_file_named_seam_does_not_block_sharing() {
         &["take", &id, "--with", "pi", "--no-resume"],
     );
     assert!(ok, "{out}");
+    assert_eq!(
+        fs::read_to_string(env.path(&format!("home/seam/mate-{id}/.seam"))).unwrap(),
+        "mine\n"
+    );
 }
 
 #[cfg(unix)]
@@ -338,4 +349,50 @@ fn a_failing_checkout_hook_leaves_nothing_behind() {
     fs::remove_file(&hook).unwrap();
     let (ok, out) = env.seam(&env.path("mate"), &take);
     assert!(ok, "{out}");
+}
+
+#[test]
+fn a_file_the_user_untracked_and_ignored_is_not_shared() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::write(work.join("config.env"), "public\n").unwrap();
+    env.git(&work, &["add", "config.env"]);
+    env.git(&work, &["commit", "-q", "-m", "config"]);
+    env.git(&work, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    env.git(&work, &["rm", "-q", "--cached", "config.env"]);
+    fs::write(work.join(".gitignore"), "secret.env\nconfig.env\n").unwrap();
+    fs::write(work.join("config.env"), "SECRET\n").unwrap();
+    let id = share(&env, &work);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("config.env"), "{snapshot}");
+}
+
+#[test]
+fn a_failed_launch_keeps_the_imported_handoff() {
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let missing = env.path("no-such-pi").display().to_string();
+    let (ok, out) = env.seam_env(
+        &env.path("mate"),
+        &["take", &id, "--with", "pi"],
+        &[(
+            "TRANSCRIPT_PI_RESUME_CMD",
+            &format!("{missing} --session {{id}}"),
+        )],
+    );
+    assert!(!ok, "{out}");
+    let tree = env.path(&format!("home/seam/mate-{id}"));
+    assert!(tree.join("a.txt").exists(), "{out}");
+    assert_eq!(
+        pi_session(&env).0["cwd"].as_str().map(PathBuf::from),
+        Some(tree)
+    );
 }
