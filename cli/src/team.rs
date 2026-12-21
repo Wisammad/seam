@@ -177,11 +177,7 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
     let Ok(rel) = doc.strip_prefix(top) else {
         return Ok(());
     };
-    let rel = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
+    let rel = slash_path(rel)?;
     let tracked = ["rev-parse", "--verify", "--quiet", &format!(":0:{rel}")];
     let rel = format!(":(literal){rel}");
     if git(top, &tracked, &[], None).is_err() {
@@ -226,6 +222,19 @@ fn refuse_new_gitlinks(top: &Path, index: &TempIndex) -> Result<(), String> {
     }
 }
 
+/// `rel` with `/` separators, refused when it is not valid UTF-8.
+fn slash_path(rel: &Path) -> Result<String, String> {
+    Ok(rel
+        .components()
+        .map(|c| {
+            c.as_os_str()
+                .to_str()
+                .ok_or_else(|| format!("{} is not valid UTF-8", rel.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .join("/"))
+}
+
 /// The repository root holding `cwd`, and `cwd` relative to it with `/` separators.
 fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
     let cwd = cwd.canonicalize().map_err(|e| {
@@ -237,20 +246,13 @@ fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
     let top = toplevel(&cwd)?
         .canonicalize()
         .map_err(|e| format!("resolving the repository root: {e}"))?;
-    let rel = cwd
-        .strip_prefix(&top)
-        .map_err(|e| format!("{} is outside {}: {e}", cwd.display(), top.display()))?
-        .components()
-        .map(|c| {
-            c.as_os_str()
-                .to_str()
-                .ok_or_else(|| format!("{} is not valid UTF-8", cwd.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .join("/");
-    if rel.contains('\n') {
+    let rel = slash_path(
+        cwd.strip_prefix(&top)
+            .map_err(|e| format!("{} is outside {}: {e}", cwd.display(), top.display()))?,
+    )?;
+    if rel.contains(char::is_control) {
         return Err(format!(
-            "the session's working directory {rel} contains a newline"
+            "the session's working directory {rel:?} contains a control character"
         ));
     }
     Ok((top, if rel.is_empty() { ".".to_string() } else { rel }))
@@ -259,7 +261,7 @@ fn repo_and_relative_cwd(cwd: &Path) -> Result<(PathBuf, String), String> {
 /// The tree of the work tree as it is now: tracked and new non-ignored files.
 fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> {
     let index = TempIndex::new(top)?;
-    // Seeded from the real index, so files the user untracked stay out even if still on disk.
+    // Seeded from the real index, so files the user untracked and ignored stay out.
     let real_index = top.join(git(top, &["rev-parse", "--git-path", "index"], &[], None)?);
     let meta = std::fs::metadata(&real_index).map_err(|e| {
         format!(

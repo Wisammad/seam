@@ -969,3 +969,14 @@ fn take_refuses_control_characters_in_the_shared_directory() {
     );
     assert!(!ok && out.contains("refusing Seam-Cwd"), "{out}");
 }
+
+#[cfg(unix)]
+#[test]
+fn share_refuses_a_directory_take_would_refuse() {
+    let env = Env::new();
+    let dir = env.path("work").join("a\tb");
+    fs::create_dir(&dir).unwrap();
+    let file = env.session(&dir);
+    let (ok, out) = env.seam(&dir, &["share", file.to_str().unwrap()]);
+    assert!(!ok && out.contains("control character"), "{out}");
+}
