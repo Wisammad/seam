@@ -250,6 +250,7 @@ fn an_empty_session_directory_is_recreated() {
     );
     assert!(ok, "{out}");
     let tree = env.path(&format!("home/seam/mate-{id}"));
+    assert!(tree.join("empty").is_dir());
     assert_eq!(
         pi_session(&env).0["cwd"].as_str().map(PathBuf::from),
         Some(tree.join("empty"))
@@ -428,4 +429,52 @@ fn a_chat_file_inside_the_project_is_not_in_the_snapshot() {
         ],
     );
     assert!(!snapshot.contains("chat.json"), "{snapshot}");
+    let chat = env.git(
+        &work,
+        &["show", &format!("origin/seam/{id}:.seam/chat.json")],
+    );
+    assert!(
+        chat.contains("hello") && !chat.contains("hi there"),
+        "{chat}"
+    );
+}
+
+#[test]
+fn a_chat_file_named_like_a_pattern_is_not_in_the_snapshot() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::write(work.join("chat1.json"), "tracked\n").unwrap();
+    env.git(&work, &["add", "chat1.json"]);
+    env.git(&work, &["commit", "-q", "-m", "chat1"]);
+    let doc = work.join("chat[1].json");
+    fs::rename(env.session(&work), &doc).unwrap();
+    let (ok, out) = env.seam(&work, &["share", doc.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let id = share_id(&out);
+    let snapshot = env.git(
+        &work,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("origin/seam/{id}^"),
+        ],
+    );
+    assert!(!snapshot.contains("chat[1].json"), "{snapshot}");
+}
+
+#[test]
+fn edits_outside_a_sparse_checkout_are_shared() {
+    let env = Env::new();
+    let work = env.path("work");
+    fs::create_dir_all(work.join("far")).unwrap();
+    fs::write(work.join("far/f.txt"), "old\n").unwrap();
+    env.git(&work, &["add", "far/f.txt"]);
+    env.git(&work, &["commit", "-q", "-m", "far"]);
+    env.git(&work, &["sparse-checkout", "set", "sub"]);
+    fs::create_dir_all(work.join("far")).unwrap();
+    fs::write(work.join("far/f.txt"), "new\n").unwrap();
+    let id = share(&env, &work);
+    let far = env.git(&work, &["show", &format!("origin/seam/{id}^:far/f.txt")]);
+    assert_eq!(far, "new\n");
 }

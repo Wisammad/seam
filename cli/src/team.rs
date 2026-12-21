@@ -146,7 +146,7 @@ fn exclude_untracked(top: &Path, index: &TempIndex, doc: &Path) -> Result<(), St
     let Ok(rel) = doc.strip_prefix(top) else {
         return Ok(());
     };
-    let rel = rel.to_string_lossy();
+    let rel = format!(":(literal){}", rel.to_string_lossy());
     let tracked = ["ls-files", "--error-unmatch", "--", &rel];
     if git(top, &tracked, &[], None).is_err() {
         index.git(
@@ -201,7 +201,7 @@ fn snapshot_tree(top: &Path, document: Option<&Path>) -> Result<String, String> 
         args.extend(assumed);
         index.git(top, &args)?;
     }
-    index.git(top, &["add", "-A"])?;
+    index.git(top, &["add", "-A", "--sparse"])?;
     if let Some(doc) = document {
         let doc = doc
             .canonicalize()
