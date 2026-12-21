@@ -1,0 +1,376 @@
+//! `seam share`, `shared` and `take`: hand a chat and the exact state of its
+//! git worktree to a teammate through a `seam/<id>` branch on `origin`.
+//!
+//! The branch holds two commits on top of HEAD: C, a snapshot of the work
+//! tree (uncommitted and untracked files included, gitignored files not),
+//! and D, which adds `.seam/chat.json` and carries the metadata as trailers.
+
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+use txcript::{Common, HarnessId, Transcript};
+
+use crate::{DocInput, cmd_continue, document_source, document_to_common, export, fragment, view};
+
+const CHAT_PATH: &str = ".seam/chat.json";
+
+fn git(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    stdin: Option<&[u8]>,
+) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args).envs(env.iter().copied());
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("running git: {e}"))?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(bytes)
+            .map_err(|e| format!("writing to git: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("running git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn toplevel(dir: &Path) -> Result<PathBuf, String> {
+    git(dir, &["rev-parse", "--show-toplevel"], &[], None)
+        .map(PathBuf::from)
+        .map_err(|e| format!("{} is not inside a git work tree ({e})", dir.display()))
+}
+
+struct TempIndex(PathBuf);
+
+impl TempIndex {
+    fn new(top: &Path) -> Result<Self, String> {
+        let name = format!("seam-index-{}", uuid::Uuid::new_v4());
+        git(top, &["rev-parse", "--git-path", &name], &[], None).map(|p| Self(top.join(p)))
+    }
+
+    fn git(&self, top: &Path, args: &[&str]) -> Result<String, String> {
+        git(top, args, &[("GIT_INDEX_FILE", self.0.as_os_str())], None)
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn github_tree_url(remote: &str, id: &str) -> Option<String> {
+    let path = [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| remote.strip_prefix(prefix))?;
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, repo) = path.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| format!("https://github.com/{owner}/{repo}/tree/seam/{id}"))
+}
+
+fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    message
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+}
+
+fn load_chat(source: &str, from: Option<HarnessId>) -> Result<Transcript<Common>, String> {
+    let (common, request) = match document_source(source) {
+        Some((DocInput::File(path), request)) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("reading {}: {e}", path.display()))?;
+            (document_to_common(&text, Some(&path))?, request)
+        }
+        Some((DocInput::Stdin, _)) => {
+            return Err("share needs a session or a document file, not stdin".into());
+        }
+        None => view::load_source(source, from)?,
+    };
+    match &request {
+        Some(req) => fragment::sliced(&common, req),
+        None => Ok(common),
+    }
+}
+
+pub fn cmd_share(
+    source: &str,
+    from: Option<HarnessId>,
+    note: Option<&str>,
+) -> Result<ExitCode, String> {
+    let common = load_chat(source, from)?;
+    let cwd = common
+        .meta
+        .cwd
+        .as_deref()
+        .ok_or("the session has no recorded working directory")?;
+    let cwd = Path::new(cwd)
+        .canonicalize()
+        .map_err(|e| format!("the session's working directory {cwd} is not available here: {e}"))?;
+    let top = toplevel(&cwd)?
+        .canonicalize()
+        .map_err(|e| format!("resolving the repository root: {e}"))?;
+    let rel = cwd
+        .strip_prefix(&top)
+        .map_err(|e| format!("{} is outside {}: {e}", cwd.display(), top.display()))?;
+    let rel = if rel.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        rel.display().to_string()
+    };
+
+    git(&top, &["rev-parse", "--verify", "HEAD"], &[], None)
+        .map_err(|e| format!("the repository has no commits yet ({e})"))?;
+    let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+
+    let index = TempIndex::new(&top)?;
+    index.git(&top, &["read-tree", "HEAD"])?;
+    index.git(&top, &["add", "-A"])?;
+    let tree = index.git(&top, &["write-tree"])?;
+    let code = git(
+        &top,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            "HEAD",
+            "-m",
+            &format!("seam: code snapshot {id}"),
+        ],
+        &[],
+        None,
+    )?;
+
+    let blob = git(
+        &top,
+        &["hash-object", "-w", "--stdin"],
+        &[],
+        Some(export::render(&common)?.as_bytes()),
+    )?;
+    let chat_index = TempIndex::new(&top)?;
+    chat_index.git(&top, &["read-tree", &code])?;
+    chat_index.git(
+        &top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},{CHAT_PATH}"),
+        ],
+    )?;
+    let chat_tree = chat_index.git(&top, &["write-tree"])?;
+    let subject = note
+        .or(common.meta.title.as_deref())
+        .unwrap_or("shared chat");
+    let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+    let branch = git(&top, &["branch", "--show-current"], &[], None)?;
+    let branch = if branch.is_empty() {
+        "detached"
+    } else {
+        &branch
+    };
+    let message =
+        format!("seam: {subject}\n\nSeam-Id: {id}\nSeam-Cwd: {rel}\nSeam-Branch: {branch}\n");
+    let chat = git(
+        &top,
+        &["commit-tree", &chat_tree, "-p", &code, "-m", &message],
+        &[],
+        None,
+    )?;
+
+    git(
+        &top,
+        &["push", "origin", &format!("{chat}:refs/heads/seam/{id}")],
+        &[],
+        None,
+    )?;
+
+    println!("shared as branch seam/{id}");
+    println!("teammate: seam take {id} --with <harness>");
+    if let Some(url) = git(&top, &["remote", "get-url", "origin"], &[], None)
+        .ok()
+        .and_then(|remote| github_tree_url(&remote, &id))
+    {
+        println!("{url}");
+    }
+    println!("gitignored files (like .env) are not included");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_shared() -> Result<ExitCode, String> {
+    let top = toplevel(Path::new("."))?;
+    git(
+        &top,
+        &[
+            "fetch",
+            "origin",
+            "+refs/heads/seam/*:refs/remotes/origin/seam/*",
+            "--prune",
+        ],
+        &[],
+        None,
+    )?;
+    let list = git(
+        &top,
+        &[
+            "for-each-ref",
+            "refs/remotes/origin/seam/",
+            "--sort=-committerdate",
+            "--format=%(refname:lstrip=4)  %(authorname)  %(committerdate:relative)  %(contents:subject)",
+        ],
+        &[],
+        None,
+    )?;
+    if list.is_empty() {
+        println!("no shared chats on origin");
+    } else {
+        println!("{list}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_take(
+    id: &str,
+    with: HarnessId,
+    dir: Option<&Path>,
+    no_resume: bool,
+) -> Result<ExitCode, String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("`{id}` is not a share id"));
+    }
+    let top = toplevel(Path::new("."))?;
+    let dir = if let Some(dir) = dir {
+        dir.to_path_buf()
+    } else {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set; pass --dir")?;
+        let name = top
+            .file_name()
+            .ok_or("the repository root has no directory name")?;
+        Path::new(&home)
+            .join("seam")
+            .join(format!("{}-{id}", name.to_string_lossy()))
+    };
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    git(
+        &top,
+        &["fetch", "origin", &format!("refs/heads/seam/{id}")],
+        &[],
+        None,
+    )
+    .map_err(|e| format!("no shared chat {id} on origin ({e})"))?;
+    let chat_commit = git(&top, &["rev-parse", "FETCH_HEAD"], &[], None)?;
+    let code = git(&top, &["rev-parse", &format!("{chat_commit}^")], &[], None)?;
+    let chat = git(
+        &top,
+        &["show", &format!("{chat_commit}:{CHAT_PATH}")],
+        &[],
+        None,
+    )?;
+    let message = git(&top, &["log", "-1", "--format=%B", &chat_commit], &[], None)?;
+    let rel =
+        Path::new(trailer(&message, "Seam-Cwd").ok_or("the shared commit has no Seam-Cwd line")?);
+    if rel
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(format!(
+            "refusing Seam-Cwd {}: not a path inside the repository",
+            rel.display()
+        ));
+    }
+
+    let dir_arg = dir.to_string_lossy();
+    git(
+        &top,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &format!("seam/{id}"),
+            &dir_arg,
+            &code,
+        ],
+        &[],
+        None,
+    )?;
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("resolving {}: {e}", dir.display()))?;
+    let cwd = dir.join(rel).canonicalize().map_err(|e| {
+        format!(
+            "{} is missing from the shared snapshot: {e}",
+            dir.join(rel).display()
+        )
+    })?;
+
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&chat).map_err(|e| format!("parsing the shared chat: {e}"))?;
+    doc.as_object_mut()
+        .ok_or("the shared chat is not a JSON object")?
+        .insert("cwd".into(), cwd.to_string_lossy().into_owned().into());
+    // Inside the new worktree's private git dir: /tmp is readable by every user on a shared server.
+    let file = PathBuf::from(git(&dir, &["rev-parse", "--absolute-git-dir"], &[], None)?)
+        .join("seam-chat.json");
+    std::fs::write(&file, doc.to_string())
+        .map_err(|e| format!("writing {}: {e}", file.display()))?;
+
+    println!("worktree: {}", dir.display());
+    let result = cmd_continue(
+        &file.to_string_lossy(),
+        Some(with),
+        None,
+        None,
+        no_resume,
+        &[],
+    );
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{github_tree_url, trailer};
+
+    #[test]
+    fn only_github_remotes_get_a_tree_url() {
+        let want = Some("https://github.com/o/r/tree/seam/ab12".to_string());
+        assert_eq!(github_tree_url("git@github.com:o/r.git", "ab12"), want);
+        assert_eq!(github_tree_url("https://github.com/o/r", "ab12"), want);
+        assert_eq!(
+            github_tree_url("ssh://git@github.com/o/r.git/", "ab12"),
+            want
+        );
+        assert_eq!(github_tree_url("/tmp/bare.git", "ab12"), None);
+        assert_eq!(github_tree_url("https://gitlab.com/o/r.git", "ab12"), None);
+    }
+
+    #[test]
+    fn trailers_are_read_by_key() {
+        assert_eq!(
+            trailer("seam: x\n\nSeam-Id: a\nSeam-Cwd: sub/dir\n", "Seam-Cwd"),
+            Some("sub/dir")
+        );
+        assert_eq!(trailer("seam: x\n", "Seam-Cwd"), None);
+    }
+}

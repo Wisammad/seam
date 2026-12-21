@@ -61,6 +61,16 @@ seam export <session-id> --out run.json
 
 Move `run.json` to another machine and continue it with `seam continue ./run.json --with claude_code`. Bring the project files separately.
 
+Share a chat and the exact state of its git work tree with a teammate, through a `seam/<id>` branch on `origin` (no server):
+
+```sh
+seam share <session-id> --note "login bug"   # snapshots uncommitted + untracked files, leaves your tree alone
+seam shared                                  # list what teammates shared (run inside the repo)
+seam take <id> --with claude_code            # new worktree at ~/seam/<repo>-<id>, chat continued there
+```
+
+Gitignored files (like `.env`) are not shared.
+
 Run `seam mcp` to let an MCP client list, search, and read past sessions. Its tools are read-only. See the [CLI reference](docs/usage.md#cli) for filters, message ranges, and shell integration.
 
 ## Use the library
