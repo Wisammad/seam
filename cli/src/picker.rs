@@ -659,6 +659,16 @@ mod tests {
         )
         .unwrap();
         let catalog = claude_models(&settings);
+        let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids[2..6],
+            [
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5"
+            ]
+        );
         assert_eq!(catalog.models[catalog.default].id, "default");
         assert_eq!(
             catalog.models[catalog.default].efforts,
