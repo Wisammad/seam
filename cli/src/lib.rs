@@ -257,7 +257,7 @@ pub enum SessionCommand {
     /// (uncommitted and untracked files included, gitignored files not) plus
     /// the chat. Your index, working tree and branches are left untouched.
     Share {
-        /// Session id or exact title (optional `#range`), or a Simple document file
+        /// Session id or exact title (optional `#range`)
         #[arg(value_hint = clap::ValueHint::Other)]
         source: String,
         /// Only look for the session in this harness
