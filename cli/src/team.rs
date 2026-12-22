@@ -192,6 +192,7 @@ pub fn cmd_share(
     let subject = note
         .or(common.meta.title.as_deref())
         .unwrap_or("shared chat");
+    let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let message = format!("seam: {subject}");
     let commit = git(&top, &["commit-tree", &tree, "-p", &code, "-m", &message])?;
     let refspec = format!("{commit}:refs/heads/seam/{id}");

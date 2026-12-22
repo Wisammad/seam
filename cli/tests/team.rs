@@ -131,7 +131,7 @@ fn pi_session(env: &Env) -> (serde_json::Value, String) {
 }
 
 fn share(env: &Env, cwd: &Path) -> String {
-    let (ok, out) = env.ann(cwd, &["share", &env.session(cwd), "--note", "try this"]);
+    let (ok, out) = env.ann(cwd, &["share", &env.session(cwd), "--note", "try\n\nthis"]);
     assert!(ok, "{out}");
     out.lines()
         .find_map(|l| l.strip_prefix("shared as branch seam/"))
