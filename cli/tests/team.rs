@@ -221,6 +221,22 @@ fn a_failed_take_leaves_nothing_behind() {
     assert!(ok, "{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failing_checkout_hook_leaves_nothing_behind() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let id = share(&env, &env.path("work"));
+    let mate = env.path("mate");
+    let hook = mate.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let (ok, out) = env.take(&id);
+    assert!(!ok, "{out}");
+    assert!(!env.path(&format!("home/seam/mate-{id}")).exists(), "{out}");
+    assert_eq!(env.git(&mate, &["branch", "--list", "seam/*"]), "");
+}
+
 #[test]
 fn take_keeps_a_branch_it_did_not_make() {
     let env = Env::new();

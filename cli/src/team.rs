@@ -97,9 +97,13 @@ impl Drop for TempIndex {
 }
 
 fn github_tree_url(remote: &str, id: &str) -> Option<String> {
-    let path = ["git@github.com:", "https://github.com/"]
-        .iter()
-        .find_map(|prefix| remote.strip_prefix(prefix))?;
+    let path = [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| remote.strip_prefix(prefix))?;
     let path = path.trim_end_matches(".git");
     Some(format!("https://github.com/{path}/tree/seam/{id}"))
 }
@@ -332,6 +336,10 @@ mod tests {
         let want = Some("https://github.com/o/r/tree/seam/ab12".to_string());
         assert_eq!(github_tree_url("git@github.com:o/r.git", "ab12"), want);
         assert_eq!(github_tree_url("https://github.com/o/r", "ab12"), want);
+        assert_eq!(
+            github_tree_url("ssh://git@github.com/o/r.git", "ab12"),
+            want
+        );
         assert_eq!(github_tree_url("/tmp/bare.git", "ab12"), None);
     }
 }
