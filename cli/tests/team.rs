@@ -111,7 +111,6 @@ impl Env {
         self.seam_env(dir, args, &[("PI_CODING_AGENT_SESSION_DIR", &store)])
     }
 
-    /// `take` in the teammate's clone, into pi, without launching it.
     fn take(&self, id: &str) -> (bool, String) {
         let args = ["take", id, "--with", "pi", "--no-resume"];
         self.seam(&self.path("mate"), &args)
@@ -143,6 +142,8 @@ fn share(env: &Env, cwd: &Path) -> String {
 fn share_error(env: &Env, cwd: &Path) -> String {
     let (ok, out) = env.ann(cwd, &["share", &env.session(cwd)]);
     assert!(!ok, "{out}");
+    let origin = env.path("origin.git");
+    assert_eq!(env.git(&origin, &["branch", "--list", "seam/*"]), "");
     out
 }
 
@@ -256,6 +257,8 @@ fn an_empty_session_directory_is_recreated() {
     assert!(ok, "{out}");
     let recreated = env.path(&format!("home/seam/mate-{id}/empty"));
     assert!(recreated.is_dir(), "{out}");
+    let cwd = pi_session(&env).0["cwd"].as_str().map(PathBuf::from);
+    assert_eq!(cwd, Some(recreated));
 }
 
 #[test]
@@ -348,9 +351,23 @@ fn share_refuses_a_repository_inside_the_project() {
 }
 
 #[test]
-fn take_refuses_a_sparse_clone() {
+fn share_does_not_publish_local_tags() {
     let env = Env::new();
-    let id = share(&env, &env.path("work"));
+    let work = env.path("work");
+    env.git(&work, &["config", "push.followTags", "true"]);
+    env.git(&work, &["tag", "-a", "mine", "-m", "mine"]);
+    share(&env, &work);
+    assert_eq!(env.git(&env.path("origin.git"), &["tag"]), "");
+}
+
+#[test]
+fn sparse_clones_are_refused() {
+    let env = Env::new();
+    let work = env.path("work");
+    let id = share(&env, &work);
+    env.git(&work, &["config", "core.sparseCheckout", "true"]);
+    let (ok, out) = env.ann(&work, &["share", &env.session(&work)]);
+    assert!(!ok && out.contains("sparse checkout"), "{out}");
     env.git(&env.path("mate"), &["sparse-checkout", "set", "sub"]);
     let (ok, out) = env.take(&id);
     assert!(!ok && out.contains("sparse checkout"), "{out}");

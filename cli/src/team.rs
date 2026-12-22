@@ -74,9 +74,10 @@ impl TempIndex {
         let real = top.join(git(top, &["rev-parse", "--git-path", "index"])?);
         let copy = Self(real.with_file_name(format!("seam-index-{}", uuid::Uuid::new_v4())));
         // Git spots same-second edits by comparing file mtimes with the index's: keep it.
-        std::fs::copy(&real, &copy.0)
-            .and_then(|_| std::fs::metadata(&real)?.modified())
-            .and_then(|mtime| {
+        std::fs::metadata(&real)
+            .and_then(|meta| {
+                let mtime = meta.modified()?;
+                std::fs::copy(&real, &copy.0)?;
                 let file = std::fs::File::options().write(true).open(&copy.0)?;
                 file.set_modified(mtime)
             })
@@ -107,8 +108,23 @@ fn is_share_id(id: &str) -> bool {
     id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn refuse_sparse(top: &Path) -> Result<(), String> {
+    let sparse = [
+        "config",
+        "--type=bool",
+        "--default=false",
+        "core.sparseCheckout",
+    ];
+    if git(top, &sparse)? == "true" {
+        return Err(
+            "this clone is a sparse checkout, so files would be missing; use a full clone".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Refuse what the snapshot would silently leave out: files git was told not to
-/// look at (sparse checkout, assume-unchanged) and repositories inside this one.
+/// look at and repositories inside this one.
 fn refuse_incomplete(listing: &str) -> Result<(), String> {
     for entry in listing.split('\0') {
         let Some((flags, path)) = entry.split_once('\t') else {
@@ -117,7 +133,7 @@ fn refuse_incomplete(listing: &str) -> Result<(), String> {
         let reason = if flags.contains(" 160000 ") {
             "is a repository inside this one (a submodule or nested clone)"
         } else if flags.starts_with(|tag: char| tag == 'S' || tag.is_ascii_lowercase()) {
-            "is hidden from git (sparse checkout, skip-worktree or assume-unchanged)"
+            "is hidden from git (skip-worktree or assume-unchanged)"
         } else {
             continue;
         };
@@ -155,6 +171,7 @@ pub fn cmd_share(
     common.meta.cwd = Some(rel);
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    refuse_sparse(&top)?;
     let index = TempIndex::new(&top)?;
     index.git(&top, &["add", "-A"])?;
     refuse_incomplete(&index.git(&top, &["ls-files", "-v", "-s", "-z"])?)?;
@@ -173,11 +190,12 @@ pub fn cmd_share(
     let message = format!("seam: {subject}");
     let commit = git(&top, &["commit-tree", &tree, "-p", &code, "-m", &message])?;
     let refspec = format!("{commit}:refs/heads/seam/{id}");
-    git(&top, &["push", "origin", &refspec])?;
+    git(&top, &["push", "--no-follow-tags", "origin", &refspec])?;
 
     println!("shared as branch seam/{id}");
     println!("teammate: seam take {id} --with <harness>");
-    if let Some(url) = github_tree_url(&git(&top, &["remote", "get-url", "origin"])?, &id) {
+    if let Some(url) = github_tree_url(&git(&top, &["remote", "get-url", "--push", "origin"])?, &id)
+    {
         println!("{url}");
     }
     println!(
@@ -238,15 +256,7 @@ pub fn cmd_take(
     if !git(&top, &["branch", "--list", &branch])?.is_empty() {
         return Err(format!("branch {branch} already exists here"));
     }
-    let sparse = [
-        "config",
-        "--type=bool",
-        "--default=false",
-        "core.sparseCheckout",
-    ];
-    if git(&top, &sparse)? == "true" {
-        return Err("this clone is a sparse checkout, so shared files would be missing; take from a full clone".into());
-    }
+    refuse_sparse(&top)?;
 
     let shared = format!("refs/remotes/origin/{branch}");
     let refspec = format!("+refs/heads/{branch}:{shared}");
@@ -279,7 +289,11 @@ fn import_into(
     mut common: Transcript<Common>,
     with: HarnessId,
 ) -> Result<(String, String), String> {
-    let rel = common.meta.cwd.take().unwrap_or_default();
+    let rel = common
+        .meta
+        .cwd
+        .take()
+        .ok_or("the shared chat has no working directory")?;
     let resolve = |path: &Path| {
         path.canonicalize()
             .map_err(|e| format!("resolving {}: {e}", path.display()))
