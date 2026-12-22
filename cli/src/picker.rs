@@ -266,11 +266,13 @@ fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
 /// Claude Code has no command that lists models. These are the models and
 /// effort levels in <https://code.claude.com/docs/en/model-config> ("Model
 /// aliases" and "Adjust effort level"), checked for Claude Code 2.1.355.
-const CLAUDE_MODELS: [(&str, &str); 5] = [
+const CLAUDE_MODELS: [(&str, &str); 7] = [
     ("default", "Account default (default)"),
     ("claude-fable-5-2", "Fable 5.2"),
     ("claude-opus-5-6", "Opus 5.6"),
     ("claude-sonnet-5-6", "Sonnet 5.6"),
+    ("claude-opus-5-5", "Opus 5.5"),
+    ("claude-sonnet-5-5", "Sonnet 5.5"),
     ("claude-haiku-5-5", "Haiku 5.5"),
 ];
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -668,16 +670,22 @@ mod tests {
             .find(|m| m.id == "claude-opus-5-6")
             .unwrap();
         assert_eq!(opus.effort.as_deref(), Some("high"));
+        assert_eq!(opus.label, "Opus 5.6");
         let sonnet = catalog
             .models
             .iter()
             .find(|m| m.id == "claude-sonnet-5-6")
             .unwrap();
         assert_eq!(sonnet.effort.as_deref(), Some("medium"));
+        assert_eq!(sonnet.label, "Sonnet 5.6");
 
         let pinned = claude_models(&claude_settings(r#"{"model":"opus"}"#).unwrap());
         assert_eq!(pinned.models[pinned.default].id, "opus");
         assert_eq!(pinned.models.len(), CLAUDE_MODELS.len() + 1);
+
+        let older = claude_models(&claude_settings(r#"{"model":"claude-opus-5-5"}"#).unwrap());
+        assert_eq!(older.models[older.default].label, "Opus 5.5");
+        assert_eq!(older.models[older.default].efforts, CLAUDE_EFFORTS);
     }
 
     #[test]
