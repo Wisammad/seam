@@ -229,10 +229,10 @@ fn a_failing_checkout_hook_leaves_nothing_behind() {
     let id = share(&env, &env.path("work"));
     let mate = env.path("mate");
     let hook = mate.join(".git/hooks/post-checkout");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(&hook, "#!/bin/sh\necho hook ran >&2\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let (ok, out) = env.take(&id);
-    assert!(!ok, "{out}");
+    assert!(!ok && out.contains("hook ran"), "{out}");
     assert!(!env.path(&format!("home/seam/mate-{id}")).exists(), "{out}");
     assert_eq!(env.git(&mate, &["branch", "--list", "seam/*"]), "");
 }

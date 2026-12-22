@@ -176,12 +176,13 @@ pub fn cmd_share(
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
     refuse_sparse(&top)?;
+    let head = git(&top, &["rev-parse", "--verify", "HEAD"])?;
     let index = TempIndex::new(&top)?;
     index.git(&top, &["add", "-A"])?;
     refuse_incomplete(&index.git(&top, &["ls-files", "-v", "-s", "-z"])?)?;
     let tree = index.git(&top, &["write-tree"])?;
     let message = format!("seam: code snapshot {id}");
-    let code = git(&top, &["commit-tree", &tree, "-p", "HEAD", "-m", &message])?;
+    let code = git(&top, &["commit-tree", &tree, "-p", &head, "-m", &message])?;
 
     let chat = export::render(&common)?;
     let blob = git_with(&top, &["hash-object", "-w", "--stdin"], None, &chat)?;
