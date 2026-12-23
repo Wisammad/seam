@@ -1,182 +1,97 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
-    <img src="docs/assets/wordmark-light.svg" alt="seam (a fork of txcript)" width="600">
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+  <img src="docs/assets/wordmark-light.svg" alt="seam (a fork of txcript)" width="480">
+</picture>
 
-<p align="center">Continue your conversation in another coding agent.</p>
+**Continue your conversation in another coding agent, or hand it to a teammate.**
 
-<p align="center">
-  English | <a href="docs/translations/README.ja.md">日本語</a> | <a href="docs/translations/README.zh-CN.md">简体中文</a> | <a href="docs/translations/README.zh-TW.md">繁體中文</a> | <a href="docs/translations/README.ko.md">한국어</a> | <a href="docs/translations/README.de.md">Deutsch</a> | <a href="docs/translations/README.es.md">Español</a> | <a href="docs/translations/README.fr.md">Français</a> | <a href="docs/translations/README.it.md">Italiano</a> | <a href="docs/translations/README.pt-BR.md">Português (Brasil)</a> | <a href="docs/translations/README.ru.md">Русский</a> | <a href="docs/translations/README.mr.md">मराठी</a> | <a href="docs/translations/README.ta.md">தமிழ்</a>
-</p>
+seam reads the chats your coding agents save on your machine and lets you pick them up somewhere else.
 
-<p align="center">
-  <a href="https://crates.io/crates/txcript"><img src="https://img.shields.io/crates/v/txcript?logo=rust&color=4c71f2" alt="crates.io"></a>
-  <a href="https://www.npmjs.com/package/txcript"><img src="https://img.shields.io/npm/v/txcript?logo=npm&color=4c71f2" alt="npm"></a>
-  <a href="https://docs.rs/txcript"><img src="https://img.shields.io/docsrs/txcript?logo=docsdotrs" alt="docs.rs"></a>
-  <a href="https://github.com/skillsynchq/txcript/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/skillsynchq/txcript/ci.yml?branch=main&logo=github&label=ci" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-555" alt="License"></a>
-</p>
+- Start in Claude Code, carry on in Codex, OpenCode or another agent. The original chat is kept.
+- Hand a teammate the chat and the exact state of the code. It only needs git, no server.
+- Search, read and trim past chats from every agent in one place.
 
-seam continues a coding-agent session in another agent: start in Claude Code, Codex or OpenCode and resume in either of the others, with the earlier messages and tool calls written the way the target agent writes its own. What a copy leaves out, such as the source model's reasoning (dropped on purpose, even where the target could store it), is listed in [docs/native.md](docs/native.md).
+<img src="docs/assets/demo.gif" alt="An OpenCode session continued in Claude Code" width="680">
 
-seam is a fork of [txcript](https://github.com/skillsynchq/txcript) by SkillSync, under the same Apache-2.0 license. The library keeps the `txcript` crate name; the command-line tool is `seam`.
+## Start
 
-Build session search, viewers, and editors against one transcript model. The library handles the agent-specific formats, with a Rust API, a JavaScript package, and a CLI.
+Needs Rust 1.96 or newer.
 
-[Try the CLI](#try-the-cli) · [Use the library](#use-the-library) · [Supported agents](#supported-agents) · [Documentation](#documentation)
-
-<p align="center">
-  <img src="docs/assets/demo.gif" alt="An OpenCode session continued in Claude Code using txcript" width="680">
-</p>
-
-## Try the CLI
-
-Install from source with Rust 1.96 or newer:
-
-```sh
+```bash
 cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
-```
-
-Find a Claude Code session and continue it in Codex:
-
-```sh
-seam list --from claude_code
+seam list
 seam continue <session-id> --with codex
 ```
 
-Use an ID from the list; an unambiguous prefix works too. seam writes a new native session and launches Codex in the recorded working directory. The source session is kept. Have the target agent installed and signed in before continuing.
+Any unambiguous start of the id works. The agent you continue in must be installed and signed in. `seam continue --help` lists every agent's name for `--with`.
 
-Or run `seam` on its own: paste the resume command an agent printed (`codex resume <id>`, `claude --resume <id>`, `opencode -s <id>`), then pick the agent, model and effort to continue in.
+## What it does
 
-Other ways to work with your sessions:
+| Command | What it does |
+|---|---|
+| `seam` | Paste the resume command an agent printed, then pick the agent, model and effort to continue in |
+| `seam list` | Lists your chats across agents, newest first |
+| `seam continue <id> --with <agent>` | Copies the chat into another agent's own format and opens it there |
+| `seam query "text"` | Searches past chats; without text, opens a picker |
+| `seam view <id>` | Reads a chat in the terminal |
+| `seam crop <id>` | Removes or edits messages and saves the result as a new chat |
+| `seam export <id> --out run.json` | Saves a chat as a file you can move to another machine |
+| `seam share <id>` | Pushes the chat and a snapshot of your code to a `seam/<id>` branch on `origin` |
+| `seam shared` | Lists what has been shared in this repo |
+| `seam take <id> --with <agent>` | Puts the shared code in a new folder and continues the chat there |
+| `seam mcp` | Lets an AI agent list, search and read your past chats (read-only) |
 
-```sh
-seam query "relay bug"                # search local session history
-seam view <session-id>                # read a conversation in the terminal
-seam crop <session-id>                # edit or trim history into a new copy
+## Use cases
+
+**Out of usage halfway through a task.** Continue the same chat in another agent:
+
+```bash
+seam continue <session-id> --with codex
+```
+
+**Hand unfinished work to a teammate.** Uncommitted and new files go along, and your own files are left alone:
+
+```bash
+seam share <session-id> --note "login bug"   # you
+seam take <share-id> --with claude_code      # them, inside their clone of the repo
+```
+
+Anyone who can read the repo can read the shared chat. Gitignored files such as `.env` are not copied, but anything secret that appears in the chat is.
+
+**Find how you fixed something.** Search every agent's chats at once, then read the one you want:
+
+```bash
+seam query "relay bug"
+seam view <session-id>
+```
+
+**A chat got too long.** Cut the parts that no longer matter and continue from the shorter copy:
+
+```bash
+seam crop <session-id>
+```
+
+**Move a chat to another machine.** Bring the project files separately:
+
+```bash
 seam export <session-id> --out run.json
+seam continue ./run.json --with claude_code   # on the other machine
 ```
 
-Move `run.json` to another machine and continue it with `seam continue ./run.json --with claude_code`. Bring the project files separately.
+## Works with
 
-Share a chat and the exact state of its git work tree with a teammate, through a `seam/<id>` branch on `origin` (no server):
+- **Read and continue**: Claude Code, Codex, OpenCode, Cursor (CLI and desktop), pi, Campfire, Cowork, Grok CLI, fx, Antigravity
+- **Continue through a local gateway**: Grok Bot
+- **Read only**: Hermes Agent, Amp, and the online chats of Claude, ChatGPT and Cloud Cowork
 
-```sh
-seam share <session-id> --note "login bug"   # snapshots uncommitted + untracked files, leaves your tree alone
-seam shared                                  # list what teammates shared (run inside the repo)
-seam take <id> --with claude_code            # new worktree at ~/seam/<repo>-<id>, chat continued there
-```
+The messages and tool calls carry over. Some things can't, such as the first model's private reasoning: see [what a copy leaves out](docs/native.md).
 
-Gitignored files (like `.env`) are not shared.
+## More
 
-Run `seam mcp` to let an MCP client list, search, and read past sessions. Its tools are read-only. See the [CLI reference](docs/usage.md#cli) for filters, message ranges, and shell integration.
+- [Every command and option](docs/usage.md#cli)
+- [Each agent's format and limits](docs/formats/README.md)
+- Use it in your own code: [Rust](docs/usage.md#rust-crate) or [JavaScript](docs/usage.md#npm-package)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+- [Other languages](docs/translations) (translations of the earlier, longer readme)
 
-## Use the library
-
-### Rust
-
-```sh
-cargo add txcript
-```
-
-Convert a Claude Code transcript into Codex's native format:
-
-```rust
-use txcript::harness::{claude_code::ClaudeCode, codex::Codex};
-use txcript::{TextCodec, convert};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let input = std::fs::read_to_string("session.jsonl")?;
-    let source = ClaudeCode::from_text(&input)?;
-    let target = convert::<ClaudeCode, Codex>(&source)?;
-    std::fs::write("rollout.jsonl", Codex::to_text(&target)?)?;
-    Ok(())
-}
-```
-
-Use `Store` implementations to discover, load, and save sessions in an agent's own storage. Convert to `Transcript<Common>` to search, crop, or render conversations through the same API across agents. See the [Rust API](https://docs.rs/txcript) and [examples](docs/usage.md#rust-crate).
-
-### JavaScript
-
-```sh
-npm install txcript
-```
-
-```js
-import { convert } from "txcript";
-import { readFileSync, writeFileSync } from "node:fs";
-
-const input = readFileSync("session.jsonl", "utf8");
-const output = convert(input, "claude_code", "codex");
-writeFileSync("rollout.jsonl", output);
-```
-
-The package includes prebuilt WebAssembly for Node and Bun. It converts and searches session text in memory; your application handles files and storage. See the [JavaScript reference](docs/usage.md#npm-package).
-
-## Supported agents
-
-Each name links to its format documentation. Use the ID with `--from` and `--with`.
-
-| Agent | ID | Read from | Continue into |
-|---|---|:---:|:---:|
-| [Claude Code](docs/formats/claude-code.md) | `claude_code` | Yes | Yes |
-| [Codex](docs/formats/codex.md) | `codex` | Yes | Yes |
-| [OpenCode](docs/formats/opencode.md) | `opencode` | Yes | Yes |
-| [Cursor CLI](docs/formats/cursor.md) | `cursor` | Yes | Yes |
-| [Cursor desktop](docs/formats/cursor-desktop.md) | `cursor_desktop` | Yes | Yes |
-| [pi](docs/formats/pi.md) | `pi` | Yes | Yes |
-| [Campfire](docs/formats/campfire.md) | `campfire` | Yes | Yes |
-| [Cowork](docs/formats/cowork.md) | `cowork` | Yes | Yes |
-| [Grok CLI](docs/formats/grok.md) | `grok` | Yes | Yes |
-| [Grok Bot](docs/formats/grok-bot.md) | `grok_bot` | Yes | Via local gateway |
-| [fx](docs/formats/fx.md) | `fx` | Yes | Yes |
-| [Antigravity](docs/formats/antigravity.md) | `antigravity` | Yes | Yes |
-| [Hermes Agent](docs/formats/hermes.md) | `hermes` | Yes | No |
-| [Amp](docs/formats/amp.md) | `amp` | Yes | No |
-| [Cloud Cowork](docs/formats/cowork-remote.md) | `cowork_remote` | Live account | No |
-| [Claude Chat](docs/formats/claude-chat.md) | `claude_chat` | Live account | No |
-| [ChatGPT](docs/formats/chatgpt.md) | `chatgpt` | Live account | No |
-
-Local discovery skips the live accounts. Select `--from claude_chat`, `--from cowork_remote`, or `--from chatgpt` explicitly to read them. These sources use private web APIs and reuse an existing app login; requirements and limitations are in their linked docs.
-
-### Bring another agent
-
-An agent without a native adapter can emit [Simple](docs/formats/simple.md), txcript's interchange JSON. Save a document like this as `run.json`:
-
-```json
-{
-  "messages": [
-    { "role": "user", "content": "Find why the tests fail." },
-    { "role": "assistant", "content": "The test clock is using local time." }
-  ]
-}
-```
-
-```sh
-seam continue ./run.json --with claude_code
-```
-
-Simple also represents reasoning, tool calls, results, images, and metadata. It is the format `seam export` writes.
-
-## What carries over
-
-The common model represents messages, reasoning, tool calls and results, images, metadata, and token usage. What survives conversion depends on what the source records and the destination can represent. Agent-specific records and unsupported fields can be lost.
-
-Conversion carries conversation history. The destination supplies its own system instructions and tools, and project files must be available separately. Native load/save and conversion have different preservation guarantees; see each [format's caveats](docs/formats/README.md).
-
-Between Claude Code, Codex and OpenCode, a continued session is written as the target writes its own: its tool names, call shapes, ids, result wording and session records. Some things cannot be made native and are dropped or left as they are; [docs/native.md](docs/native.md) lists them, with what a resumed agent can still notice.
-
-## Documentation
-
-- [CLI reference](docs/usage.md#cli): commands, search, cropping, MCP, and shell integration.
-- [Rust API](https://docs.rs/txcript) and [JavaScript reference](docs/usage.md#npm-package).
-- [Transcript formats](docs/formats/README.md): storage layouts, mappings, and limitations, with sources and reverse-engineering notes.
-- [Development](docs/usage.md#development) and [test guide](tests/README.md).
-- [Contributing](CONTRIBUTING.md) · [Report a security vulnerability](SECURITY.md).
-- [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/skillsynchq/txcript/issues).
-
-## License
-
-[Apache-2.0](LICENSE). seam is derived from [txcript](https://github.com/skillsynchq/txcript) (Apache-2.0) by SkillSync.
+Started as a fork of [txcript](https://github.com/skillsynchq/txcript) by SkillSync. Apache-2.0, see [LICENSE](LICENSE).
