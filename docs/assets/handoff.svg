@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="130" viewBox="0 0 360 130" role="img" aria-label="A chat and its code go from you to a teammate">
+<g fill="#58a6ff"><circle cx="44" cy="42" r="13"/><path d="M20 86v-5a24 22 0 0 1 48 0v5z"/></g>
+<rect x="96" y="34" width="56" height="56" rx="9" fill="#8b949e" fill-opacity=".08" stroke="#8b949e" stroke-opacity=".6" stroke-width="1.5"/><rect x="106" y="48" width="36" height="6" rx="3" fill="#8b949e" fill-opacity="0.55"/><rect x="106" y="60" width="26" height="6" rx="3" fill="#8b949e" fill-opacity="0.55"/><rect x="106" y="72" width="32" height="6" rx="3" fill="#8b949e" fill-opacity="0.55"/>
+<rect x="160" y="34" width="56" height="56" rx="9" fill="#8b949e" fill-opacity=".08" stroke="#8b949e" stroke-opacity=".6" stroke-width="1.5"/><path d="M179 52l-9 10 9 10M197 52l9 10-9 10" fill="none" stroke="#d29922" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M230 62H270M262 55l8 7-8 7" fill="none" stroke="#3fb950" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<g fill="#a371f7"><circle cx="312" cy="42" r="13"/><path d="M288 86v-5a24 22 0 0 1 48 0v5z"/></g>
+</svg>

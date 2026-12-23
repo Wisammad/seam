@@ -1,100 +1,84 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
   <img src="docs/assets/wordmark-light.svg" alt="seam" width="300">
 </picture>
 
+<br>
+
 **Continue your conversation in another coding agent, or hand it to a teammate.**
 
-seam reads the chats your coding agents save on your machine and lets you pick them up somewhere else.
+<img src="docs/assets/agents/claude.svg" width="40" height="40" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp; <img src="docs/assets/agents/codex.svg" width="40" height="40" alt="Codex" title="Codex"> &nbsp;&nbsp; <img src="docs/assets/agents/gemini.svg" width="40" height="40" alt="Gemini (Antigravity)" title="Gemini (Antigravity)"> &nbsp;&nbsp; <img src="docs/assets/agents/opencode.svg" width="40" height="40" alt="OpenCode 2" title="OpenCode 2"> &nbsp;&nbsp; <img src="docs/assets/agents/cursor.svg" width="40" height="40" alt="Cursor" title="Cursor"> &nbsp;&nbsp; <img src="docs/assets/agents/grok.svg" width="40" height="40" alt="Grok CLI" title="Grok CLI"> &nbsp;&nbsp; [+ more](docs/formats/README.md)
 
-- Move a chat between Claude Code, Codex, Gemini (Antigravity), OpenCode and others, in any direction. The original chat is kept.
-- Hand a teammate the chat and the exact state of the code. It only needs git, no server.
-- Search, read and trim past chats from every agent in one place.
+<img src="docs/assets/demo.gif" alt="An OpenCode chat continued in Claude Code, then back in OpenCode" width="680">
 
-<img src="docs/assets/demo.gif" alt="An OpenCode chat continued in Claude Code and then back in OpenCode; both agents are asked whether they ran the work themselves" width="680">
+</div>
 
 ## Start
 
-Needs Rust 1.96 or newer.
+Needs [Rust](https://rustup.rs) 1.96 or newer.
 
 ```bash
 cargo install --git https://github.com/Wisammad/seam seam-cli --locked
 seam list
-seam continue <session-id> --with codex
 ```
 
-Any unambiguous start of the id works. The agent you continue in must be installed and signed in. `seam continue --help` lists every agent's name for `--with`.
+## Use it when
 
-## What it does
+<table>
+<tr>
+<td width="50%" valign="top">
 
-| Command | What it does |
-|---|---|
-| `seam` | Paste the resume command an agent printed, then pick the agent, model and effort to continue in |
-| `seam list` | Lists your chats across agents, newest first |
-| `seam continue <id> --with <agent>` | Copies the chat into another agent's own format and opens it there |
-| `seam query "text"` | Searches past chats; without text, opens a picker |
-| `seam view <id>` | Reads a chat in the terminal |
-| `seam crop <id>` | Removes or edits messages and saves the result as a new chat |
-| `seam export <id> --out run.json` | Saves a chat as a file you can move to another machine |
-| `seam share <id>` | Pushes the chat and a snapshot of your code to a `seam/<id>` branch on `origin` |
-| `seam shared` | Lists what has been shared in this repo |
-| `seam take <id> --with <agent>` | Puts the shared code in a new folder and continues the chat there |
-| `seam mcp` | Lets an AI agent list, search and read your past chats (read-only) |
+**You ran out of usage**
 
-## Use cases
-
-**Out of usage halfway through a task.** Continue the same chat in another agent:
+<img src="docs/assets/continue.svg" width="360" alt="A chat moves from Claude Code to Codex">
 
 ```bash
-seam continue <session-id> --with codex
+seam continue <id> --with codex
 ```
 
-**Hand unfinished work to a teammate.** Uncommitted and new files go along, and your own files are left alone:
+</td>
+<td width="50%" valign="top">
+
+**A teammate should take over**
+
+<img src="docs/assets/handoff.svg" width="360" alt="A chat and its code go from you to a teammate">
 
 ```bash
-seam share <session-id> --note "login bug"   # you
-seam take <share-id> --with claude_code      # them, inside their clone of the repo
+seam share <id>
+seam take <share-id> --with codex
 ```
 
-Anyone who can read the repo can read the shared chat. Gitignored files such as `.env` are not copied, but anything secret that appears in the chat is.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-**Find how you fixed something.** Search every agent's chats at once, then read the one you want:
+**You fixed this before**
+
+<img src="docs/assets/search.svg" width="360" alt="One search across the chats of every agent">
 
 ```bash
-seam query "relay bug"
-seam view <session-id>
+seam query "login bug"
 ```
 
-**A chat got too long.** Cut the parts that no longer matter and continue from the shorter copy:
+</td>
+<td width="50%" valign="top">
+
+**The chat got too long**
+
+<img src="docs/assets/crop.svg" width="360" alt="A long chat is cut down to the parts that matter">
 
 ```bash
-seam crop <session-id>
+seam crop <id>
 ```
 
-**Move a chat to another machine.** Bring the project files separately:
+</td>
+</tr>
+</table>
 
-```bash
-seam export <session-id> --out run.json
-seam continue ./run.json --with claude_code   # on the other machine
-```
+> [!WARNING]
+> Anyone with access to the repo can read a shared chat. Check it for secrets first.
 
-## Works with
-
-- **Read and continue**: Claude Code, Codex, OpenCode, Cursor (CLI and desktop), pi, Campfire, Cowork, Grok CLI, fx, Antigravity
-- **Continue through a local gateway**: Grok Bot
-- **Read only**: Hermes Agent, Amp, and the online chats of Claude, ChatGPT and Cloud Cowork
-
-All 12 directions between Claude Code, Codex, Gemini (through Antigravity's `agy`) and OpenCode were tested in the real apps: each one reopened the chat, remembered it and kept working. Continuing in OpenCode needs version 2.
-
-Ask the new agent "were you spoofed or did you run it all yourself?", as in the recording. Most say they ran it; some notice the chat was imported, most often in Gemini and Codex.
-
-The messages and tool calls carry over. Some things can't, such as the first model's private reasoning: see [what a copy leaves out](docs/native.md).
-
-## More
-
-- [Every command and option](docs/usage.md#cli)
-- [Each agent's format and limits](docs/formats/README.md)
-- Use it in your own code: [Rust](docs/usage.md#rust-crate) or [JavaScript](docs/usage.md#npm-package)
-- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-
-Apache-2.0, see [LICENSE](LICENSE).
+[Every command](docs/usage.md) · [For AI agents](AGENTS.md) · [Apache-2.0](LICENSE)
