@@ -6,7 +6,7 @@ title: 'RFC: '
 
 ## What do you want to do?
 
-<!-- Explain what you want to do with sessions and where txcript falls short today. -->
+<!-- Explain what you want to do with sessions and where seam falls short today. -->
 
 ## Example session workflow
 

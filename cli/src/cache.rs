@@ -5,9 +5,9 @@
 //! extracts every session. That is the right default for a tool with no
 //! install footprint, and too slow for a shell binding that opens the picker
 //! on every keypress of muscle memory. The cache trades a file for that
-//! time: a session whose cursor ([`txcript::local::fingerprints`]) still
+//! time: a session whose cursor ([`seam_lib::local::fingerprints`]) still
 //! matches the cached row is deserialized instead of parsed, which skips the
-//! native-format read and the conversion to [`Common`](txcript::Common) and
+//! native-format read and the conversion to [`Common`](seam_lib::Common) and
 //! pays only a UTF-32 transcode of the lines that survive extraction.
 //!
 //! The cache is disposable. Rows are keyed by the crate version that wrote
@@ -19,11 +19,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use txcript::search::{DocKey, Extracted};
+use seam_lib::search::{DocKey, Extracted};
 
 /// The writer whose rows this cache trusts: the extraction logic lives in
 /// the library, so a new release invalidates everything.
-const WRITER: &str = concat!("txcript-cli ", env!("CARGO_PKG_VERSION"));
+const WRITER: &str = concat!("seam-cli ", env!("CARGO_PKG_VERSION"));
 
 /// An open cache file.
 pub struct Cache {
@@ -222,8 +222,8 @@ fn source_of(key: &DocKey) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use txcript::common::Meta;
-    use txcript::{HarnessId, Transcript};
+    use seam_lib::common::Meta;
+    use seam_lib::{HarnessId, Transcript};
 
     fn doc(id: &str) -> Extracted {
         let meta = Meta {
@@ -273,7 +273,7 @@ mod tests {
         // Forge a foreign writer stamp, as an older or newer release would.
         Connection::open(&path)
             .unwrap()
-            .execute("UPDATE meta SET value = 'txcript-cli 0.0.0'", [])
+            .execute("UPDATE meta SET value = 'seam-cli 0.0.0'", [])
             .unwrap();
         let cache = Cache::open(&path).unwrap();
         assert!(cache.get(a.key(), "1:1").is_none());

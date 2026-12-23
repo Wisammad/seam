@@ -6,11 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{TimeZone, Utc};
-use txcript::common::{Block, Message, Meta, Role};
-use txcript::harness::{
+use seam_lib::common::{Block, Message, Meta, Role};
+use seam_lib::harness::{
     amp, antigravity, campfire, claude_code, codex, cowork, cursor, fx, grok, grok_bot, pi,
 };
-use txcript::{Codec, Common, Store, Transcript};
+use seam_lib::{Codec, Common, Store, Transcript};
 
 fn small_common(id: &str) -> Transcript<Common> {
     let meta = Meta {
@@ -304,7 +304,7 @@ fn cowork_delete_refuses_paths_outside_the_sessions_root() {
 #[cfg(unix)]
 #[test]
 fn discovery_survives_a_symlink_loop() {
-    use txcript::harness::{claude_code, codex, pi};
+    use seam_lib::harness::{claude_code, codex, pi};
 
     // Claude Code: a project dir containing a link back to the projects
     // root, next to one real session. Discovery must terminate and still

@@ -10,12 +10,12 @@ case "$ver" in
   *) echo "::error::not a version: $ver" >&2; exit 1 ;;
 esac
 sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"$ver\"/" Cargo.toml cli/Cargo.toml
-sed -i.bak -E "s/^(txcript = \{ version = )\"[^\"]+\"/\1\"$ver\"/" cli/Cargo.toml
+sed -i.bak -E "s/^(seam-lib = \{ version = )\"[^\"]+\"/\1\"$ver\"/" cli/Cargo.toml
 sed -i.bak -E "s/^(  \"version\": )\"[^\"]+\"/\1\"$ver\"/" package.json
 rm -f Cargo.toml.bak cli/Cargo.toml.bak package.json.bak
 cargo update --workspace --quiet
 for f in Cargo.toml cli/Cargo.toml package.json; do
   grep -q "\"$ver\"" "$f" || { echo "::error::$f did not take version $ver" >&2; exit 1; }
 done
-[ "$(grep -c "\"$ver\"" cli/Cargo.toml)" = 2 ] || { echo "::error::cli/Cargo.toml needs both its version and the txcript pin at $ver" >&2; exit 1; }
+[ "$(grep -c "\"$ver\"" cli/Cargo.toml)" = 2 ] || { echo "::error::cli/Cargo.toml needs both its version and the seam pin at $ver" >&2; exit 1; }
 echo "version $ver set in Cargo.toml, cli/Cargo.toml, package.json, Cargo.lock"

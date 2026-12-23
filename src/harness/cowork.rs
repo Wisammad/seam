@@ -15,7 +15,7 @@
 //! - `local_<id>/.claude/projects/<encoded-cwd>/<cliSessionId>.jsonl` — the
 //!   conversation, in Claude Code's own JSONL (**transcript**). The app
 //!   locates it by `cliSessionId` under any project slug and resumes it with
-//!   the CLI; txcript reuses the `claude_code` codec on it verbatim, so every
+//!   the CLI; seam reuses the `claude_code` codec on it verbatim, so every
 //!   Claude Code record kind, tool, and quirk applies unchanged. Cowork-only
 //!   records (`queue-operation`, `last-prompt`, `attachment`, `ai-title`)
 //!   ride through as [`Record::Other`].
@@ -205,7 +205,7 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession
         cli_session_id: Some(cli_session_id.clone()),
         // Required by the app's record validator; natively the VM/process
         // name. Derived, so conversion stays a pure function of the input.
-        process_name: Some(format!("txcript-{}", &cli_session_id[..8])),
+        process_name: Some(format!("seam-{}", &cli_session_id[..8])),
         cwd: Some(meta.cwd.clone().unwrap_or_default()),
         created_at: Some(created_at.into()),
         last_activity_at: Some(last_activity_at.into()),

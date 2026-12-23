@@ -7,7 +7,7 @@ which people who never open a terminal run Claude on their own files. Under
 the hood it is Claude Code: the app launches the CLI headlessly through the
 Agent SDK, points it at a private config directory per task, and keeps its
 own session record beside it. Nothing about the format is documented;
-txcript's mapping was reverse-engineered from real sessions on this machine
+seam's mapping was reverse-engineered from real sessions on this machine
 (app versions writing CLI 2.1.5 through 2.1.234, January–August 2026) and
 corroborated against the app's own session loader and record validator in
 its bundled JavaScript.
@@ -35,7 +35,7 @@ its bundled JavaScript.
 
 The root is the app's data directory plus `local-agent-mode-sessions`,
 overridable wholesale with `$COWORK_SESSIONS_DIR`. The first two levels are
-the organisation and account UUIDs; txcript recognises an account tree by
+the organisation and account UUIDs; seam recognises an account tree by
 both names parsing as UUIDs, which is what separates it from the app's other
 state at the same level (`skills-plugin/`). Inside an account tree a session
 is a `local_*.json` record plus a same-named directory, in the tree itself
@@ -76,7 +76,7 @@ MCP servers (`mcp__workspace__bash`, `mcp__cowork__present_files`,
 `mcp__*` tool.
 
 Regeneration writes a record with every required field: `processName` is
-synthesised (`txcript-<8 hex>`), `hostLoopMode` is `true` so the app runs the
+synthesised (`seam-<8 hex>`), `hostLoopMode` is `true` so the app runs the
 CLI on the host against `cwd`, `initialMessage` is the first prompt's text,
 and `lastActivityAt` the last message's time. The Claude Code transcript is
 stamped with a `cliSessionId` derived as UUIDv5 of the session id, so the
@@ -95,7 +95,7 @@ same conversation always yields the same files. A session id without the
   Claude Code surface, not Cowork — so `seam continue` ends with
   `open -a Claude`.
 - `audit.jsonl` is a tamper-evident chain keyed through Electron's
-  `safeStorage`; txcript cannot sign entries and does not try. The app
+  `safeStorage`; seam cannot sign entries and does not try. The app
   treats unsigned and absent logs as valid.
 - `to_common` inherits every Claude Code caveat (local-command envelopes,
   non-Anthropic stop reasons, tool-result shapes) and adds none. Subagent

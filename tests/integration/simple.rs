@@ -5,10 +5,10 @@
 //! preservation at every level, and the codec fixpoint through Common.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::simple;
+use seam_lib::{Codec, Common, TextCodec, Transcript};
 use serde_json::{Value, json};
-use txcript::common;
-use txcript::harness::simple;
-use txcript::{Codec, Common, TextCodec, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()

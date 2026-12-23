@@ -1,6 +1,6 @@
 ---
 name: corpus-check
-description: Validate a txcript parsing, discovery, or search change against every real agent session on this machine — old-vs-new parity, no panics, and release-build timings. Use before landing changes to discover(), Store loaders, codecs, or the search index.
+description: Validate a seam parsing, discovery, or search change against every real agent session on this machine — old-vs-new parity, no panics, and release-build timings. Use before landing changes to discover(), Store loaders, codecs, or the search index.
 argument-hint: [what changed, e.g. "discover() fast path" or "index ordering"]
 ---
 

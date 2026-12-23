@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
-  <img src="docs/assets/wordmark-light.svg" alt="seam (a fork of txcript)" width="480">
+  <img src="docs/assets/wordmark-light.svg" alt="seam" width="300">
 </picture>
 
 **Continue your conversation in another coding agent, or hand it to a teammate.**
@@ -11,14 +11,14 @@ seam reads the chats your coding agents save on your machine and lets you pick t
 - Hand a teammate the chat and the exact state of the code. It only needs git, no server.
 - Search, read and trim past chats from every agent in one place.
 
-<img src="docs/assets/demo.gif" alt="An OpenCode session continued in Claude Code" width="680">
+<img src="docs/assets/demo.gif" alt="A Codex chat continued in Claude Code with seam" width="680">
 
 ## Start
 
 Needs Rust 1.96 or newer.
 
 ```bash
-cargo install --git https://github.com/Wisammad/seam txcript-cli --locked
+cargo install --git https://github.com/Wisammad/seam seam-cli --locked
 seam list
 seam continue <session-id> --with codex
 ```
@@ -92,6 +92,5 @@ The messages and tool calls carry over. Some things can't, such as the first mod
 - [Each agent's format and limits](docs/formats/README.md)
 - Use it in your own code: [Rust](docs/usage.md#rust-crate) or [JavaScript](docs/usage.md#npm-package)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-- [Other languages](docs/translations) (translations of the earlier, longer readme)
 
-Started as a fork of [txcript](https://github.com/skillsynchq/txcript) by SkillSync. Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE).

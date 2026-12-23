@@ -6,10 +6,10 @@
 //! string input through, which `opencode import` rejects with "Expected
 //! object ... at `["state"]["input"]`".
 
+use seam_lib::common::{Block, ToolOutput};
+use seam_lib::harness::{claude_code, codex, opencode};
+use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
-use txcript::common::{Block, ToolOutput};
-use txcript::harness::{claude_code, codex, opencode};
-use txcript::{Codec, TextCodec};
 
 // The reader only splits an exec script into canonical calls when it is plain
 // `text(await tools.x(..))` statements; control flow stays a raw `exec` call.
@@ -205,7 +205,7 @@ fn codex_code_mode_failed_script_imports_as_an_error() {
 /// left alone.
 #[test]
 fn opencode_round_trip_restores_codex_freeform_input() {
-    use txcript::common::Tool;
+    use seam_lib::common::Tool;
 
     let common =
         codex::Codex::to_common(&codex::Codex::from_text(&code_mode_session()).unwrap()).unwrap();
@@ -289,7 +289,7 @@ fn a_failed_script_left_whole_stays_failed_through_a_codex_round_trip() {
         ])
         .to_string(),
     );
-    let failed = |common: &txcript::Transcript<txcript::Common>| {
+    let failed = |common: &seam_lib::Transcript<seam_lib::Common>| {
         common
             .body
             .iter()

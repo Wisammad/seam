@@ -4,8 +4,8 @@ Codex is OpenAI's coding-agent CLI (`codex`), an open-source Rust program at
 [github.com/openai/codex](https://github.com/openai/codex). It persists each session as a
 "rollout": a JSONL file the CLI both appends to live and replays on resume. This document is
 derived from the upstream serialization code (open-source code as spec), cross-checked against
-real local sessions and against txcript's parser in `src/harness/codex.rs`, which is the
-authoritative mapping into txcript's Common model.
+real local sessions and against seam's parser in `src/harness/codex.rs`, which is the
+authoritative mapping into seam's Common model.
 
 ```
 ~/.codex/sessions/
@@ -22,12 +22,12 @@ authoritative mapping into txcript's Common model.
 ## On disk
 
 Rollouts live under `~/.codex/sessions`, or `$CODEX_HOME/sessions` when `CODEX_HOME` is set
-(Codex honors the override before its home lookup, and txcript mirrors that in
+(Codex honors the override before its home lookup, and seam mirrors that in
 `CodexStore::default_root`). Files are sharded into dated subdirectories `YYYY/MM/DD` by session
 start time, one file per session, named `rollout-<YYYY-MM-DDThh-mm-ss>-<session-uuid>.jsonl`
 (colons in the timestamp become hyphens for filesystem safety).
 
-txcript's discovery walks the tree recursively for `rollout-*.jsonl` files (symlinked directories
+seam's discovery walks the tree recursively for `rollout-*.jsonl` files (symlinked directories
 are not followed, guarding against cycles; symlinked files still list). A file only counts as a
 session if it contains a `session_meta` line carrying an `id`; discovery parses just those lines
 and skips message payloads entirely. On load, a missing id falls back to the filename's uuid.
@@ -35,7 +35,7 @@ and skips message payloads entirely. On load, a missing id falls back to the fil
 Codex compresses a rollout it hasn't written to for 7 days. It replaces the file in place with
 `rollout-<ts>-<id>.jsonl.zst`, one zstd frame at level 3, and expands it back to `.jsonl` the
 next time the session is resumed. Upstream gates this behind its
-`local_thread_store_compression` feature. With txcript's `codex_zstd` feature, on by default,
+`local_thread_store_compression` feature. With seam's `codex_zstd` feature, on by default,
 discovery lists a compressed rollout and `load` decodes it. Discovery reads only as far as the
 header line, so listing a compressed session costs about what a plain one does. Both forms can be
 on disk for a moment while Codex compresses or expands a session. Codex reads the plain one then,
@@ -65,7 +65,7 @@ Every line shares one envelope — upstream's `RolloutLine`: a `timestamp` (RFC 
 precision, UTC) plus a `RolloutItem` flattened as `type` + `payload` (some versions add an
 `ordinal`). Two logs interleave in one file: `response_item` is the protocol log (the exact items
 the model exchanges) and `event_msg` is the display log (what the TUI renders). Most content
-exists in both; txcript reads primarily from `response_item` and uses `event_msg` for what only
+exists in both; seam reads primarily from `response_item` and uses `event_msg` for what only
 it carries.
 
 | Their name | What it is | Maps to |
@@ -87,7 +87,7 @@ it carries.
 Translation is a single stateful pass, not a per-line map. `turn_context` / `task_started` set the
 current turn; assistant messages inherit that turn's model, and `token_count` + `task_complete`
 backfill usage onto the turn's last assistant text. Tool calls pair with results by `call_id` —
-except web search, where the call often has no `call_id`: txcript matches the `web_search_end`
+except web search, where the call often has no `call_id`: seam matches the `web_search_end`
 event by the serialized `action` object and adopts its id (falling back to a synthetic
 `web_search:N`). Because shell and custom-tool results appear twice — a rich `event_msg` and a
 plain `function_call_output` mirror — the mirror is dropped whenever a canonical result with the

@@ -4,9 +4,9 @@
 //! Common codec fixpoints.
 
 use chrono::{DateTime, Utc};
-use txcript::common;
-use txcript::harness::codex;
-use txcript::{Codec, Common, Store, Transcript};
+use seam_lib::common;
+use seam_lib::harness::codex;
+use seam_lib::{Codec, Common, Store, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -1069,7 +1069,7 @@ fn a_prompt_that_quotes_the_agents_md_heading_is_kept() {
     ]
     .join("\n");
     let common =
-        codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+        codex::Codex::to_common(&seam_lib::TextCodec::from_text(&rollout).unwrap()).unwrap();
     assert_eq!(
         common.body[0].content,
         [common::Block::Text {
@@ -1108,7 +1108,7 @@ fn a_written_prompt_is_followed_by_its_event_and_reads_back() {
     let mut common = sample_common();
     common.body[0].content = vec![common::Block::Text { text: block.into() }];
     let native = codex::Codex::from_common(&common).unwrap();
-    let text = txcript::TextCodec::to_text(&native).unwrap();
+    let text = seam_lib::TextCodec::to_text(&native).unwrap();
     let kinds: Vec<String> = text
         .lines()
         .map(|l| {
@@ -1153,7 +1153,7 @@ fn a_typed_agents_md_block_is_a_prompt_and_an_injected_one_is_not() {
         ]
         .join("\n");
         let common =
-            codex::Codex::to_common(&txcript::TextCodec::from_text(&rollout).unwrap()).unwrap();
+            codex::Codex::to_common(&seam_lib::TextCodec::from_text(&rollout).unwrap()).unwrap();
         assert_eq!(common.body.len(), 1, "{:?}", common.body);
         assert_eq!(common.body[0].timestamp, ts("2026-04-01T00:00:02Z"));
     }

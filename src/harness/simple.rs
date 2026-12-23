@@ -1,4 +1,4 @@
-//! Simple — txcript's own interchange format, a pseudo-harness with no app
+//! Simple — seam's own interchange format, a pseudo-harness with no app
 //! behind it.
 //!
 //! The native format is a single JSON document: session metadata at the top
@@ -20,7 +20,7 @@
 //! array fails to parse.
 //!
 //! There is no [`Store`](crate::Store): a Simple session is a document
-//! handed to txcript directly (a file or stdin at the CLI, text at the WASM
+//! handed to seam directly (a file or stdin at the CLI, text at the WASM
 //! boundary), not something discovered from or written into a managed
 //! location — [`crate::local::write`] refuses the `simple` target
 //! accordingly. The codec itself stays symmetric so library and WASM users

@@ -10,9 +10,9 @@ use std::hint::black_box;
 
 use chrono::DateTime;
 use criterion::{Criterion, criterion_group, criterion_main};
-use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
-use txcript::harness::{claude_code, codex};
-use txcript::{Codec, Common, TextCodec, Transcript, convert};
+use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+use seam_lib::harness::{claude_code, codex};
+use seam_lib::{Codec, Common, TextCodec, Transcript, convert};
 
 /// 50 exchanges of user ask → assistant thinking+text → Edit call → result:
 /// 200 messages, in the shape and size of a real working session.

@@ -54,20 +54,20 @@ sanity() {
   step "clippy (workspace, all targets, all features)" \
     cargo clippy --workspace --all-targets --all-features
   step "clippy (lib, no default features)" \
-    cargo clippy -p txcript --lib --no-default-features
+    cargo clippy -p seam-lib --lib --no-default-features
   step "cargo test --workspace --all-features" \
     cargo test --workspace --all-features
   step "wasm32 check (wasm)" \
-    cargo check -p txcript --lib --target wasm32-unknown-unknown --no-default-features --features wasm
+    cargo check -p seam-lib --lib --target wasm32-unknown-unknown --no-default-features --features wasm
   step "wasm32 check (wasm,search)" \
-    cargo check -p txcript --lib --target wasm32-unknown-unknown --no-default-features --features wasm,search
+    cargo check -p seam-lib --lib --target wasm32-unknown-unknown --no-default-features --features wasm,search
   msrv_check
 }
 
 msrv_check() {
   local msrv stable
   msrv="$(cargo metadata --no-deps --format-version 1 \
-    | jq -r '.packages[] | select(.name == "txcript") | .rust_version')"
+    | jq -r '.packages[] | select(.name == "seam-lib") | .rust_version')"
   stable="$(rustc --version | awk '{print $2}')"
   if rustup run "$msrv" cargo --version >/dev/null 2>&1; then
     step "MSRV ($msrv) cargo check --workspace --all-features" \
@@ -84,7 +84,7 @@ msrv_check() {
 tag_matches_manifests() {
   local tag="$1" cargo_ver npm_ver
   cargo_ver="$(cargo metadata --no-deps --format-version 1 \
-    | jq -r '.packages[] | select(.name == "txcript") | .version')"
+    | jq -r '.packages[] | select(.name == "seam-lib") | .version')"
   npm_ver="$(node -p "require('./package.json').version")"
   echo "tag=$tag Cargo.toml=$cargo_ver package.json=$npm_ver"
   [ "$tag" = "$cargo_ver" ] || { echo "tag $tag != Cargo.toml version $cargo_ver" >&2; return 1; }
@@ -107,8 +107,8 @@ release_gate() {
   if [ -n "$orig_target_dir" ]; then export CARGO_TARGET_DIR="$orig_target_dir"; else unset CARGO_TARGET_DIR; fi
   step "tag $tag is at HEAD" tag_at_head "$sha"
   step "tag $tag matches Cargo.toml and package.json" tag_matches_manifests "${tag#v}"
-  step "cargo publish --dry-run --locked -p txcript" \
-    cargo publish --dry-run --locked -p txcript
+  step "cargo publish --dry-run --locked -p seam-lib" \
+    cargo publish --dry-run --locked -p seam-lib
   step "bun run build (wasm32 + wasm-bindgen)" bun run build
   step "npm publish --dry-run" npm publish --dry-run --access public --ignore-scripts
 }

@@ -4,10 +4,10 @@
 //! extraction.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::claude_code;
+use seam_lib::{Codec, Common, Store, TextCodec, Transcript};
 use serde_json::json;
-use txcript::common;
-use txcript::harness::claude_code;
-use txcript::{Codec, Common, Store, TextCodec, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -550,7 +550,7 @@ fn erase_call_ids(transcript: &Transcript<Common>) -> Vec<common::Message> {
 /// shows the command as itself rather than as a wrapped-up tool name.
 #[test]
 fn slash_commands_and_their_output_are_left_out_of_a_codex_copy() {
-    use txcript::harness::codex::Codex;
+    use seam_lib::harness::codex::Codex;
     let common = envelope_common();
     let native = Codex::from_common(&common).unwrap();
     let text = TextCodec::to_text(&native).unwrap();
@@ -575,7 +575,7 @@ fn slash_commands_and_their_output_are_left_out_of_a_codex_copy() {
 fn commands_render_and_index_as_themselves() {
     let common = envelope_common();
 
-    let rendered = txcript::text::to_text(&common);
+    let rendered = seam_lib::text::to_text(&common);
     assert!(rendered.contains("[tool 1 /release]\n{\"args\":\"patch\"}"));
     // A command with no arguments renders as its label alone.
     assert!(rendered.contains("[tool 3 /clear]\n"));
@@ -589,10 +589,10 @@ fn commands_render_and_index_as_themselves() {
 #[test]
 fn commands_are_searchable_by_name() {
     let common = envelope_common();
-    let hits = txcript::search::search(&common, &txcript::search::Query::substring("/release"));
+    let hits = seam_lib::search::search(&common, &seam_lib::search::Query::substring("/release"));
     assert!(
         hits.iter()
-            .any(|hit| hit.origin == txcript::search::Origin::ToolUse),
+            .any(|hit| hit.origin == seam_lib::search::Origin::ToolUse),
         "the command name should be searchable"
     );
 }

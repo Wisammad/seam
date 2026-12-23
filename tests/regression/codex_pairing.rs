@@ -2,10 +2,10 @@
 
 //! Regressions for Codex call/result pairing when completed IDs are reused.
 
+use seam_lib::common::{Block, Role, Tool, ToolOutput};
+use seam_lib::harness::codex;
+use seam_lib::{Codec, Common, TextCodec, Transcript};
 use serde_json::json;
-use txcript::common::{Block, Role, Tool, ToolOutput};
-use txcript::harness::codex;
-use txcript::{Codec, Common, TextCodec, Transcript};
 
 use super::{meta, msg};
 

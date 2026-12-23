@@ -39,7 +39,7 @@ A session id is any unambiguous prefix of the full id, or the session's exact ti
 - A [Simple](formats/simple.md) document instead of an id — `seam continue ./run.json --with claude_code`, or `my-agent | seam continue - --with claude_code` — brings any agent's transcript in the same way; `--with` is required since a document has no harness of its own.
 - The launch command is per-harness and overridable: set `TRANSCRIPT_<HARNESS>_RESUME_CMD` to a `{id}` template, e.g. `TRANSCRIPT_CODEX_RESUME_CMD="codex resume {id}"`.
 
-`view` in a terminal opens a built-in pager: `u`, `a`, `t`, and `r` hide or show user messages, assistant messages, tool calls, and reasoning; `]` and `[` jump between messages; `/` searches what is shown. Images are drawn inline on terminals that can show them (Ghostty, kitty, WezTerm, Konsole). Set `TXCRIPT_PAGER` to use an external pager instead, or pass `--no-pager` to print the view directly. Piped or redirected, `view` prints the same compact text the MCP server serves. Either way each message is numbered by a `── #N ──` rule, and `#range` selects messages by those printed ordinals, 1-based and inclusive:
+`view` in a terminal opens a built-in pager: `u`, `a`, `t`, and `r` hide or show user messages, assistant messages, tool calls, and reasoning; `]` and `[` jump between messages; `/` searches what is shown. Images are drawn inline on terminals that can show them (Ghostty, kitty, WezTerm, Konsole). Set `SEAM_PAGER` to use an external pager instead, or pass `--no-pager` to print the view directly. Piped or redirected, `view` prints the same compact text the MCP server serves. Either way each message is numbered by a `── #N ──` rule, and `#range` selects messages by those printed ordinals, 1-based and inclusive:
 
 - `abc#7`: message 7 only
 - `abc#5-12`: messages 5 through 12
@@ -98,7 +98,7 @@ Tool output (command output, file contents a tool read, other tool responses) is
 
 In the picker, type to filter, arrows / ctrl-p/n to move, Enter to continue the selection in its own harness (or `--with`), Esc to cancel. Every row shows which kind of content matched: user text, assistant text, thinking, tool use, tool output, or session metadata.
 
-Without a cache, every run re-reads every session. Pass `--cache <path>` (or set `TXCRIPT_CACHE`) to keep a persistent search cache at that path, so `query` and the MCP search tool re-read only the sessions that changed since the last run. The flag is accepted by every subcommand.
+Without a cache, every run re-reads every session. Pass `--cache <path>` (or set `SEAM_CACHE`) to keep a persistent search cache at that path, so `query` and the MCP search tool re-read only the sessions that changed since the last run. The flag is accepted by every subcommand.
 
 ### MCP server
 
@@ -137,11 +137,11 @@ seam completion fish > ~/.config/fish/completions/seam.fish
 
 ```toml
 [dependencies]
-txcript = "0.14"
+seam-lib = { git = "https://github.com/Wisammad/seam" }
 # Codecs only: drops the SQLite-backed stores, the live Claude Chat and
 # ChatGPT sources, search, and reading Codex's compressed rollouts. Every
 # codec stays available.
-# txcript = { version = "0.14", default-features = false }
+# seam-lib = { git = "https://github.com/Wisammad/seam", default-features = false }
 ```
 
 Default features: `opencode` (the SQLite stores: OpenCode, both Cursors, Antigravity), `hermes`, `claude_chat`, `cowork_remote`, `chatgpt`, `search`, and `codex_zstd` (the rollouts Codex compresses to `.jsonl.zst`).
@@ -155,8 +155,8 @@ Three layers, smallest to largest:
 Convert in memory (no filesystem):
 
 ```rust
-use txcript::harness::{claude_code, codex};
-use txcript::{Codec, TextCodec, convert};
+use seam_lib::harness::{claude_code, codex};
+use seam_lib::{Codec, TextCodec, convert};
 
 let claude = claude_code::ClaudeCode::from_text(jsonl_text)?;          // Transcript<ClaudeCode>
 let codex = convert::<claude_code::ClaudeCode, codex::Codex>(&claude)?; // Transcript<Codex>
@@ -166,8 +166,8 @@ let codex_text = codex::Codex::to_text(&codex)?;                       // native
 Or go through disk with a `Store`:
 
 ```rust
-use txcript::harness::{claude_code, codex};
-use txcript::{Store, convert};
+use seam_lib::harness::{claude_code, codex};
+use seam_lib::{Store, convert};
 
 let store = claude_code::ClaudeStore::default_root().expect("home dir");
 let found = store.discover()?;                       // cheap metadata scan
@@ -182,7 +182,7 @@ The canonical model is `Transcript<Common>`: `Meta` + `Vec<Message>`, where a `M
 Crop a canonical transcript in memory without changing the source:
 
 ```rust
-use txcript::{Span, Transcript, Common};
+use seam_lib::{Span, Transcript, Common};
 
 let cropped: Transcript<Common> = common.crop(&Span(4..12))?;
 let spliced: Transcript<Common> = common.crop_to(&[Span(0..2), Span(10..40)])?;
@@ -200,10 +200,10 @@ Slash commands the user ran at the harness (`/release patch`) are canonical too:
 
 ### Search (feature `search`, on by default)
 
-`txcript::search` supports fuzzy (fzf-style syntax) and substring search over transcripts. One-shot search:
+`seam_lib::search` supports fuzzy (fzf-style syntax) and substring search over transcripts. One-shot search:
 
 ```rust
-use txcript::search::{Query, search};
+use seam_lib::search::{Query, search};
 
 let hits = search(&common, &Query::substring("relay bug"));  // or Query::fuzzy for fzf syntax
 for hit in hits {
@@ -216,7 +216,7 @@ for hit in hits {
 For picker-style search, build an `Index` once and query it per keystroke:
 
 ```rust
-use txcript::search::{DocKey, Index, Query};
+use seam_lib::search::{DocKey, Index, Query};
 
 let mut index = Index::new();
 index.insert(DocKey { harness, id }, &common);   // re-insert replaces; caller owns refresh
@@ -227,14 +227,14 @@ An empty pattern returns documents newest-first. Tool outputs are excluded by de
 
 ### Text projection
 
-`txcript::text::to_text(&common)` is the projection behind [`seam view`](#cli): a one-way, token-conscious rendering of `Transcript<Common>` for use as LLM context. It keeps messages, reasoning text, and compact tool calls/results; replay-only payloads (encrypted reasoning, usage accounting, inline image bytes) are omitted. `to_text_fragment(&common, &span)` renders a `Span` of the body, keeping each message's ordinal in the full session.
+`seam_lib::text::to_text(&common)` is the projection behind [`seam view`](#cli): a one-way, token-conscious rendering of `Transcript<Common>` for use as LLM context. It keeps messages, reasoning text, and compact tool calls/results; replay-only payloads (encrypted reasoning, usage accounting, inline image bytes) are omitted. `to_text_fragment(&common, &span)` renders a `Span` of the body, keeping each message's ordinal in the full session.
 
 ## npm package
 
-The npm package ships the codec as prebuilt WASM for Bun and Node. It converts session text in memory; discovering, reading, and writing sessions on disk is the caller's job, so the package has no `Store`.
+The npm package, `seam-lib`, is the codec as WASM for Bun and Node. It is not on npm yet: build it from source, as shown at the end of this section. It converts session text in memory; discovering, reading, and writing sessions on disk is the caller's job, so the package has no `Store`.
 
 ```ts
-import { convert, toCommon, fromCommon, harnesses } from "txcript";
+import { convert, toCommon, fromCommon, harnesses } from "seam-lib";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const input = readFileSync("rollout.jsonl", "utf8");
@@ -254,7 +254,7 @@ Text-in / text-out: `input` is the source harness's native session text and the 
 Search ships too. A query is the JSON form of the crate's `Query`: only `pattern` is required, and `mode` is `"fuzzy"` unless set to `"substring"`:
 
 ```ts
-import { searchTranscript, Searcher } from "txcript";
+import { searchTranscript, Searcher } from "seam-lib";
 
 // one session, one shot: a JSON array of hits
 const hits = JSON.parse(searchTranscript(input, "codex", JSON.stringify({ pattern: "relay bug", mode: "substring" })));
@@ -283,11 +283,11 @@ const matches = JSON.parse(index.query(JSON.stringify({ pattern: "relay bug" }))
 | `simple` | the [Simple](formats/simple.md) interchange JSON document |
 | `cowork` | JSON bundle of the session record, Claude Code transcript, and audit log |
 
-To build the wasm from source instead:
+To build it from source:
 
 ```sh
-git clone https://github.com/skillsynchq/txcript.git
-cd txcript
+git clone https://github.com/Wisammad/seam.git
+cd seam
 bun run setup        # once: wasm target + wasm-bindgen-cli
 bun run build        # produces ./pkg
 ```
@@ -296,9 +296,9 @@ bun run build        # produces ./pkg
 
 ```sh
 cargo test --workspace --all-features               # what CI runs
-cargo test -p txcript --no-default-features         # codecs only: no SQLite or live stores
+cargo test -p seam-lib --no-default-features         # codecs only: no SQLite or live stores
 bun run build && bun examples/convert.ts <file> <from> <to>
 git config core.hooksPath .githooks                 # pre-push runs the CI checks
 ```
 
-The binary lives in its own workspace crate (`cli/`, package `txcript-cli`); the library at the root carries none of its dependencies.
+The binary lives in its own workspace crate (`cli/`, package `seam-cli`); the library at the root carries none of its dependencies.

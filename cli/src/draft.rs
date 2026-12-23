@@ -12,7 +12,7 @@
 //! or thinking section drops that block; a tool call or result is never
 //! dropped, so a call always keeps its result.
 
-use txcript::common::{Block, Message, Tool, ToolOutput};
+use seam_lib::common::{Block, Message, Tool, ToolOutput};
 
 /// The message as the file the editor opens, or `None` when nothing in it
 /// can be edited.
@@ -226,7 +226,7 @@ fn rebuild(block: &Block, section: &str) -> Result<Option<Block>, String> {
 
 #[cfg(test)]
 mod tests {
-    use txcript::common::{ImageSource, Role};
+    use seam_lib::common::{ImageSource, Role};
 
     use super::*;
 

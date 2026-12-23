@@ -1,7 +1,7 @@
 # fx
 
 fx is Vercel's terminal coding agent — the `fx` binary (`fx.sh`), a native Rust
-CLI that runs against Vercel's AI Gateway. txcript's mapping was
+CLI that runs against Vercel's AI Gateway. seam's mapping was
 reverse-engineered from real sessions written by fx 0.0.5 on this machine; fx
 is not open source and publishes no format spec, so the bytes on disk are the
 authority.
@@ -26,7 +26,7 @@ A session is a **directory of plain files**, not a single transcript file. The
 root is `~/.fx/sessions`, overridden by `$FX_HOME` (sessions then live at
 `$FX_HOME/sessions`). Unlike most harnesses there is no per-workspace subdir:
 the session directory sits directly under the root, named by the fx session id
-(`<ms>-<ns>-<16 hex>`). txcript's discovery walks that one level and sniffs a
+(`<ms>-<ns>-<16 hex>`). seam's discovery walks that one level and sniffs a
 session by an `events.jsonl` whose first record is a `session_started` event —
 the sibling `index.json`, `latest/`, and `relationship-migration-index.json`
 are skipped. Resume is by exact id (`fx --resume <id>` / `fx ask --resume

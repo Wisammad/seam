@@ -5,7 +5,7 @@ editor extensions. It is closed source, and its public manual describes
 *threads* — Amp's word for a session — only at the product level: nothing about
 on-disk storage or the thread JSON schema is documented publicly. This document
 is therefore **reverse-engineered**: from real thread files written by the
-local-first-era CLI on this machine, and from txcript's parser
+local-first-era CLI on this machine, and from seam's parser
 (`src/harness/amp.rs`), which is the authoritative mapping.
 
 ```
@@ -24,7 +24,7 @@ local-first-era CLI on this machine, and from txcript's parser
 Threads live as individual JSON files in one flat directory, named
 `<thread-id>.json` where the id is `T-` followed by a UUID-shaped string
 (e.g. `T-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001`). The default root is
-`~/.local/share/amp/threads`; txcript's `AmpStore::default_root` honors
+`~/.local/share/amp/threads`; seam's `AmpStore::default_root` honors
 `AMP_THREADS_DIR` first, then `XDG_DATA_HOME` (`$XDG_DATA_HOME/amp/threads`,
 non-Windows only), then falls back to `~/.local/share/amp/threads`.
 
@@ -33,12 +33,12 @@ file: the `v` key (Amp's revision counter, bumped on every write) doubles as
 the format sniff, so stray JSON that happens to live there is skipped rather
 than fatal, as are unreadable files. A separate `~/.amp/` directory holds
 auxiliary state (per-thread `file-changes/<T-id>/` snapshots, `history.jsonl`,
-credentials) — none of it is transcript data and txcript ignores it.
+credentials) — none of it is transcript data and seam ignores it.
 
 ## Dissection of a transcript
 
 Amp already follows the Anthropic messages convention, so messages map 1:1
-onto txcript's `Common` model with no synthesis or splitting.
+onto seam's `Common` model with no synthesis or splitting.
 
 | Their name | What it is | Maps to |
 |---|---|---|
@@ -103,7 +103,7 @@ A minimal synthetic thread, shaped like the real files:
   server-authoritative: they neither read nor write `threads/` (verified by
   bisection — a file placed there is invisible to `amp threads list`). Only
   era-matched versions (`@sourcegraph/amp` ≤ early 2026) resume these files
-  natively, so txcript refuses to *continue* a session into Amp.
+  natively, so seam refuses to *continue* a session into Amp.
 - **Version drift.** Observed files span CLI `0.0.1768…` (Jan 2026) through
   `0.0.1773…` (Mar 2026) and one `2.1.x` client. Older files lack
   `usage.timestamp`; bookkeeping keys (`meta`, `readAt`, `protocolMessageID`)
@@ -123,7 +123,7 @@ A minimal synthetic thread, shaped like the real files:
 - Amp manual, https://ampcode.com/manual (fetched 2026-08-10): documents
   threads as a product concept only — no storage location, schema, or export
   format is published. This document is reverse-engineered from observed
-  local sessions and the txcript implementation.
+  local sessions and the seam implementation.
 - Authoritative mapping: `src/harness/amp.rs` (module docs list every known
   representational loss) and `tests/integration/amp.rs` (anonymized fixture
   shaped like a real legacy file).

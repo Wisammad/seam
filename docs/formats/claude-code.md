@@ -5,7 +5,7 @@ officially documents *where* sessions are stored, but explicitly declares the re
 format "internal to Claude Code" and subject to change between releases — so this
 document is **reverse-engineered** from observed local sessions, with
 `src/harness/claude_code.rs` as the authoritative mapping. The format is the least
-exotic of the harnesses txcript supports: each conversational line wraps a payload
+exotic of the harnesses seam supports: each conversational line wraps a payload
 already in the Anthropic Messages shape, which is why the Common model (and every
 other harness's codec) is normalized toward it.
 
@@ -36,7 +36,7 @@ is a single JSONL file named `<session-uuid>.jsonl`. A session may also own a si
 directory of the same uuid holding side-files (`subagents/`, `tool-results/`,
 `workflows/`); these are not sessions.
 
-txcript's `ClaudeStore::discover` walks the root recursively collecting `*.jsonl`
+seam's `ClaudeStore::discover` walks the root recursively collecting `*.jsonl`
 files, skipping `subagents` and `tool-results` directories and symlinked directories
 (symlinked files still list). Metadata comes from a shallow scan that never builds
 message payloads; unreadable files are skipped, a missing root yields no sessions,
@@ -67,7 +67,7 @@ everything else is preserved verbatim so a native load/save round-trips byte-los
 | `system` line | Bookkeeping (`turn_duration`, `away_summary`, hook notices…) — except `subtype: "local_command"`, which carries command envelopes on newer CLIs | envelopes → command blocks; rest → `Record::Other` |
 | `attachment`, `file-history-snapshot`, `queue-operation`, `mode`, `last-prompt`, `ai-title`, … | Other bookkeeping line types | `Record::Other` (round-trip only, no Common turn) |
 
-Threading is a `parentUuid` → `uuid` chain rather than file order; txcript reads in
+Threading is a `parentUuid` → `uuid` chain rather than file order; seam reads in
 file order and uses the chain only to pair local-command output to its command.
 Slash-command markup has appeared on `user` lines (older CLIs) and on
 `system`/`local_command` lines (newer), and only a body that is *entirely* envelope
@@ -94,11 +94,11 @@ A synthetic assistant line (real files add more envelope keys — `isSidechain`,
 ## Lineage
 
 A teammate session Claude Code's team feature starts carries `teamName: "session-<first 8 hex
-of the lead's sessionId>"` and `agentName` on every envelope line. txcript resolves the prefix
+of the lead's sessionId>"` and `agentName` on every envelope line. seam resolves the prefix
 to the lead's full session id among every other session `discover` finds (or, on `load`,
 among sibling filenames in the same store) and records it as a Spawn `Meta.lineage`; an
 unresolvable or ambiguous prefix (no session id starts with it, or more than one does) is left
-unresolved rather than guessed at. `/branch` forks set no field at all — txcript doesn't infer
+unresolved rather than guessed at. `/branch` forks set no field at all — seam doesn't infer
 that relation here. `from_common` never writes `teamName`/`agentName` back.
 
 ## Caveats
@@ -110,7 +110,7 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
   `Record::Other`, so native round-trips stay lossless; Common conversion drops them.
 - **Hostile envelope payloads.** The markup has no native quoting, so a payload
   containing `</local-command-stdout>` could truncate or forge an envelope on re-read.
-  txcript writes with a bijective backslash escape (`</tag>` → `<\/tag>`) and unescapes
+  seam writes with a bijective backslash escape (`</tag>` → `<\/tag>`) and unescapes
   on parse; ANSI escapes are stripped from command stdout.
 - **Round-trip lossiness.** Common → native regenerates lines with deterministic
   UUIDv5 entry ids: bookkeeping lines, envelope `extra` keys, and unmodeled block
@@ -137,10 +137,10 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
   records untouched.
 - **Resume anchoring.** A leading `summary` line's `leafUuid` must name a real
   user/assistant line in the file, or Claude Code reports the whole session missing;
-  txcript anchors generated summaries to the last real turn.
+  seam anchors generated summaries to the last real turn.
 - **Artifacts.** Claude Code records a published local file as an `Artifact`
   tool call with `file_path` and `description`, followed by its tool result.
-  txcript maps that pair through Common's artifact block. When a Common
+  seam maps that pair through Common's artifact block. When a Common
   artifact carries inline bytes, the local writer materializes it beneath the
   generated session before producing this native tool shape.
 - **Malformed input.** Invalid JSON lines are skipped; a known-type line whose body
@@ -155,7 +155,7 @@ that relation here. `from_common` never writes `teamName`/`agentName` back.
   (`cleanupPeriodDays`), and states the entry format is internal and version-unstable.
 - No official specification of the record format exists, and Claude Code is closed
   source — no upstream permalink is possible. This document is reverse-engineered
-  from real local sessions (CLI versions 0.144 through 2.1.351) and from txcript's parser.
+  from real local sessions (CLI versions 0.144 through 2.1.351) and from seam's parser.
 - Authoritative mapping: `src/harness/claude_code.rs`, exercised by
   `tests/integration/claude_code.rs`.
 - Last verified: 2026-12-17 for the instructions attachment, 2026-09-26 for the rest, against src/harness/claude_code.rs and real local sessions.

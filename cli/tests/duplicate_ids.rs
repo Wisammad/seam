@@ -75,7 +75,7 @@ impl Env {
             "COWORK_SESSIONS_DIR",
             "AMP_THREADS_DIR",
             "CURSOR_DESKTOP_USER_DIR",
-            "TXCRIPT_GROK_BOT_ROOT",
+            "SEAM_GROK_BOT_ROOT",
         ] {
             cmd.env(var, &empty);
         }

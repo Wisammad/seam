@@ -1,12 +1,12 @@
 # Cursor
 
-Cursor is Anysphere's AI coding product. txcript reads the sessions of its
+Cursor is Anysphere's AI coding product. seam reads the sessions of its
 **CLI agent** (`cursor-agent`, resumed with `agent --resume=<id>`), which keeps
 a resumable chat store per session under `~/.cursor/chats`. This is *not* the
 editor's chat storage — IDE chats live in the app's `state.vscdb` and are
 covered by [cursor-desktop.md](cursor-desktop.md). The format is closed source
 and undocumented; everything in this page is reverse-engineered from real
-local sessions and encoded in txcript's parser. Cursor's SDK docs describe a
+local sessions and encoded in seam's parser. Cursor's SDK docs describe a
 matching *abstract* store (content-addressed "checkpoint" blobs, a
 `rootBlobId` pointer) but publish no schema, table names, or file paths.
 
@@ -29,10 +29,10 @@ The root is `~/.cursor/chats` (`CursorStore::default_root()`); a different root
 can be passed programmatically, but there is no environment override. Layout is
 two directory levels: a workspace bucket named by the lowercase hex MD5 of the
 absolute workspace path, then one directory per session named by its UUID —
-the session id txcript reports. Each session directory holds a `store.db`
+the session id seam reports. Each session directory holds a `store.db`
 SQLite database (two tables, `blobs` and `meta`), a small `meta.json`, and a
 `prompt_history.json`. WAL sidecars (`store.db-wal`/`-shm`) appear while the
-CLI is live; txcript opens the database read-only.
+CLI is live; seam opens the database read-only.
 
 Discovery walks the two levels and keeps every `store.db` that opens and
 parses; broken databases are silently skipped. Timestamps come from
@@ -89,9 +89,9 @@ A synthetic assistant blob, shaped like the real thing:
 ## Caveats
 
 - **The protobuf turn graph is the hard part.** Roughly a quarter of blobs in
-  an observed session are non-JSON graph state. On native load txcript keeps
+  an observed session are non-JSON graph state. On native load seam keeps
   every blob byte-for-byte, so a same-harness round-trip is lossless. Coming
-  *from* Common, the graph must be synthesized: txcript hand-encodes protobuf
+  *from* Common, the graph must be synthesized: seam hand-encodes protobuf
   for shell, read, and edit/write tool steps; other tools degrade to
   plain-text steps. The result resumes in `cursor-agent`, but the graph is an
   approximation, not what Cursor itself would have written.

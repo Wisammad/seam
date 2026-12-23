@@ -1,11 +1,11 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! Behavior of `txcript::search`: cold/hot parity, origin labeling and
+//! Behavior of `seam_lib::search`: cold/hot parity, origin labeling and
 //! filtering, ranking, replacement, and span math.
 
 use chrono::{TimeZone, Utc};
-use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
-use txcript::search::{DocKey, Extracted, Hit, Index, Origin, Query, Scan, search};
-use txcript::{Common, HarnessId, Span, Transcript};
+use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+use seam_lib::search::{DocKey, Extracted, Hit, Index, Origin, Query, Scan, search};
+use seam_lib::{Common, HarnessId, Span, Transcript};
 
 fn meta(id: &str, secs: i64) -> Meta {
     Meta {
@@ -560,7 +560,7 @@ fn query_filter_cwd_path_prefix() {
 /// only when asked.
 fn cli_query(pattern: &str, tool_output: bool) -> Query {
     let mut q = Query::substring(pattern);
-    q.case = txcript::search::Case::Insensitive;
+    q.case = seam_lib::search::Case::Insensitive;
     if tool_output {
         q.origins = Origin::ALL.to_vec();
     }

@@ -71,7 +71,7 @@ impl Harness for Fx {
 /// The event log stays raw JSON (`Vec<Value>`) so native ↔ disk is lossless
 /// without modeling fx's internals; only `history_turn_committed` events are
 /// interpreted by the codec, and everything else passes through untouched.
-/// The `reasoning` sidecar is txcript-private (fx never writes or reads it).
+/// The `reasoning` sidecar is seam-private (fx never writes or reads it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FxSession {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

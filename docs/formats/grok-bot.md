@@ -9,7 +9,7 @@ schema; this document is **reverse-engineered** from observed
 ```
 agent-transcripts/
 └── <agent-uuid>/
-    ├── <agent-uuid>.jsonl .......... append-only conversation (txcript reads this)
+    ├── <agent-uuid>.jsonl .......... append-only conversation (seam reads this)
     └── <agent-uuid>.journal-mode ... tiny sidecar (ignored)
 sand-subagent-<uuid>/ ............... same shape (subagent transcripts)
 
@@ -24,8 +24,8 @@ Session id = agent / directory uuid. Roots:
 
 | Path | Env override | Role |
 |---|---|---|
-| `$HOME/agent-data/agent-transcripts` | `TXCRIPT_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS` | JSONL codec (preferred read/write) |
-| `$HOME/agent-data/agents` | `TXCRIPT_GROK_BOT_AGENTS` | `profile.json` + `store.db` UI ledger |
+| `$HOME/agent-data/agent-transcripts` | `SEAM_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS` | JSONL codec (preferred read/write) |
+| `$HOME/agent-data/agents` | `SEAM_GROK_BOT_AGENTS` | `profile.json` + `store.db` UI ledger |
 
 **Discovery** unions:
 
@@ -44,7 +44,7 @@ title; the transcripts path is preferred as the locator (safe JSONL delete).
 2. Non-empty `agents/<id>/store.db` `transcript_entries` — reconstructed into
    Common via `ui_entries_to_common` (text turns only), then `from_common`.
 3. Local gateway `POST /api/openAgent` with `{id}` (Bearer from
-   `gateway.json` / `TXCRIPT_GROK_BOT_GATEWAY`+`TOKEN`) — same UI ledger shape
+   `gateway.json` / `SEAM_GROK_BOT_GATEWAY`+`TOKEN`) — same UI ledger shape
    as `transcript_entries`. Used when the on-disk ledger is empty (common for
    long-lived temporal bots).
 4. Otherwise a clear error.
@@ -88,12 +88,12 @@ live local gateway and seeds UI history. It never launches a CLI resume
 (`--no-resume` is implied for `grok_bot`).
 
 1. Preflight: `~/agent-data/agents` and `~/agent-data/agent-transcripts` must
-   exist and be writable (or `TXCRIPT_GROK_BOT_AGENTS` /
-   `TXCRIPT_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS`). Missing layout fails
+   exist and be writable (or `SEAM_GROK_BOT_AGENTS` /
+   `SEAM_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS`). Missing layout fails
    cleanly — use `--out <dir>` for JSONL-only export without a live box.
 2. `POST /api/createAgent` with `{name, description, harness: "box"}`
    (Bearer token from `$HOME/agent-data/gateway.json`, or
-   `TXCRIPT_GROK_BOT_GATEWAY` + `TXCRIPT_GROK_BOT_TOKEN`).
+   `SEAM_GROK_BOT_GATEWAY` + `SEAM_GROK_BOT_TOKEN`).
 3. Unlock the new agent's `store.db` by opening another agent.
 4. Write Common text turns into `agents/<id>/store.db` `transcript_entries`.
 5. Write agent-transcripts JSONL for the read path.
@@ -112,8 +112,8 @@ recognizes:
 
 | Key | Effect |
 |---|---|
-| `name` | Agent display name for `createAgent` (else transcript title / `"txcript session"`) |
-| `description` | Agent description (else a fixed txcript default) |
+| `name` | Agent display name for `createAgent` (else transcript title / `"seam session"`) |
+| `description` | Agent description (else a fixed seam default) |
 
 Unknown keys are ignored (forward-compatible for other harnesses).
 

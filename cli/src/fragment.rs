@@ -9,7 +9,7 @@
 //! `view`'s printed `── #N ──` ordinals are minted against, so a ref seen in
 //! one command's output resolves to the same messages everywhere.
 
-use txcript::{Common, Span, Transcript};
+use seam_lib::{Common, Span, Transcript};
 
 /// A parsed `#range` suffix: 1-based inclusive bounds, either end open.
 /// Resolution against a concrete session length happens in [`SpanReq::resolve`].
@@ -141,12 +141,12 @@ pub fn format_spans(spans: &[Span]) -> String {
 pub fn sliced(common: &Transcript<Common>, req: &SpanReq) -> Result<Transcript<Common>, String> {
     let span = req.resolve(common.body.len())?;
     common.crop(&span).map_err(|error| match error {
-        txcript::CropError::SplitToolPair { nearest, .. } => format!(
+        seam_lib::CropError::SplitToolPair { nearest, .. } => format!(
             "range {} cuts a tool call away from its result — nearest valid range is {}",
             format_span(&span),
             format_span(&nearest)
         ),
-        txcript::CropError::InvalidRange { .. } | txcript::CropError::AmbiguousToolId { .. } => {
+        seam_lib::CropError::InvalidRange { .. } | seam_lib::CropError::AmbiguousToolId { .. } => {
             error.to_string()
         }
     })
@@ -155,7 +155,7 @@ pub fn sliced(common: &Transcript<Common>, req: &SpanReq) -> Result<Transcript<C
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, Utc};
-    use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+    use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
 
     use super::*;
 

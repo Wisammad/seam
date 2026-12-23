@@ -638,7 +638,7 @@ fn export_from_messages(meta: &Meta, messages: &[Message]) -> Value {
 
     json!({
         "id": session_id,
-        "source": "txcript",
+        "source": "seam",
         "model": meta.model,
         "started_at": timestamp_seconds(meta.timestamp),
         "cwd": meta.cwd,

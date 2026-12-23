@@ -13,10 +13,10 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router,
     transport::stdio,
 };
+use seam_lib::common::Meta;
+use seam_lib::search::{Found, Hit, Origin};
+use seam_lib::{HarnessId, Span, local, text};
 use serde::{Deserialize, Serialize};
-use txcript::common::Meta;
-use txcript::search::{Found, Hit, Origin};
-use txcript::{HarnessId, Span, local, text};
 
 /// Ceiling on one `read_session` response, in rendered bytes. Reads over it
 /// are refused with ready-made `#range` chunks so a caller never floods its
@@ -409,7 +409,7 @@ impl SessionServer {
 
 fn render_read_session(
     src: &str,
-    common: &txcript::Transcript<txcript::Common>,
+    common: &seam_lib::Transcript<seam_lib::Common>,
     span_req: Option<&crate::fragment::SpanReq>,
 ) -> Result<String, ErrorData> {
     let total = common.body.len();
@@ -442,7 +442,7 @@ fn render_read_session(
 /// caller can request instead.
 fn over_budget(
     src: &str,
-    common: &txcript::Transcript<txcript::Common>,
+    common: &seam_lib::Transcript<seam_lib::Common>,
     span: &Span,
     rendered: usize,
 ) -> String {

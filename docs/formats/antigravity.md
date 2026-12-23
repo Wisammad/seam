@@ -1,6 +1,6 @@
 # Antigravity
 
-Antigravity is Google's agent harness; txcript reads the conversation store of
+Antigravity is Google's agent harness; seam reads the conversation store of
 its terminal surface, the **Antigravity CLI** (`agy`) — not the Antigravity
 IDE. The CLI is closed source: the GitHub repository is a changelog and issue
 tracker with no implementation, and Google's docs describe conversation
@@ -43,7 +43,7 @@ is live. Discovery lists `*.db` files in that directory and opens each
 read-only; files that don't parse as an Antigravity database (older `.pb`
 files, foreign SQLite) are silently skipped. The database is the resume
 carrier — `agy --conversation=<id>` rebuilds context from the steps alone —
-but a missing `brain/<id>/` directory wedges the CLI on resume, so txcript's
+but a missing `brain/<id>/` directory wedges the CLI on resume, so seam's
 `save` always writes both.
 
 ## Dissection of a transcript
@@ -71,7 +71,7 @@ Threading is flat: steps are ordered by `idx`, and tool calls pair with their
 results by call id — the planner step declares the `ChatToolCall`, and the
 step that executed it carries the same call in its `CortexStepMetadata`. Any
 completed step whose metadata holds a tool call becomes that call's result
-message. Native tool names normalize onto txcript's canonical tools
+message. Native tool names normalize onto seam's canonical tools
 (`run_command` → Bash, `view_file` → Read, `write_to_file` → Write,
 `replace_file_content` → Edit); anything else — `list_dir`, `grep_search`,
 MCP tools — passes through as `Tool::Raw`. Metadata extraction prefers the
@@ -79,7 +79,7 @@ MCP tools — passes through as `Tool::Raw`. Metadata extraction prefers the
 the title, the latest checkpoint's summary else the first user message
 truncated to 80 chars.
 
-txcript's *text* form of a session is JSON with every blob hex-encoded — the
+seam's *text* form of a session is JSON with every blob hex-encoded — the
 step below is a real encoding of a user turn (`step_type` 14, done, with a
 timestamp/source metadata envelope and the `CortexStepUserInput` payload in
 field 19):
@@ -107,7 +107,7 @@ field 19):
   message-level presence. Edit/Write results are derived data and come back
   as canonical `{"file": …, "edited"|"created": true}` JSON; assistant-side
   images flatten to placeholder text.
-- **Models are numeric.** Antigravity stores a model enum; txcript surfaces
+- **Models are numeric.** Antigravity stores a model enum; seam surfaces
   `model-<n>` and cannot map foreign model names back on write.
 - **Tolerant protobuf reader.** A corrupt blob yields its readable prefix,
   never an error — hostile or truncated databases degrade to shorter views.
@@ -115,7 +115,7 @@ field 19):
   `conversations/` and the id must be a plain path component before the db,
   its WAL sidecars, and `brain/<id>/` are removed.
 - **Feature-gated store.** Reading/writing the SQLite store requires
-  txcript's `opencode` cargo feature (the shared rusqlite dependency);
+  seam's `opencode` cargo feature (the shared rusqlite dependency);
   without it the codec still converts the JSON text form.
 - The CLI stamps a fixed `WaitMsBeforeAsync: 2000` on every command; any
   other value keeps the call `Tool::Raw` rather than lying on round-trip.

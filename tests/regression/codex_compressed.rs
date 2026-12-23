@@ -2,8 +2,8 @@
 
 //! Regression for the rollouts Codex compresses.
 
-use txcript::Store;
-use txcript::harness::codex;
+use seam_lib::Store;
+use seam_lib::harness::codex;
 
 /// Issue #84. Codex began compressing a rollout it hadn't written to for a
 /// week, in place, to `rollout-….jsonl.zst` (seen with Codex 0.162.1).

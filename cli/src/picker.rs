@@ -7,9 +7,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use inquire::{Select, Text};
+use seam_lib::HarnessId;
+use seam_lib::harness::{claude_code, codex, cursor, opencode};
 use serde::Deserialize;
-use txcript::HarnessId;
-use txcript::harness::{claude_code, codex, cursor, opencode};
 
 use crate::output;
 

@@ -4,12 +4,12 @@
 //! allowing harness-specific grouping and metadata differences.
 
 use chrono::{DateTime, Utc};
-use txcript::common;
-use txcript::harness::{
+use seam_lib::common;
+use seam_lib::harness::{
     amp, antigravity, campfire, claude_code, codex, cowork, cursor, cursor_desktop, fx, grok,
     grok_bot, hermes, opencode, pi, simple,
 };
-use txcript::{Codec, Common, Transcript, convert};
+use seam_lib::{Codec, Common, Transcript, convert};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -121,7 +121,7 @@ fn sample_with_raw_tool(tool_name: &str) -> Transcript<Common> {
                 id: "call_0123456789abcdef01234567".into(),
                 tool: common::Tool::Raw {
                     tool_name: tool_name.into(),
-                    input: serde_json::json!({ "query": "txcript" }),
+                    input: serde_json::json!({ "query": "seam" }),
                 },
             }],
             timestamp: ts("2026-01-02T03:04:07.000Z"),
@@ -315,7 +315,7 @@ fn claude_tools_become_openai_safe_when_moved_to_codex() {
 
         assert_eq!(
             script,
-            Some(format!("text(await tools.{expected}({{query:\"txcript\"}}))\n").as_str()),
+            Some(format!("text(await tools.{expected}({{query:\"seam\"}}))\n").as_str()),
             "source name: {source:?}"
         );
     }

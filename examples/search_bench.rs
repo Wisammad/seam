@@ -1,4 +1,4 @@
-//! Benchmark `txcript::search` against the real sessions on this machine.
+//! Benchmark `seam_lib::search` against the real sessions on this machine.
 //!
 //! ```text
 //! cargo run --release --example search_bench            # index everything, time queries
@@ -10,9 +10,9 @@
 
 use std::time::Instant;
 
-use txcript::harness::{campfire, claude_code, codex, cursor, grok, pi};
-use txcript::search::{DocKey, Index, Origin, Query};
-use txcript::{Codec, Common, HarnessId, Store, Transcript};
+use seam_lib::harness::{campfire, claude_code, codex, cursor, grok, pi};
+use seam_lib::search::{DocKey, Index, Origin, Query};
+use seam_lib::{Codec, Common, HarnessId, Store, Transcript};
 
 fn main() {
     let started = Instant::now();

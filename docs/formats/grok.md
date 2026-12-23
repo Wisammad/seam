@@ -1,12 +1,12 @@
 # Grok
 
 Grok is xAI's official terminal coding agent — the `grok` binary, also branded
-**Grok Build**. This is the CLI txcript parses, not the unaffiliated community
+**Grok Build**. This is the CLI seam parses, not the unaffiliated community
 `superagent-ai/grok-cli`: the disambiguators are the `~/.grok/sessions` store,
 the ACP-style display log, and `"agent_name": "cursor"` in its own session
 metadata (its toolset and harness lineage are Cursor's). xAI open-sourced Grok
 Build in July 2026 under Apache 2.0 (a large Rust workspace at
-`xai-org/grok-build`; issues and external contributions are closed). txcript's
+`xai-org/grok-build`; issues and external contributions are closed). seam's
 mapping was reverse-engineered from real sessions written by grok 0.2.114 on
 this machine; the upstream source now exists as a corroborating spec, and the
 persistence module cited below matches the observed layout.
@@ -31,7 +31,7 @@ A session is a **directory of plain files**, not a single transcript file. The
 root is `~/.grok/sessions`, overridden wholesale by `$GROK_HOME` (sessions then
 live at `$GROK_HOME/sessions`). The first level is the workspace path,
 URL-percent-encoded per byte (RFC 3986 unreserved characters kept); the second
-is a session UUID. txcript's discovery walks exactly those two levels and
+is a session UUID. seam's discovery walks exactly those two levels and
 sniffs a session by the presence of `updates.jsonl` or `chat_history.jsonl` —
 stray files like the project-level `prompt_history.jsonl` and the
 `session_search.sqlite` index at the root are skipped. When `summary.json`
@@ -42,7 +42,7 @@ discovery never opens the logs.
 
 The conversation exists twice: `chat_history.jsonl` is what the model sees on
 continuation, `updates.jsonl` is what `grok --resume` replays on screen.
-txcript reads the conversation from the model log and backfills from the
+seam reads the conversation from the model log and backfills from the
 display log what the model log lacks — timestamps, user images, tool failure
 status, and stop reasons.
 

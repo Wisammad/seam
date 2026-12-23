@@ -9,9 +9,9 @@ use std::hint::black_box;
 
 use chrono::DateTime;
 use criterion::{Criterion, criterion_group, criterion_main};
-use txcript::common::{Block, Message, Meta, Role};
-use txcript::search::{DocKey, Index, Query};
-use txcript::{Common, HarnessId, Transcript};
+use seam_lib::common::{Block, Message, Meta, Role};
+use seam_lib::search::{DocKey, Index, Query};
+use seam_lib::{Common, HarnessId, Transcript};
 
 const SESSIONS: usize = 100;
 const MESSAGES: usize = 200;

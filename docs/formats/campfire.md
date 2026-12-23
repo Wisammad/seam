@@ -7,7 +7,7 @@ can rename the app and its config dot-directory — so Campfire's sessions are
 byte-identical pi v3 JSONL, just written under a Campfire-branded home. This
 doc's provenance is therefore inherited: the **format** is specified by pi's
 open-source code (see [pi.md](pi.md)); the **Campfire-specific bits** — root
-directory and env prefix — are verified against txcript's parser and real
+directory and env prefix — are verified against seam's parser and real
 local sessions.
 
 ```
@@ -41,7 +41,7 @@ example.
 |---|---|---|
 | *everything* | pi v3 session records | exactly as in [pi.md](pi.md) |
 
-In txcript, `Campfire` is a distinct harness marker sharing pi's native
+In seam, `Campfire` is a distinct harness marker sharing pi's native
 `Record` body; its codec and store delegate to the `pub(crate)` helpers in
 `src/harness/pi.rs`.
 
@@ -65,7 +65,7 @@ loads as a Campfire session, and vice versa.
   `packages/coding-agent/src/config.ts` that produces the `.campfire` home
   and `CAMPFIRE_CODING_AGENT_*` env names.
 
-The authoritative txcript mapping is `src/harness/campfire.rs` (a thin
+The authoritative seam mapping is `src/harness/campfire.rs` (a thin
 delegate over `src/harness/pi.rs`).
 
 Last verified: 2026-09-26, against src/harness/campfire.rs and real local

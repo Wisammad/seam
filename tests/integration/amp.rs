@@ -6,10 +6,10 @@
 //! Common.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::amp;
+use seam_lib::{Codec, Common, Store, TextCodec, Transcript};
 use serde_json::json;
-use txcript::common;
-use txcript::harness::amp;
-use txcript::{Codec, Common, Store, TextCodec, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -592,7 +592,7 @@ fn continuing_into_amp_is_refused() {
     let common = sample_common();
     let dir = tempfile::tempdir().unwrap();
     for root in [None, Some(dir.path())] {
-        let err = match txcript::local::write(txcript::HarnessId::Amp, &common, root) {
+        let err = match seam_lib::local::write(seam_lib::HarnessId::Amp, &common, root) {
             Err(e) => e.to_string(),
             Ok(written) => panic!("expected refusal, wrote {}", written.location),
         };

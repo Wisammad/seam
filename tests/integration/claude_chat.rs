@@ -3,10 +3,10 @@
 //! Claude Chat's live response codec. The store's HTTP behavior is exercised
 //! by in-module mock-server tests because its production origin is fixed.
 
+use seam_lib::common;
+use seam_lib::harness::{claude_chat, claude_code};
+use seam_lib::{Codec, Common, HarnessId, TextCodec, Transcript, convert};
 use serde_json::{Value, json};
-use txcript::common;
-use txcript::harness::{claude_chat, claude_code};
-use txcript::{Codec, Common, HarnessId, TextCodec, Transcript, convert};
 
 fn native_fixture() -> Value {
     json!({
@@ -18,7 +18,7 @@ fn native_fixture() -> Value {
         "current_leaf_message_uuid": "44444444-4444-4444-8444-444444444444",
         "has_branches": true,
         "model": "claude-sonnet-4-6",
-        "server_field_txcript_does_not_model": {"keep": true},
+        "server_field_seam_does_not_model": {"keep": true},
         "$txcript_images": {
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": {
                 "type": "base64",
@@ -39,7 +39,7 @@ fn native_fixture() -> Value {
                     "file_type": "image/png",
                     "preview_url": "/api/files/preview"
                 }],
-                "message_field_txcript_does_not_model": [1, 2, 3]
+                "message_field_seam_does_not_model": [1, 2, 3]
             },
             {
                 "uuid": "33333333-3333-4333-8333-333333333333",
@@ -88,12 +88,12 @@ fn text_round_trip_preserves_the_complete_live_response() {
         second
             .body
             .extra
-            .get("server_field_txcript_does_not_model")
+            .get("server_field_seam_does_not_model")
             .unwrap()["keep"],
         true
     );
     assert_eq!(
-        second.body.chat_messages[0]["message_field_txcript_does_not_model"],
+        second.body.chat_messages[0]["message_field_seam_does_not_model"],
         json!([1, 2, 3])
     );
 }
@@ -244,7 +244,8 @@ fn common_artifacts_materialize_into_claude_codes_native_artifact_tool() {
         usage: None,
     });
     let root = tempfile::tempdir().unwrap();
-    let written = txcript::local::write(HarnessId::ClaudeCode, &common, Some(root.path())).unwrap();
+    let written =
+        seam_lib::local::write(HarnessId::ClaudeCode, &common, Some(root.path())).unwrap();
     let text = std::fs::read_to_string(&written.location).unwrap();
 
     assert!(!text.contains("ZG9jeC1ieXRlcw=="));
@@ -281,7 +282,7 @@ fn continuing_into_claude_chat_is_refused() {
     let common = claude_chat::ClaudeChat::to_common(&native()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for root in [None, Some(dir.path())] {
-        let error = match txcript::local::write(HarnessId::ClaudeChat, &common, root) {
+        let error = match seam_lib::local::write(HarnessId::ClaudeChat, &common, root) {
             Err(error) => error.to_string(),
             Ok(written) => panic!("expected refusal, wrote {}", written.location),
         };
@@ -334,11 +335,11 @@ fn a_refused_claude_code_copy_writes_no_artifact_files() {
         usage: None,
     });
     let projects = home.path().join(".claude").join("projects");
-    let opts = txcript::local::WriteOpts {
+    let opts = seam_lib::local::WriteOpts {
         root: Some(&projects),
         metadata: None,
         startup_instructions: true,
     };
-    assert!(txcript::local::write_with(HarnessId::ClaudeCode, &common, opts).is_err());
+    assert!(seam_lib::local::write_with(HarnessId::ClaudeCode, &common, opts).is_err());
     assert!(!projects.exists());
 }

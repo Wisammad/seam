@@ -4,14 +4,14 @@
 //! extraction, codec fixpoints, and format-specific behavior.
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
-use tempfile::TempDir;
-use txcript::common::{
+use seam_lib::common::{
     Block, ImageSource, Message, Meta, Role, StopReason, Tool, ToolOutput, Usage,
 };
-use txcript::harness::claude_code::Record;
-use txcript::harness::cowork::{Cowork, CoworkStore};
-use txcript::{Codec, Store, TextCodec, Transcript};
+use seam_lib::harness::claude_code::Record;
+use seam_lib::harness::cowork::{Cowork, CoworkStore};
+use seam_lib::{Codec, Store, TextCodec, Transcript};
+use serde_json::{Value, json};
+use tempfile::TempDir;
 
 const ORG: &str = "f00cbda9-1bc5-46fe-adb4-ea0be3ce03cb";
 const ACCOUNT: &str = "3f389f6c-c5fe-4c2d-92bf-8f61bfa2bf6c";
@@ -138,7 +138,7 @@ fn transcript_jsonl() -> String {
 }
 
 /// A slice of the Agent SDK stream the app appends to `audit.jsonl`, with
-/// its HMAC chain fields; opaque to txcript, carried verbatim.
+/// its HMAC chain fields; opaque to seam, carried verbatim.
 fn audit_jsonl() -> String {
     [
         json!({"type": "system", "subtype": "init", "cwd": CWD, "session_id": CLI_ID,
@@ -331,7 +331,7 @@ fn to_common_extracts_the_claude_code_conversation() {
 /// A Common transcript at Cowork's native granularity — Claude Code's, with
 /// a `local_` session id and a millisecond start time.
 #[allow(clippy::too_many_lines)]
-fn representable_common() -> Transcript<txcript::Common> {
+fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
         id: SESSION_ID.into(),
         timestamp: ts("2026-07-06T21:10:01.477Z"),
@@ -714,18 +714,18 @@ fn find(path: &std::path::Path, expected: &[u8]) -> bool {
 #[test]
 fn files_survive_simple_and_continuation_to_cowork_and_codex() {
     use base64::Engine;
-    use txcript::harness::simple::Simple;
-    use txcript::{Common, HarnessId};
+    use seam_lib::harness::simple::Simple;
+    use seam_lib::{Common, HarnessId};
     let root = TempDir::new().unwrap();
     let record = write_fixture(root.path());
     let common = Cowork::to_common(&CoworkStore::new(root.path()).load(&record).unwrap()).unwrap();
-    let simple = txcript::convert::<Common, Simple>(&common).unwrap();
+    let simple = seam_lib::convert::<Common, Simple>(&common).unwrap();
     let text = Simple::to_text(&simple).unwrap();
     let recovered = Simple::to_common(&Simple::from_text(&text).unwrap()).unwrap();
     let Block::Artifact { artifact } = &recovered.body[0].content[2] else {
         panic!("missing attachment")
     };
-    let txcript::common::ArtifactSource::Base64 { data, .. } = &artifact.source else {
+    let seam_lib::common::ArtifactSource::Base64 { data, .. } = &artifact.source else {
         panic!("missing bytes")
     };
     let expected = base64::engine::general_purpose::STANDARD
@@ -738,7 +738,7 @@ fn files_survive_simple_and_continuation_to_cowork_and_codex() {
         if target == HarnessId::Cowork {
             std::fs::create_dir_all(dst.path().join(ORG).join(ACCOUNT)).unwrap();
         }
-        let written = txcript::local::write(target, &recovered, Some(dst.path())).unwrap();
+        let written = seam_lib::local::write(target, &recovered, Some(dst.path())).unwrap();
         assert_ne!(written.id, "");
         assert!(
             find(dst.path(), &expected),

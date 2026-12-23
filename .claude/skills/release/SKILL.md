@@ -1,10 +1,10 @@
 ---
 name: release
-description: Cut a txcript release — dispatch the prepare-release workflow, approve the plan, watch the tag publish to crates.io, npm, and GitHub Releases, and verify. Use when asked to release, publish, or ship a new version of txcript.
+description: Cut a seam release — dispatch the prepare-release workflow, approve the plan, watch the tag publish to crates.io, npm, and GitHub Releases, and verify. Use when asked to release, publish, or ship a new version of seam.
 argument-hint: [version]
 ---
 
-# Release txcript
+# Release seam
 
 Releases are cut by two workflows. `prepare-release` computes the version
 from the conventional-commit PR titles merged since the last tag, generates
@@ -41,11 +41,11 @@ change stays a minor bump until 1.0. Preview locally with
 
 ## Verify
 
-- crates.io: `cargo search txcript` or `https://crates.io/api/v1/crates/txcript`.
-- npm: `npm view txcript version`.
+- crates.io: `cargo search seam-lib` or `https://crates.io/api/v1/crates/seam-lib`.
+- npm: `npm view seam-lib version`.
 - Release: `gh release view vX.Y.Z` shows the changelog notes, the package
   links, and ten assets (five archives, five checksums).
-- `cargo binstall --git https://github.com/skillsynchq/txcript txcript-cli`
+- `cargo binstall --git https://github.com/Wisammad/seam seam-cli`
   installs the new binary.
 
 ## When something fails

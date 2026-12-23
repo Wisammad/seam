@@ -77,7 +77,7 @@ impl Env {
             "COWORK_SESSIONS_DIR",
             "AMP_THREADS_DIR",
             "CURSOR_DESKTOP_USER_DIR",
-            "TXCRIPT_GROK_BOT_ROOT",
+            "SEAM_GROK_BOT_ROOT",
         ] {
             cmd.env(var, self.dir("empty"));
         }
@@ -394,7 +394,7 @@ fn a_copy_into_opencode_that_fails_before_import_writes_no_attachments() {
         );
         assert!(!ok, "{out}");
         assert!(out.contains(error), "{out}");
-        assert!(!env.dir("oc").join("txcript-artifacts").exists(), "{out}");
+        assert!(!env.dir("oc").join("seam-artifacts").exists(), "{out}");
     }
 }
 
