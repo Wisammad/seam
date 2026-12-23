@@ -41,7 +41,11 @@ fn docs_and_sources_run_seam() {
         root.join("cli/src"),
         root.join(".claude"),
     ];
-    let mut files = vec![root.join("README.md"), root.join("CONTRIBUTING.md")];
+    let mut files = vec![
+        root.join("README.md"),
+        root.join("AGENTS.md"),
+        root.join("CONTRIBUTING.md"),
+    ];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
