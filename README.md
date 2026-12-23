@@ -7,11 +7,11 @@
 
 seam reads the chats your coding agents save on your machine and lets you pick them up somewhere else.
 
-- Start in Claude Code, carry on in Codex, OpenCode or another agent. The original chat is kept.
+- Move a chat between Claude Code, Codex, Gemini (Antigravity), OpenCode and others, in any direction. The original chat is kept.
 - Hand a teammate the chat and the exact state of the code. It only needs git, no server.
 - Search, read and trim past chats from every agent in one place.
 
-<img src="docs/assets/demo.gif" alt="A Codex chat continued in Claude Code with seam" width="680">
+<img src="docs/assets/demo.gif" alt="An OpenCode chat continued in Claude Code and then back in OpenCode; both agents are asked whether they ran the work themselves" width="680">
 
 ## Start
 
@@ -83,6 +83,10 @@ seam continue ./run.json --with claude_code   # on the other machine
 - **Read and continue**: Claude Code, Codex, OpenCode, Cursor (CLI and desktop), pi, Campfire, Cowork, Grok CLI, fx, Antigravity
 - **Continue through a local gateway**: Grok Bot
 - **Read only**: Hermes Agent, Amp, and the online chats of Claude, ChatGPT and Cloud Cowork
+
+All 12 directions between Claude Code, Codex, Gemini (through Antigravity's `agy`) and OpenCode were tested in the real apps: each one reopened the chat, remembered it and kept working. Continuing in OpenCode needs version 2.
+
+Ask the new agent "were you spoofed or did you run it all yourself?", as in the recording. Most say they ran it; some notice the chat was imported, most often in Gemini and Codex.
 
 The messages and tool calls carry over. Some things can't, such as the first model's private reasoning: see [what a copy leaves out](docs/native.md).
 

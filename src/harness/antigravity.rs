@@ -728,15 +728,8 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
             let command = string_key(obj, "CommandLine")?;
             let workdir = string_key(obj, "Cwd");
             let mut extra = non_display_keys(obj);
-            extra.retain(|k| !matches!(k.as_str(), "CommandLine" | "Cwd"));
-            // The CLI stamps a fixed 2s async threshold on every command; a
-            // non-default value is not representable and stays Raw.
-            if obj
-                .get("WaitMsBeforeAsync")
-                .is_some_and(|v| v == &json!(2000))
-            {
-                extra.retain(|k| k != "WaitMsBeforeAsync");
-            }
+            // How long `agy` waits before backgrounding has no canonical slot.
+            extra.retain(|k| !matches!(k.as_str(), "CommandLine" | "Cwd" | "WaitMsBeforeAsync"));
             let mut input = json!({ "command": command });
             if let Some(workdir) = workdir {
                 input["workdir"] = Value::String(workdir);
@@ -746,12 +739,17 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
                 .then(|| Tool::from_canonical("Bash", input))
         })
         .unwrap_or_else(raw),
-        "view_file" => typed_args(&args, |obj| {
-            let file_path = string_key(obj, "AbsolutePath")?;
+        "view_file" | "read_file" => typed_args(&args, |obj| {
+            let path_key = if name == "read_file" {
+                "Path"
+            } else {
+                "AbsolutePath"
+            };
+            let file_path = string_key(obj, path_key)?;
             let start = uint_key(obj, "StartLine");
             let end = uint_key(obj, "EndLine");
             let mut extra = non_display_keys(obj);
-            extra.retain(|k| !matches!(k.as_str(), "AbsolutePath" | "StartLine" | "EndLine"));
+            extra.retain(|k| k != path_key && !matches!(k.as_str(), "StartLine" | "EndLine"));
             let limit = match (start, end) {
                 (Some(s), Some(e)) if e >= s => Some(e - s + 1),
                 (None, Some(e)) => Some(e),
@@ -792,6 +790,29 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
                     json!({ "file_path": file_path, "content": content }),
                 )
             })
+        })
+        .unwrap_or_else(raw),
+        "write_file" => typed_args(&args, |obj| {
+            let input = json!({
+                "file_path": string_key(obj, "Path")?,
+                "content": string_key(obj, "Content")?,
+            });
+            non_display_keys(obj)
+                .iter()
+                .all(|k| matches!(k.as_str(), "Path" | "Content" | "Overwrite"))
+                .then(|| Tool::from_canonical("Write", input))
+        })
+        .unwrap_or_else(raw),
+        "edit_file" => typed_args(&args, |obj| {
+            let input = json!({
+                "file_path": string_key(obj, "Path")?,
+                "old_string": string_key(obj, "Target")?,
+                "new_string": string_key(obj, "Replacement")?,
+            });
+            non_display_keys(obj)
+                .iter()
+                .all(|k| matches!(k.as_str(), "Path" | "Target" | "Replacement"))
+                .then(|| Tool::from_canonical("Edit", input))
         })
         .unwrap_or_else(raw),
         "replace_file_content" => typed_args(&args, |obj| {
@@ -877,7 +898,7 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
             offset,
             limit,
         } => {
-            let mut args = json!({ "AbsolutePath": file_path });
+            let mut args = json!({ "Path": file_path });
             match (offset, limit) {
                 (Some(start), Some(len)) => {
                     args["StartLine"] = Value::from(*start);
@@ -891,13 +912,13 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
                 }
                 (None, None) => {}
             }
-            ("view_file".to_string(), args)
+            ("read_file".to_string(), args)
         }
         Tool::Write { file_path, content } => (
-            "write_to_file".to_string(),
+            "write_file".to_string(),
             json!({
-                "TargetFile": file_path,
-                "CodeContent": content,
+                "Path": file_path,
+                "Content": content,
                 "Overwrite": true,
             }),
         ),
@@ -907,15 +928,23 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
             new_string,
             replace_all,
         } => {
-            let mut args = json!({
-                "TargetFile": file_path,
-                "TargetContent": old_string,
-                "ReplacementContent": new_string,
-            });
+            // `edit_file` has no replace-all flag; the older tool did.
             if *replace_all {
-                args["AllowMultiple"] = Value::Bool(true);
+                let args = json!({
+                    "TargetFile": file_path,
+                    "TargetContent": old_string,
+                    "ReplacementContent": new_string,
+                    "AllowMultiple": true,
+                });
+                ("replace_file_content".to_string(), args)
+            } else {
+                let args = json!({
+                    "Path": file_path,
+                    "Target": old_string,
+                    "Replacement": new_string,
+                });
+                ("edit_file".to_string(), args)
             }
-            ("replace_file_content".to_string(), args)
         }
         // MultiEdit, Raw and user commands ride the generic carrier under
         // canonical names.
@@ -1340,6 +1369,12 @@ fn planner_step(
 /// native name and argument keys.
 fn chat_tool_call_proto(id: &str, tool: &Tool) -> Vec<u8> {
     let (name, args) = denormalize_tool(tool);
+    // `agy` refuses to resume a conversation whose arguments are not an object.
+    let args = if args.is_object() {
+        args
+    } else {
+        json!({ "input": args })
+    };
     let mut out = Vec::new();
     pb_string(&mut out, 1, id);
     pb_string(&mut out, 2, &name);

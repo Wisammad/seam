@@ -72,8 +72,10 @@ results by call id — the planner step declares the `ChatToolCall`, and the
 step that executed it carries the same call in its `CortexStepMetadata`. Any
 completed step whose metadata holds a tool call becomes that call's result
 message. Native tool names normalize onto seam's canonical tools
-(`run_command` → Bash, `view_file` → Read, `write_to_file` → Write,
-`replace_file_content` → Edit); anything else — `list_dir`, `grep_search`,
+(`run_command` → Bash, `read_file` → Read, `write_file` → Write, `edit_file` →
+Edit, and the names before 1.6: `view_file`, `write_to_file`,
+`replace_file_content`); seam writes the current names, except a replace-all
+edit, which only the old tool can express. Anything else — `list_dir`, `grep_search`,
 MCP tools — passes through as `Tool::Raw`. Metadata extraction prefers the
 "main" trajectory blob, falling back to the earliest step timestamp and, for
 the title, the latest checkpoint's summary else the first user message
@@ -97,7 +99,8 @@ field 19):
 ## Caveats
 
 - **Reverse-engineered; expect drift.** Field numbers come from descriptors
-  in the `agy` 1.0.16 binary and sessions observed 2026-08. New step types
+  in the `agy` 1.0.16 binary and sessions observed 2026-08; tool names were
+  rechecked against `agy` 1.6.2 on 2026-12-23. New step types
   decode as empty results rather than dropped records; unknown enum values
   survive as `stop-<n>` / `model-<n>` strings.
 - **Blob-level losslessness only.** Every table row round-trips
@@ -117,8 +120,11 @@ field 19):
 - **Feature-gated store.** Reading/writing the SQLite store requires
   seam's `opencode` cargo feature (the shared rusqlite dependency);
   without it the codec still converts the JSON text form.
-- The CLI stamps a fixed `WaitMsBeforeAsync: 2000` on every command; any
-  other value keeps the call `Tool::Raw` rather than lying on round-trip.
+- `WaitMsBeforeAsync` (how long the CLI waits before backgrounding a command)
+  is dropped on read; seam writes 2000.
+- `agy` refuses to resume a conversation holding a call whose arguments are not
+  a JSON object, so a text input (a Codex script) is written as
+  `{"input": <text>}`.
 
 ## References
 
@@ -133,4 +139,4 @@ from observed `agy` 1.0.16 sessions and the binary's embedded descriptors.
 The authoritative mapping is `src/harness/antigravity.rs`, exercised by
 `tests/integration/antigravity.rs`.
 
-Last verified: 2026-08-10, against src/harness/antigravity.rs and real local sessions.
+Last verified: 2026-12-23 (`agy` 1.6.2), against src/harness/antigravity.rs and real local sessions.

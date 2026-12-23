@@ -24,6 +24,10 @@ linger beside it and is then ignored):
                              their columns, not in `data`)
 ```
 
+Newer 2.x databases (seen in 2.6.7) keep an assistant's `content` in
+`session_part` rows (`message_id`, `ordinal`, `data`) and leave the message's
+own `content` empty. Parts are read in `ordinal` order, then any inline content.
+
 `type` is `user`, `assistant`, `idle`, `agent-switched`, `model-switched`,
 `location-switched`, `synthetic`, `system`, `skill`, `shell`, `compaction`.
 Messages are read in `seq` order. Only `user` (`text`, `files`) and
@@ -212,7 +216,7 @@ column. `from_common` never writes it.
 - Legacy JSON `storage/` tree and its migration:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/opencode/src/storage/storage.ts>
 
-Last verified: 2026-12-17 (OpenCode 2.1.4), against src/harness/opencode.rs and real local
+Last verified: 2026-12-23 (OpenCode 2.6.7), against src/harness/opencode.rs and real local
 sessions. The authoritative mapping is `src/harness/opencode.rs` (codec,
 tool-name normalization, SQLite store) with `tests/integration/opencode.rs`
 as executable shape examples.

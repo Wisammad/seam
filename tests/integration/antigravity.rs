@@ -691,6 +691,90 @@ fn free_form_edit_results_survive_via_the_generic_carrier() {
 }
 
 #[test]
+fn current_tool_names_map_to_typed_tools() {
+    let typed = |name: &str, args: &str| {
+        let mut planner = Vec::new();
+        pb_bytes(&mut planner, 7, &chat_tool_call("c1", name, args));
+        let step = step_row(
+            0,
+            15,
+            3,
+            step_metadata(ts("2026-12-23T01:00:00Z"), 2, None, false),
+            20,
+            &planner,
+        );
+        let body = antigravity::AntigravityDb {
+            steps: vec![step],
+            ..empty_db()
+        };
+        let text = serde_json::to_string(&body).unwrap();
+        let native = antigravity::Antigravity::from_text(&text).unwrap();
+        let common = antigravity::Antigravity::to_common(&native).unwrap();
+        match &common.body[0].content[0] {
+            common::Block::ToolUse { tool, .. } => tool.to_canonical(),
+            other => panic!("expected ToolUse, got {other:?}"),
+        }
+    };
+    let expect = |name: &str, input| (name.to_string(), input);
+    assert_eq!(
+        typed("read_file", r#"{"Path":"/a","StartLine":2,"EndLine":3}"#),
+        expect("Read", json!({"file_path": "/a", "offset": 2, "limit": 2}))
+    );
+    assert_eq!(
+        typed(
+            "write_file",
+            r#"{"Path":"/a","Content":"x","Overwrite":true}"#
+        ),
+        expect("Write", json!({"file_path": "/a", "content": "x"}))
+    );
+    assert_eq!(
+        typed(
+            "edit_file",
+            r#"{"Path":"/a","Target":"x","Replacement":"y"}"#
+        ),
+        expect(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "y"})
+        )
+    );
+    assert_eq!(
+        typed(
+            "run_command",
+            r#"{"CommandLine":"ls","WaitMsBeforeAsync":5000,"toolSummary":"List"}"#
+        ),
+        expect("Bash", json!({"command": "ls"}))
+    );
+    assert_eq!(
+        typed("write_file", r#"{"Path":"/a","Content":"x","Append":true}"#).0,
+        "write_file"
+    );
+}
+
+#[test]
+fn text_tool_input_is_written_as_an_object() {
+    let mut transcript = fixpoint_common();
+    transcript.body.last_mut().unwrap().content = vec![common::Block::ToolUse {
+        id: "call-script".into(),
+        tool: common::Tool::Raw {
+            tool_name: "exec".into(),
+            input: json!("text(1)"),
+        },
+    }];
+    let native = antigravity::Antigravity::from_common(&transcript).unwrap();
+    let round = antigravity::Antigravity::to_common(&native).unwrap();
+    let common::Block::ToolUse { tool, .. } = &round.body.last().unwrap().content[0] else {
+        panic!("expected the call");
+    };
+    assert_eq!(
+        *tool,
+        common::Tool::Raw {
+            tool_name: "exec".into(),
+            input: json!({"input": "text(1)"}),
+        }
+    );
+}
+
+#[test]
 fn from_common_is_deterministic() {
     let common = fixpoint_common();
     let a = antigravity::Antigravity::from_common(&common).unwrap();
