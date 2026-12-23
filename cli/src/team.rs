@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use txcript::{Common, HarnessId, Transcript};
+use seam_lib::{Common, HarnessId, Transcript};
 
 use crate::{
     document_to_common, export, fresh_identity, launch_via, strip_verbatim_prefix, style,

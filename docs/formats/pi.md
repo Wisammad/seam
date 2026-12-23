@@ -6,7 +6,7 @@ pi is Mario Zechner's open-source coding agent, developed in the pi monorepo
 The upstream repo ships both the code that writes sessions and an explicit
 format document, so this doc's provenance is **open-source code as spec**:
 everything below is drawn from the upstream source and its
-`session-format.md`, cross-checked against real local sessions and txcript's
+`session-format.md`, cross-checked against real local sessions and seam's
 parser in `src/harness/pi.rs`.
 
 ```
@@ -38,7 +38,7 @@ is a single JSONL file named `<timestamp>_<session-uuid>.jsonl`, where the
 timestamp is the session's ISO-8601 start time with `:` and `.` replaced by
 `-`. pi appends a line per event; there is no sidecar state.
 
-txcript's discovery (`PiStore::discover`) walks the root recursively for
+seam's discovery (`PiStore::discover`) walks the root recursively for
 `*.jsonl` (skipping symlinked directories to avoid cycles) and accepts a file
 only if its first parsable line is a `session` header. Discovery parses just
 the meta-bearing line types — `session`, `model_change`, `session_info` —
@@ -65,7 +65,7 @@ under a `message` payload whose `role` discriminates further.
 | `thinking_level_change`, `compaction`, `branch_summary`, `label`, `custom` | Bookkeeping: reasoning level, context compaction, abandoned-branch summaries, bookmarks, extension state | `Record::Other` — preserved verbatim, no conversational turn |
 
 Threading: entries chain leaf-ward via `id`/`parentId`; pi uses the tree for
-in-place branching and context rebuilding. txcript reads records in file
+in-place branching and context rebuilding. seam reads records in file
 order, which is correct for the common single-branch session. Tool calls
 pair with results by `toolCallId`. Tool names normalize both ways: `bash` ↔
 `Bash`, `read`/`write` ↔ `Read`/`Write` (`path` ↔ `file_path`), `edit` ↔
@@ -93,7 +93,7 @@ A synthetic assistant line, shaped like the real thing:
 ## Lineage
 
 `/fork` and `/clone` write the header's `parentSession`: an absolute path to the parent
-session's own `.jsonl` file, not its id. txcript resolves that path to the parent's `Meta.id`
+session's own `.jsonl` file, not its id. seam resolves that path to the parent's `Meta.id`
 — reading only the parent's header line, not its whole body — the same way it derives any
 session's id: the header's own `id`, falling back to the filename when that's empty. The result
 is a Fork `Meta.lineage`, filled at discovery time as well as on load. Campfire is the identical
@@ -102,13 +102,13 @@ out is not implemented yet — `from_common` never emits it.
 
 ## Caveats
 
-- **Branches flatten.** txcript does not walk the `id`/`parentId` tree; a
+- **Branches flatten.** seam does not walk the `id`/`parentId` tree; a
   session with in-place branches replays all branches in file order.
-  Likewise `compaction` entries are preserved but not applied, so txcript
+  Likewise `compaction` entries are preserved but not applied, so seam
   shows the full pre-compaction history rather than pi's rebuilt context.
 - **Version drift.** The format is at `version: 3` (v1 was linear, v2 added
   the tree, v3 unified message roles). pi migrates old files on load;
-  txcript targets v3 and keeps unknown shapes as `Record::Other`.
+  seam targets v3 and keeps unknown shapes as `Record::Other`.
 - **Native round-trip is lossless; Common is not.** Every line — including
   bookkeeping — survives native load/save byte-for-byte in meaning. Going
   through Common drops what pi can't express (assistant images, user
@@ -123,7 +123,7 @@ out is not implemented yet — `from_common` never emits it.
 - **bashExecution honors pi's context rule**: runs flagged
   `excludeFromContext` (pi's `!!` prefix) produce no turn.
 - **Two timestamps per line.** The envelope carries ISO-8601, the message
-  payload an epoch-millis `timestamp`; txcript reads the envelope and falls
+  payload an epoch-millis `timestamp`; seam reads the envelope and falls
   back to the session's start time.
 - **Hostile input**: non-JSON lines are skipped; a known-tag line that fails
   its schema is kept whole as `Record::Other`; the session id is validated
@@ -136,7 +136,7 @@ out is not implemented yet — `from_common` never emits it.
 - Env/dir resolution and branding indirection: <https://github.com/earendil-works/pi/blob/cd6852a123f2c0cc646a41a2a52f3711a603b822/packages/coding-agent/src/config.ts>
 - Append-only JSONL writer: <https://github.com/earendil-works/pi/blob/cd6852a123f2c0cc646a41a2a52f3711a603b822/packages/agent/src/harness/session/jsonl/storage.ts>
 
-The authoritative txcript mapping is `src/harness/pi.rs`, exercised by
+The authoritative seam mapping is `src/harness/pi.rs`, exercised by
 `tests/integration/pi.rs` (store fidelity, discovery, tool normalization,
 codec fixpoint).
 

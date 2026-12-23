@@ -771,7 +771,7 @@ pub fn write_with(
             || required(store).map(default_dir),
             |dir| Ok(dir.to_path_buf()),
         )?;
-        let prepared = materialize_artifacts(common, &dir.join("txcript-artifacts"))?;
+        let prepared = materialize_artifacts(common, &dir.join("seam-artifacts"))?;
         let store = make(dir);
         let native = <S::H as Codec>::from_common(&prepared)?;
         let saved = store.save(&native)?;
@@ -840,7 +840,7 @@ pub fn write_with(
         HarnessId::GrokBot => {
             if let Some(dir) = root {
                 let store = grok_bot::GrokBotStore::new(dir);
-                let prepared = materialize_artifacts(common, &dir.join("txcript-artifacts"))?;
+                let prepared = materialize_artifacts(common, &dir.join("seam-artifacts"))?;
                 let native = grok_bot::GrokBot::from_common(&prepared)?;
                 let saved = store.save(&native)?;
                 Ok(Written {
@@ -849,7 +849,7 @@ pub fn write_with(
                 })
             } else {
                 let store = required(grok_bot::GrokBotStore::default_root())?;
-                let prepared = materialize_artifacts(common, &store.root.join("txcript-artifacts"))?;
+                let prepared = materialize_artifacts(common, &store.root.join("seam-artifacts"))?;
                 let saved = grok_bot::mint_with_history(&prepared, opts.metadata)?;
                 Ok(Written {
                     id: saved.id,
@@ -864,7 +864,7 @@ pub fn write_with(
             common,
             |s| s.sessions_dir,
         ),
-        // Hermes's state.db is read-only in txcript and Hermes has no
+        // Hermes's state.db is read-only in seam and Hermes has no
         // session-import command. Sessions convert *from* Hermes, never
         // into it.
         HarnessId::Hermes => Err(Error::Unconvertible {
@@ -903,7 +903,7 @@ pub fn write_with(
             let saved = store.save(&native)?;
             Ok(Written { id: saved.id, location: saved.reference.display().to_string() })
         }
-        // Simple is an interchange *input*: documents are handed to txcript
+        // Simple is an interchange *input*: documents are handed to seam
         // directly (a file, stdin, the WASM text API) rather than managed in
         // a directory of its own, so there is nowhere to write one back to.
         HarnessId::Simple => Err(Error::Unconvertible {
@@ -1077,7 +1077,7 @@ fn write_cursor_desktop(common: &Transcript<Common>, root: Option<&Path>) -> Res
         Some(dir) => cursor_desktop::CursorDesktopStore::new(dir.to_path_buf()),
         None => required(cursor_desktop::CursorDesktopStore::default_root())?,
     };
-    let prepared = materialize_artifacts(common, &store.user_dir.join("txcript-artifacts"))?;
+    let prepared = materialize_artifacts(common, &store.user_dir.join("seam-artifacts"))?;
     let native = cursor_desktop::CursorDesktop::from_common(&prepared)?;
     let saved = store.save(&native)?;
     Ok(Written {
@@ -1111,7 +1111,7 @@ fn write_opencode(
         .db_path
         .parent()
         .ok_or_else(|| artifact_error("OpenCode database has no parent directory"))?;
-    let prepared = materialize_artifacts(common, &parent.join("txcript-artifacts"))?;
+    let prepared = materialize_artifacts(common, &parent.join("seam-artifacts"))?;
     let mut native = opencode::OpenCode::from_common(&prepared)?;
     opencode::stamp_import_model(&mut native, &model)?;
     let saved = store.save(&native)?;
@@ -1151,7 +1151,7 @@ pub fn resume_command(harness: HarnessId, id: &str) -> (String, Vec<String>) {
             | HarnessId::CoworkRemote
             | HarnessId::ChatGpt
             | HarnessId::Simple
-            | HarnessId::GrokBot => ("txcript".into(), Vec::new()),
+            | HarnessId::GrokBot => ("seam".into(), Vec::new()),
             HarnessId::Codex => ("codex".into(), vec!["resume".into(), id]),
             HarnessId::OpenCode => ("opencode".into(), vec!["--session".into(), id]),
             HarnessId::Pi => ("pi".into(), vec!["--session".into(), id]),

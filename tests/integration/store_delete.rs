@@ -3,12 +3,12 @@
 //! delete, discover no longer does — per store, against real backends.
 
 use chrono::{TimeZone, Utc};
-use txcript::common::{Block, Message, Meta, Role};
-use txcript::harness::{amp, antigravity, campfire, claude_code, codex, grok, grok_bot, pi};
-use txcript::{Codec, Common, Store, Transcript};
+use seam_lib::common::{Block, Message, Meta, Role};
+use seam_lib::harness::{amp, antigravity, campfire, claude_code, codex, grok, grok_bot, pi};
+use seam_lib::{Codec, Common, Store, Transcript};
 
 #[cfg(feature = "opencode")]
-use txcript::harness::cursor;
+use seam_lib::harness::cursor;
 
 fn small_common(id: &str) -> Transcript<Common> {
     let meta = Meta {
@@ -229,8 +229,8 @@ fn walk_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// `time_archived` set, and discover stops listing it.
 #[cfg(feature = "opencode")]
 mod opencode_archive {
-    use txcript::Store;
-    use txcript::harness::opencode::OpenCodeStore;
+    use seam_lib::Store;
+    use seam_lib::harness::opencode::OpenCodeStore;
 
     fn seed_db(path: &std::path::Path) -> rusqlite::Connection {
         let conn = rusqlite::Connection::open(path).unwrap_or_else(|e| panic!("open: {e}"));

@@ -1792,7 +1792,7 @@ fn decoded(file: fs::File) -> io::Result<Box<dyn BufRead>> {
 fn decoded(_: fs::File) -> io::Result<Box<dyn BufRead>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "a compressed rollout needs txcript's `codex_zstd` feature",
+        "a compressed rollout needs seam's `codex_zstd` feature",
     ))
 }
 

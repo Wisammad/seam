@@ -3,7 +3,7 @@
 //! The source is a session id or exact title, looked up like `continue`,
 //! with an optional `#range` fragment (see `fragment.rs`). A terminal gets a
 //! readable, colored view in the built-in pager (see `pager.rs`), whose
-//! controls hide roles, tool calls, and reasoning; `TXCRIPT_PAGER` names an
+//! controls hide roles, tool calls, and reasoning; `SEAM_PAGER` names an
 //! external pager command instead, and `--no-pager` writes the view
 //! directly. A pipe or redirect keeps the established compact, colorless text
 //! projection. Both presentations print message numbers, so what you see is
@@ -21,8 +21,8 @@ use std::process::{Command, Stdio};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use txcript::common::{ArtifactSource, Block, ImageSource, Message, Role, ToolOutput};
-use txcript::{Common, HarnessId, Span, Transcript, text};
+use seam_lib::common::{ArtifactSource, Block, ImageSource, Message, Role, ToolOutput};
+use seam_lib::{Common, HarnessId, Span, Transcript, text};
 
 use crate::fragment;
 use crate::graphics;
@@ -88,8 +88,8 @@ pub fn cmd_view(source: &str, from: Option<HarnessId>, no_pager: bool) -> Result
             .map(|()| ExitCode::SUCCESS)
             .map_err(|error| format!("writing stdout: {error}"));
     }
-    let txcript_pager = nonempty_env("TXCRIPT_PAGER");
-    let pager = pager_for(no_pager, txcript_pager.as_deref());
+    let seam_pager = nonempty_env("SEAM_PAGER");
+    let pager = pager_for(no_pager, seam_pager.as_deref());
     let color = std::env::var_os("NO_COLOR").is_none();
     let mut document = Document::new(common, span, color, inline_images(pager));
     let rendered = document
@@ -271,12 +271,12 @@ impl Document {
         self.color
     }
 
-    pub(crate) fn validate_crop_to(&self, spans: &[Span]) -> Result<(), txcript::CropError> {
+    pub(crate) fn validate_crop_to(&self, spans: &[Span]) -> Result<(), seam_lib::CropError> {
         self.common.crop_to(spans).map(|_| ())
     }
 
     /// The complete tool call/result pairs, as message indices.
-    pub(crate) fn tool_pairs(&self) -> Result<Vec<(usize, usize)>, txcript::CropError> {
+    pub(crate) fn tool_pairs(&self) -> Result<Vec<(usize, usize)>, seam_lib::CropError> {
         self.common.tool_pairs()
     }
 
@@ -334,7 +334,7 @@ impl Document {
 }
 
 /// Where a terminal view goes. `PAGER` is deliberately not consulted: the
-/// built-in pager is the product, and `TXCRIPT_PAGER` is the opt-out.
+/// built-in pager is the product, and `SEAM_PAGER` is the opt-out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pager<'a> {
     Direct,
@@ -342,10 +342,10 @@ enum Pager<'a> {
     Builtin,
 }
 
-const fn pager_for(no_pager: bool, txcript_pager: Option<&str>) -> Pager<'_> {
+const fn pager_for(no_pager: bool, seam_pager: Option<&str>) -> Pager<'_> {
     if no_pager {
         Pager::Direct
-    } else if let Some(command) = txcript_pager {
+    } else if let Some(command) = seam_pager {
         Pager::Command(command)
     } else {
         Pager::Builtin
@@ -813,7 +813,7 @@ mod tests {
 
     use chrono::DateTime;
     use clap::Parser as _;
-    use txcript::common::{Block, ImageSource, Message, Meta, Role};
+    use seam_lib::common::{Block, ImageSource, Message, Meta, Role};
 
     use super::*;
 
@@ -884,7 +884,7 @@ mod tests {
     fn images_render_as_placeholders_only_when_the_terminal_draws_them() {
         let mut common = transcript();
         let png = {
-            let image = txcript_png();
+            let image = seam_png();
             BASE64.encode(image)
         };
         common.body[0].content.push(Block::Image {
@@ -928,7 +928,7 @@ mod tests {
         assert!(!compact.contains('\u{10EEEE}'));
     }
 
-    fn txcript_png() -> Vec<u8> {
+    fn seam_png() -> Vec<u8> {
         let image = image::RgbaImage::from_pixel(40, 20, image::Rgba([10, 200, 30, 255]));
         let mut out = io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(image)
@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn no_pager_is_accepted_by_the_view_command() {
         let cli =
-            crate::Cli::try_parse_from(["txcript", "view", "session-123", "--no-pager"]).unwrap();
+            crate::Cli::try_parse_from(["seam", "view", "session-123", "--no-pager"]).unwrap();
         assert!(matches!(
             cli.command,
             crate::Command::Session(crate::SessionCommand::View { no_pager: true, .. })
@@ -991,7 +991,7 @@ mod tests {
                 },
                 Block::ToolUse {
                     id: "call-1".into(),
-                    tool: txcript::common::Tool::Raw {
+                    tool: seam_lib::common::Tool::Raw {
                         tool_name: "shell".into(),
                         input: serde_json::json!({"cmd": "ls"}),
                     },
@@ -1003,7 +1003,7 @@ mod tests {
             role: Role::User,
             content: vec![Block::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: txcript::common::ToolOutput::Text("files".into()),
+                content: seam_lib::common::ToolOutput::Text("files".into()),
                 is_error: false,
             }],
             ..user.clone()

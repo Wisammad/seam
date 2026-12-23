@@ -3,10 +3,10 @@
 //! `ChatGPT`'s live detail-response codec. HTTP behavior is covered by the
 //! harness module's mock server; these tests cover public conversion bounds.
 
+use seam_lib::common::{Block, Role, Tool};
+use seam_lib::harness::chatgpt;
+use seam_lib::{Codec, HarnessId, TextCodec, Transcript};
 use serde_json::{Value, json};
-use txcript::common::{Block, Role, Tool};
-use txcript::harness::chatgpt;
-use txcript::{Codec, HarnessId, TextCodec, Transcript};
 
 fn fixture() -> Value {
     json!({
@@ -61,7 +61,7 @@ fn active_path_maps_chatgpt_tools_and_results() {
         &common.body[2].content[0],
         Block::ToolResult {
             tool_use_id,
-            content: txcript::common::ToolOutput::Json(value),
+            content: seam_lib::common::ToolOutput::Json(value),
             ..
         } if tool_use_id == tool_id && value["found"] == true
     ));
@@ -73,7 +73,7 @@ fn chatgpt_is_source_only_for_every_write_root() {
     assert!(chatgpt::ChatGpt::from_common(&common).is_err());
     let dir = tempfile::tempdir().unwrap();
     for root in [None, Some(dir.path())] {
-        let error = txcript::local::write(HarnessId::ChatGpt, &common, root)
+        let error = seam_lib::local::write(HarnessId::ChatGpt, &common, root)
             .err()
             .unwrap_or_else(|| panic!("ChatGPT write should be refused"));
         assert!(error.to_string().contains("never continued into ChatGPT"));

@@ -1,10 +1,10 @@
 # Claude Chat
 
-Claude Chat conversations live on `claude.ai`, not in a txcript-managed local
+Claude Chat conversations live on `claude.ai`, not in a seam-managed local
 directory. The web API is private and undocumented, so this integration is
 reverse-engineered from Claude's shipped web client, a real signed-in
 conversation, and independent community readers. It is deliberately
-**pull-only**: txcript discovers and loads conversations with GET requests and
+**pull-only**: seam discovers and loads conversations with GET requests and
 never creates, updates, deletes, or resumes one in Claude.
 
 This is separate from Claude's official account data export. V1 does not read
@@ -19,11 +19,11 @@ session automatically:
 seam list --from claude_chat
 ```
 
-`TXCRIPT_CLAUDE_CHAT_ORGANIZATION_UUID` optionally restricts discovery to one
+`SEAM_CLAUDE_CHAT_ORGANIZATION_UUID` optionally restricts discovery to one
 organization. It also bypasses account-wide organization discovery if Claude
 rejects that private endpoint for the Desktop session.
 
-The explicit `--from claude_chat` selection permits txcript to copy Claude
+The explicit `--from claude_chat` selection permits seam to copy Claude
 Desktop's Chromium cookie database to a temporary directory, ask macOS
 Keychain for `Claude Safe Storage`, and decrypt its current Claude cookies.
 Expired Cloudflare state is discarded, and Desktop's `lastActiveOrg` selects
@@ -35,8 +35,8 @@ The temporary copy is removed after credentials are read. Secrets are used only
 in request headers and are never included in errors or debug output.
 
 Environment-supplied credential material is explicitly disabled in V1.
-`TXCRIPT_CLAUDE_CHAT_SESSION_KEY`, `TXCRIPT_CLAUDE_CHAT_CF_BM`, and
-`TXCRIPT_CLAUDE_CHAT_CF_CLEARANCE` are rejected with guidance instead of being
+`SEAM_CLAUDE_CHAT_SESSION_KEY`, `SEAM_CLAUDE_CHAT_CF_BM`, and
+`SEAM_CLAUDE_CHAT_CF_CLEARANCE` are rejected with guidance instead of being
 used or silently ignored. Non-macOS platforms therefore cannot access Claude
 Chat in V1.
 
@@ -63,7 +63,7 @@ TLS, HTTP/2, and header profile because Claude's edge rejects generic HTTP
 clients even when their session cookie is valid. Redirects are disabled so a
 Claude Desktop cookie cannot follow a response to another origin.
 Same-origin image and generated-file bytes are stored inside the native body
-under txcript's `$txcript_images` and `$txcript_files` keys. Images become
+under seam's `$txcript_images` and `$txcript_files` keys. Images become
 base64 Common image blocks; generated files ride through Common on the
 corresponding `local_resource` tool result. External attachment URLs are not
 fetched.
@@ -121,7 +121,7 @@ Common artifact path materializes those bytes under the generated session's
 absolute file path. The base64 payload is not copied into JSONL.
 
 Claude's sandbox endpoint addresses the current file by path, not historical
-artifact UUID. If a conversation presented the same path repeatedly, txcript
+artifact UUID. If a conversation presented the same path repeatedly, seam
 hydrates only the final active-branch presentation rather than assigning the
 current bytes to older revisions.
 
@@ -153,5 +153,5 @@ call.
 - [daymade read-claude-web-conversation](https://github.com/daymade/claude-code-skills/blob/main/daymade-claude-code/read-claude-web-conversation/SKILL.md), which independently records the full-tree and
   `render_all_tools=true` detail request.
 - [glebmish/claude-exporter sandbox-file notes](https://github.com/glebmish/claude-exporter/blob/main/docs/sandbox-files.md), independently grounded against the live `wiggle/list-files` and `wiggle/download-file` GET endpoints.
-- Authoritative txcript mapping: `src/harness/claude_chat.rs` and
+- Authoritative seam mapping: `src/harness/claude_chat.rs` and
   `tests/integration/claude_chat.rs`.

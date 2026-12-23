@@ -63,7 +63,7 @@ fn write_session(root: &Path) {
 }
 
 /// The binary, sandboxed to `root`.
-fn txcript(root: &Path) -> Command {
+fn seam(root: &Path) -> Command {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_seam"));
@@ -73,12 +73,12 @@ fn txcript(root: &Path) -> Command {
         .env("XDG_DATA_HOME", &home)
         .env("CODEX_HOME", home.join("codex"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
-        .env_remove("TXCRIPT_CACHE");
+        .env_remove("SEAM_CACHE");
     cmd
 }
 
 fn query(root: &Path, args: &[&str]) -> String {
-    let out = txcript(root)
+    let out = seam(root)
         .args(["query", NEEDLE, "--from", "claude-code"])
         .args(args)
         .output()
@@ -128,7 +128,7 @@ fn query_tool_output_reads_through_the_search_cache() {
 
 /// Call `search_sessions` over stdio and return its structured result.
 fn mcp_search(root: &Path, arguments: &Value) -> Value {
-    let mut child = txcript(root)
+    let mut child = seam(root)
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

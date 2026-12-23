@@ -1,9 +1,9 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+use seam_lib::common::{Block, Role, ToolOutput};
+use seam_lib::harness::{claude_code::ClaudeCode, fx::Fx};
+use seam_lib::{Codec, TextCodec};
 use serde_json::json;
-use txcript::common::{Block, Role, ToolOutput};
-use txcript::harness::{claude_code::ClaudeCode, fx::Fx};
-use txcript::{Codec, TextCodec};
 
 /// A user message can hold a tool result and text together. The fx writer
 /// took it for a new prompt and read only its text, so the call reached fx

@@ -3,7 +3,7 @@ name: Bug report
 about: Report something that did not work as expected.
 ---
 
-<!-- Report security vulnerabilities privately at https://github.com/skillsynchq/txcript/security/advisories/new. -->
+<!-- Report security vulnerabilities privately at https://github.com/Wisammad/seam/security/advisories/new. -->
 
 ## What happened?
 
@@ -15,6 +15,6 @@ about: Report something that did not work as expected.
 
 ## Versions
 
-- txcript:
+- seam:
 - Agents and their versions:
 - Operating system:

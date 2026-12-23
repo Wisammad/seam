@@ -5,7 +5,7 @@ the category by what the test *proves*, not by what module it touches.
 
 | Category | Where | Run with |
 |---|---|---|
-| Unit | `#[cfg(test)] mod tests` inline in `src/` and `cli/src/` | `cargo test --lib -p txcript -p txcript-cli` |
+| Unit | `#[cfg(test)] mod tests` inline in `src/` and `cli/src/` | `cargo test --lib -p seam-lib -p seam-cli` |
 | Integration | `tests/integration/` | `cargo test --test integration --all-features` |
 | Regression | `tests/regression/` | `cargo test --test regression --all-features` |
 | Benchmarks | `benches/` (criterion) | `cargo bench` |
@@ -71,7 +71,7 @@ can compare across machines.
   clippy::unwrap_used)]`; the production lint set (workspace `Cargo.toml`)
   denies all three.
 - CLI behavior that needs the real binary (id resolution, for one) is tested
-  in `cli/tests/`: the `txcript` binary runs against a synthetic store in a
+  in `cli/tests/`: the `seam` binary runs against a synthetic store in a
   temp dir, with every store environment variable pointed at an empty one.
 - Feature-gated surfaces gate at the module declaration in `main.rs`
   (`search`) or on the test (`opencode` store).

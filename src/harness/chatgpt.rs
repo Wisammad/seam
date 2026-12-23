@@ -522,7 +522,7 @@ mod remote {
         ///
         /// ```compile_fail
         /// #![deny(deprecated)]
-        /// use txcript::harness::chatgpt::ChatGptStore;
+        /// use seam_lib::harness::chatgpt::ChatGptStore;
         /// fn discover(store: &ChatGptStore) {
         ///     let _ = store.discover();
         /// }
@@ -539,7 +539,7 @@ mod remote {
 
         /// Reuse the `ChatGPT` login already managed by Codex.
         ///
-        /// `txcript` only reads `CODEX_HOME/auth.json` (or
+        /// `seam` only reads `CODEX_HOME/auth.json` (or
         /// `~/.codex/auth.json`). It never refreshes or rewrites Codex's
         /// credentials.
         ///
@@ -579,7 +579,7 @@ mod remote {
                 format!("Bearer {}", self.credentials.access_token),
             )];
             headers.push(("chatgpt-account-id", self.credentials.account_id.clone()));
-            headers.push(("originator", "txcript".to_string()));
+            headers.push(("originator", "seam".to_string()));
             headers
         }
 
@@ -756,7 +756,7 @@ mod remote {
             let (sender, receiver) = mpsc::channel::<BrowserRequest>();
             let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
             thread::Builder::new()
-                .name("txcript-chatgpt-http".to_string())
+                .name("seam-chatgpt-http".to_string())
                 .spawn(move || {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -816,7 +816,7 @@ mod remote {
         let mut builder = client
             .get(&spec.url)
             .header(wreq::header::ACCEPT, "application/json")
-            .header("originator", "txcript")
+            .header("originator", "seam")
             .header("sec-fetch-mode", "cors")
             .header("referer", "https://chatgpt.com/");
         for (name, value) in &spec.headers {

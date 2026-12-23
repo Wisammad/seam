@@ -581,7 +581,7 @@ fn meta_from_records(records: &[Value]) -> Meta {
 #[derive(Debug, Clone)]
 pub struct GrokBotStore {
     pub root: PathBuf,
-    /// Live agents directory (`TXCRIPT_GROK_BOT_AGENTS` / `~/agent-data/agents`).
+    /// Live agents directory (`SEAM_GROK_BOT_AGENTS` / `~/agent-data/agents`).
     pub agents: Option<PathBuf>,
 }
 
@@ -602,12 +602,12 @@ impl GrokBotStore {
         self
     }
 
-    /// Resolve `TXCRIPT_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS`, then
+    /// Resolve `SEAM_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS`, then
     /// `$HOME/agent-data/agent-transcripts`. Agents root is resolved from
-    /// `TXCRIPT_GROK_BOT_AGENTS` / `$HOME/agent-data/agents` when present.
+    /// `SEAM_GROK_BOT_AGENTS` / `$HOME/agent-data/agents` when present.
     #[must_use]
     pub fn default_root() -> Option<Self> {
-        std::env::var_os("TXCRIPT_GROK_BOT_ROOT")
+        std::env::var_os("SEAM_GROK_BOT_ROOT")
             .filter(|v| !v.is_empty())
             .or_else(|| std::env::var_os("GROK_BOT_TRANSCRIPTS").filter(|v| !v.is_empty()))
             .map(PathBuf::from)
@@ -1103,7 +1103,7 @@ fn ui_entry_text(content: Option<&Value>) -> Option<String> {
 /// Mint a new Grok Bot agent whose UI transcript matches `common`.
 ///
 /// Requires a reachable local gateway (`$HOME/agent-data/gateway.json` or
-/// `TXCRIPT_GROK_BOT_GATEWAY` / `TXCRIPT_GROK_BOT_TOKEN`) and `SQLite` support
+/// `SEAM_GROK_BOT_GATEWAY` / `SEAM_GROK_BOT_TOKEN`) and `SQLite` support
 /// (the `opencode` or `hermes` feature). Seeds `agents/<id>/store.db`
 /// `transcript_entries`, writes agent-transcripts JSONL, then `openAgent`.
 ///
@@ -1145,7 +1145,7 @@ pub fn open_in_ui(id: &str) -> Result<()> {
         let gateway = Gateway::discover().ok_or_else(|| Error::Unconvertible {
             harness: GrokBot::NAME,
             detail: "no local Grok Bot gateway (expected $HOME/agent-data/gateway.json \
-                     or TXCRIPT_GROK_BOT_GATEWAY + TXCRIPT_GROK_BOT_TOKEN)"
+                     or SEAM_GROK_BOT_GATEWAY + SEAM_GROK_BOT_TOKEN)"
                 .to_string(),
         })?;
         let _ = gateway.open_agent(id)?;
@@ -1169,7 +1169,7 @@ fn mint_with_history_inner(
     let gateway = Gateway::discover().ok_or_else(|| Error::Unconvertible {
         harness: GrokBot::NAME,
         detail: "no local Grok Bot gateway (expected $HOME/agent-data/gateway.json \
-                 or TXCRIPT_GROK_BOT_GATEWAY + TXCRIPT_GROK_BOT_TOKEN)"
+                 or SEAM_GROK_BOT_GATEWAY + SEAM_GROK_BOT_TOKEN)"
             .to_string(),
     })?;
     let agents_root = agents_root().ok_or_else(|| Error::Unconvertible {
@@ -1281,8 +1281,8 @@ pub fn agent_profile_from(
                 .filter(|t| !t.trim().is_empty())
                 .map(|t| t.chars().take(80).collect::<String>())
         })
-        .unwrap_or_else(|| "txcript session".to_string());
-    let description = meta_desc.unwrap_or_else(|| "Continued into Grok Bot by txcript".to_string());
+        .unwrap_or_else(|| "seam session".to_string());
+    let description = meta_desc.unwrap_or_else(|| "Continued into Grok Bot by seam".to_string());
     (name.chars().take(80).collect(), description)
 }
 
@@ -1308,13 +1308,13 @@ pub fn preflight_live_roots(agents: &Path, transcripts: &Path) -> Result<()> {
                 detail: format!(
                     "live grok_bot {label} directory missing at {} — continue into \
                      grok_bot needs a Grok Bot box layout (`~/agent-data/agents` and \
-                     `~/agent-data/agent-transcripts`, or TXCRIPT_GROK_BOT_AGENTS / \
-                     TXCRIPT_GROK_BOT_ROOT). Use --out <dir> for JSONL-only export",
+                     `~/agent-data/agent-transcripts`, or SEAM_GROK_BOT_AGENTS / \
+                     SEAM_GROK_BOT_ROOT). Use --out <dir> for JSONL-only export",
                     path.display()
                 ),
             });
         }
-        let probe = path.join(".txcript-write-probe");
+        let probe = path.join(".seam-write-probe");
         match fs::write(&probe, b"") {
             Ok(()) => {
                 let _ = fs::remove_file(&probe);
@@ -1501,10 +1501,10 @@ fn read_transcript_entries(store_db: &Path) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Resolve `TXCRIPT_GROK_BOT_AGENTS`, then `$HOME/agent-data/agents`.
+/// Resolve `SEAM_GROK_BOT_AGENTS`, then `$HOME/agent-data/agents`.
 #[must_use]
 pub fn agents_root() -> Option<PathBuf> {
-    std::env::var_os("TXCRIPT_GROK_BOT_AGENTS")
+    std::env::var_os("SEAM_GROK_BOT_AGENTS")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| super::home_dir().map(|h| h.join("agent-data").join("agents")))
@@ -1522,8 +1522,8 @@ struct Gateway {
 impl Gateway {
     fn discover() -> Option<Self> {
         if let (Ok(hostport), Ok(token)) = (
-            std::env::var("TXCRIPT_GROK_BOT_GATEWAY"),
-            std::env::var("TXCRIPT_GROK_BOT_TOKEN"),
+            std::env::var("SEAM_GROK_BOT_GATEWAY"),
+            std::env::var("SEAM_GROK_BOT_TOKEN"),
         ) && !hostport.is_empty()
             && !token.is_empty()
         {

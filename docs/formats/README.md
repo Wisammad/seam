@@ -1,6 +1,6 @@
 # Transcript formats
 
-One document per harness, describing the on-disk transcript format txcript
+One document per harness, describing the on-disk transcript format seam
 reads and writes. These are high-level, human-readable companions to the
 parsers — the code in `src/harness/` and the integration tests are the
 authoritative mapping; when a document and the code disagree, the code wins
@@ -14,7 +14,7 @@ Every document follows the same structure:
 2. **On disk** — where sessions live on the computer, how files are named,
    and how discovery finds them.
 3. **Dissection of a transcript** — each part of the format, the name the
-   format itself uses for it, and what txcript translates it to.
+   format itself uses for it, and what seam translates it to.
 4. **Caveats** — quirks, drift, and lossiness.
 5. **References** — citations, and a `Last verified:` date.
 
@@ -56,4 +56,4 @@ than none.
 | [antigravity.md](antigravity.md) | Antigravity (Google) | `src/harness/antigravity.rs` |
 | [pi.md](pi.md) | pi | `src/harness/pi.rs` |
 | [campfire.md](campfire.md) | Campfire (embeds pi) | `src/harness/campfire.rs` |
-| [simple.md](simple.md) | Simple (txcript's own interchange format) | `src/harness/simple.rs` |
+| [simple.md](simple.md) | Simple (seam's own interchange format) | `src/harness/simple.rs` |

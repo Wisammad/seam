@@ -1,4 +1,4 @@
-# Workspace: the txcript lib (this package, at the root) plus the CLI in
+# Workspace: the seam lib (this package, at the root) plus the CLI in
 # cli/. Bin-only dependencies (clap) live in the cli crate so lib consumers
 # never compile them.
 [workspace]
@@ -31,7 +31,7 @@ strip = "symbols"
 overflow-checks = true
 
 [package]
-name = "txcript"
+name = "seam-lib"
 version = "0.14.4"
 edition = "2024"
 # Policy: track the latest stable (kept in lockstep with the CI msrv job),
@@ -39,8 +39,8 @@ edition = "2024"
 rust-version = "1.96"
 description = "Convert coding-agent session transcripts between harness formats."
 license = "Apache-2.0"
-homepage = "https://github.com/skillsynchq/txcript"
-repository = "https://github.com/skillsynchq/txcript"
+homepage = "https://github.com/Wisammad/seam"
+repository = "https://github.com/Wisammad/seam"
 readme = "README.md"
 keywords = ["transcript", "claude", "codex", "agent", "wasm"]
 categories = ["command-line-utilities", "wasm"]
@@ -78,20 +78,20 @@ tempfile = "3.27.0"
 zstd = { version = "0.13.3", default-features = false }
 
 # cdylib for the WASM/C-ABI output; rlib so the cli crate and tests still
-# link it. Library name follows the package: `use txcript::…`, WASM artifact
-# `txcript.wasm`.
+# link it. Library name follows the package: `use seam_lib::…`, WASM artifact
+# `seam_lib.wasm`.
 [lib]
-name = "txcript"
+name = "seam_lib"
 crate-type = ["cdylib", "rlib"]
 
-# The bench imports txcript::search; without this, --no-default-features
+# The bench imports seam_lib::search; without this, --no-default-features
 # builds fail on the example.
 [[example]]
 name = "search_bench"
 required-features = ["search"]
 
 # Criterion benches bring their own main; see tests/README.md for the
-# taxonomy. The search bench needs the feature for txcript::search.
+# taxonomy. The search bench needs the feature for seam_lib::search.
 [[bench]]
 name = "codec"
 harness = false
@@ -140,7 +140,7 @@ chatgpt = [
 # leaves the compressed ones out of discovery; with it, both list and load.
 # zstd is a C library, so the wasm build goes without.
 codex_zstd = ["dep:zstd"]
-# Fuzzy/substring search over transcripts (`txcript::search`). nucleo-matcher
+# Fuzzy/substring search over transcripts (`seam_lib::search`). nucleo-matcher
 # is pure Rust (helix's matcher) and compiles to wasm32; combine with `wasm`
 # to expose the bindings.
 search = ["dep:nucleo-matcher", "dep:memchr"]

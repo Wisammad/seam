@@ -1,19 +1,19 @@
 [package]
-name = "txcript-cli"
+name = "seam-cli"
 version = "0.14.4"
 edition = "2024"
 rust-version = "1.96"
-description = "CLI for listing, searching, and continuing txcript sessions."
+description = "CLI for listing, searching, and continuing seam sessions."
 license = "Apache-2.0"
 repository = "https://github.com/Wisammad/seam"
-# Not published: crates.io ships only the txcript library. Install the CLI
-# from git (`cargo install --git … txcript-cli`) or a local checkout.
+# Not published: crates.io ships only the seam library. Install the CLI
+# from git (`cargo install --git … seam-cli`) or a local checkout.
 publish = false
 
 # The binary keeps the crate-family name. The library exposes the same
 # commands as clap types and a `run_session` entry point.
 [lib]
-name = "txcript_cli"
+name = "seam_cli"
 path = "src/lib.rs"
 
 [[bin]]
@@ -40,7 +40,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 portable-pty = "0.9.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rmcp = { version = "2.2.0", default-features = false, features = ["macros", "server", "transport-io"], optional = true }
-# Bundled SQLite is already in the graph through txcript's stores.
+# Bundled SQLite is already in the graph through seam's stores.
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 schemars = { version = "1.2.1", optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
@@ -50,7 +50,7 @@ terminal_size = "0.4.3"
 toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "1.48.0", features = ["io-std", "macros", "rt"], optional = true }
 tui-term = { version = "0.3.4", default-features = false, features = ["vt100"] }
-txcript = { version = "0.14.4", path = "..", features = ["opencode", "search"] }
+seam-lib = { version = "0.14.4", path = "..", features = ["opencode", "search"] }
 unicode-width = "0.2"
 vt100 = "0.16.2"
 # v7 for codex rollouts, v4 for every other harness — see `fresh_identity`.
@@ -69,7 +69,7 @@ workspace = true
 
 # Prebuilt binaries are attached to every GitHub Release, one archive per
 # target with the executable at the archive root. Install without compiling:
-#   cargo binstall --git https://github.com/Wisammad/seam txcript-cli
+#   cargo binstall --git https://github.com/Wisammad/seam seam-cli
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/seam-{ target }{ archive-suffix }"
 bin-dir = "{ bin }{ binary-ext }"

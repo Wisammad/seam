@@ -5,10 +5,10 @@
 //! and the codec fixpoint through Common.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::pi;
+use seam_lib::{Codec, Common, Store, Transcript};
 use serde_json::json;
-use txcript::common;
-use txcript::harness::pi;
-use txcript::{Codec, Common, Store, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()

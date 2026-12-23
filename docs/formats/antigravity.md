@@ -1,6 +1,6 @@
 # Antigravity
 
-Antigravity is Google's agent harness; txcript reads the conversation store of
+Antigravity is Google's agent harness; seam reads the conversation store of
 its terminal surface, the **Antigravity CLI** (`agy`) — not the Antigravity
 IDE. The CLI is closed source: the GitHub repository is a changelog and issue
 tracker with no implementation, and Google's docs describe conversation
@@ -43,7 +43,7 @@ is live. Discovery lists `*.db` files in that directory and opens each
 read-only; files that don't parse as an Antigravity database (older `.pb`
 files, foreign SQLite) are silently skipped. The database is the resume
 carrier — `agy --conversation=<id>` rebuilds context from the steps alone —
-but a missing `brain/<id>/` directory wedges the CLI on resume, so txcript's
+but a missing `brain/<id>/` directory wedges the CLI on resume, so seam's
 `save` always writes both.
 
 ## Dissection of a transcript
@@ -71,15 +71,17 @@ Threading is flat: steps are ordered by `idx`, and tool calls pair with their
 results by call id — the planner step declares the `ChatToolCall`, and the
 step that executed it carries the same call in its `CortexStepMetadata`. Any
 completed step whose metadata holds a tool call becomes that call's result
-message. Native tool names normalize onto txcript's canonical tools
-(`run_command` → Bash, `view_file` → Read, `write_to_file` → Write,
-`replace_file_content` → Edit); anything else — `list_dir`, `grep_search`,
+message. Native tool names normalize onto seam's canonical tools
+(`run_command` → Bash, `read_file` → Read, `write_file` → Write, `edit_file` →
+Edit, and the names before 1.6: `view_file`, `write_to_file`,
+`replace_file_content`); seam writes the current names, except a replace-all
+edit, which only the old tool can express. Anything else — `list_dir`, `grep_search`,
 MCP tools — passes through as `Tool::Raw`. Metadata extraction prefers the
 "main" trajectory blob, falling back to the earliest step timestamp and, for
 the title, the latest checkpoint's summary else the first user message
 truncated to 80 chars.
 
-txcript's *text* form of a session is JSON with every blob hex-encoded — the
+seam's *text* form of a session is JSON with every blob hex-encoded — the
 step below is a real encoding of a user turn (`step_type` 14, done, with a
 timestamp/source metadata envelope and the `CortexStepUserInput` payload in
 field 19):
@@ -97,7 +99,8 @@ field 19):
 ## Caveats
 
 - **Reverse-engineered; expect drift.** Field numbers come from descriptors
-  in the `agy` 1.0.16 binary and sessions observed 2026-08. New step types
+  in the `agy` 1.0.16 binary and sessions observed 2026-08; tool names were
+  rechecked against `agy` 1.6.2 on 2026-12-23. New step types
   decode as empty results rather than dropped records; unknown enum values
   survive as `stop-<n>` / `model-<n>` strings.
 - **Blob-level losslessness only.** Every table row round-trips
@@ -107,7 +110,7 @@ field 19):
   message-level presence. Edit/Write results are derived data and come back
   as canonical `{"file": …, "edited"|"created": true}` JSON; assistant-side
   images flatten to placeholder text.
-- **Models are numeric.** Antigravity stores a model enum; txcript surfaces
+- **Models are numeric.** Antigravity stores a model enum; seam surfaces
   `model-<n>` and cannot map foreign model names back on write.
 - **Tolerant protobuf reader.** A corrupt blob yields its readable prefix,
   never an error — hostile or truncated databases degrade to shorter views.
@@ -115,10 +118,13 @@ field 19):
   `conversations/` and the id must be a plain path component before the db,
   its WAL sidecars, and `brain/<id>/` are removed.
 - **Feature-gated store.** Reading/writing the SQLite store requires
-  txcript's `opencode` cargo feature (the shared rusqlite dependency);
+  seam's `opencode` cargo feature (the shared rusqlite dependency);
   without it the codec still converts the JSON text form.
-- The CLI stamps a fixed `WaitMsBeforeAsync: 2000` on every command; any
-  other value keeps the call `Tool::Raw` rather than lying on round-trip.
+- `WaitMsBeforeAsync` (how long the CLI waits before backgrounding a command)
+  is dropped on read; seam writes 2000.
+- `agy` refuses to resume a conversation holding a call whose arguments are not
+  a JSON object, so a text input (a Codex script) is written as
+  `{"input": <text>}`.
 
 ## References
 
@@ -133,4 +139,4 @@ from observed `agy` 1.0.16 sessions and the binary's embedded descriptors.
 The authoritative mapping is `src/harness/antigravity.rs`, exercised by
 `tests/integration/antigravity.rs`.
 
-Last verified: 2026-08-10, against src/harness/antigravity.rs and real local sessions.
+Last verified: 2026-12-23 (`agy` 1.6.2), against src/harness/antigravity.rs and real local sessions.

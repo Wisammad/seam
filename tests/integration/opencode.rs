@@ -7,10 +7,10 @@
 //! `SQLite` store has its own feature-gated unit test in the module.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::opencode;
+use seam_lib::{Codec, Common, Transcript};
 use serde_json::json;
-use txcript::common;
-use txcript::harness::opencode;
-use txcript::{Codec, Common, Transcript};
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -42,8 +42,8 @@ fn an_empty_export_keeps_its_version_through_text() {
         },
     ] {
         let native = Transcript::<opencode::OpenCode>::new(meta(), export.clone());
-        let text = txcript::TextCodec::to_text(&native).unwrap();
-        let back: Transcript<opencode::OpenCode> = txcript::TextCodec::from_text(&text).unwrap();
+        let text = seam_lib::TextCodec::to_text(&native).unwrap();
+        let back: Transcript<opencode::OpenCode> = seam_lib::TextCodec::from_text(&text).unwrap();
         assert_eq!(back.body, export);
     }
 }
@@ -671,7 +671,7 @@ fn v2_messages_read_to_common() {
 
 #[test]
 fn text_codec_accepts_both_shapes() {
-    use txcript::TextCodec;
+    use seam_lib::TextCodec;
     let v1 = r#"{"info":{"id":"ses_1"},"messages":[{"info":{"role":"user"},"parts":[]}]}"#;
     let v2 = r#"{"info":{"id":"ses_2","location":{"directory":"/d"}},"messages":[{"id":"msg_1","type":"idle","outcome":"succeeded","time":{"created":1}}]}"#;
     let a = opencode::OpenCode::from_text(v1).unwrap();

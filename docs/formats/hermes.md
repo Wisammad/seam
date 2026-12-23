@@ -4,11 +4,11 @@ Hermes Agent keeps its sessions in a single `SQLite` database,
 `~/.hermes/state.db`, and ships a `hermes sessions export` command that
 emits one JSON object per session. That export object — the session row
 with its message rows nested in a `messages` array — is the harness's
-portable text form; txcript reads the database directly for discovery and
+portable text form; seam reads the database directly for discovery and
 loading, matching the exporter's semantics. Provenance is
 **reverse-engineered**: the format was described from observed sessions and
 Hermes's storage behavior (Hermes CLI, July 2026), cross-checked against
-txcript's parser in `src/harness/hermes.rs`.
+seam's parser in `src/harness/hermes.rs`.
 
 ```
 ~/.hermes/state.db                       ($HERMES_HOME/state.db overrides)
@@ -29,7 +29,7 @@ id`, mirroring the exporter: rewound rows (`active = 0`) are history Hermes
 itself no longer replays, and stay out.
 
 The store is deliberately **read-only** (`SQLITE_OPEN_READ_ONLY`): Hermes
-has no supported session-import API, so txcript converts sessions *from*
+has no supported session-import API, so seam converts sessions *from*
 Hermes but never writes into `state.db`. `save` and `delete` refuse;
 continuing *into* Hermes is refused at the conversion layer with the same
 explanation.
@@ -63,7 +63,7 @@ columns, message columns, and bookkeeping roles survive text round trips.
   have no native message-row slot outside structured content parts.
 - `started_at` missing or malformed parses to the Unix epoch,
   deterministically, rather than the current time — discovery order stays
-  stable for a database txcript cannot fully interpret.
+  stable for a database seam cannot fully interpret.
 - Blob columns (none in the known schema) would surface as
   `{"$blob_hex": …}` values.
 

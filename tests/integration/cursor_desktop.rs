@@ -8,15 +8,15 @@
 //! Integration tests for the Cursor desktop (`state.vscdb`) harness.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common;
+use seam_lib::harness::cursor_desktop::{CursorDesktop, DesktopRow, DesktopSession};
+use seam_lib::{Codec, Common, TextCodec, Transcript};
 use serde_json::{Value, json};
-use txcript::common;
-use txcript::harness::cursor_desktop::{CursorDesktop, DesktopRow, DesktopSession};
-use txcript::{Codec, Common, TextCodec, Transcript};
 
 #[cfg(feature = "opencode")]
-use txcript::Store;
+use seam_lib::Store;
 #[cfg(feature = "opencode")]
-use txcript::harness::cursor_desktop::CursorDesktopStore;
+use seam_lib::harness::cursor_desktop::CursorDesktopStore;
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()

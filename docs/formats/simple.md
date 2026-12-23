@@ -1,14 +1,14 @@
 # Simple
 
-Simple is txcript's own interchange format: a single JSON document any agent
-can emit to make its transcripts portable into every harness txcript
+Simple is seam's own interchange format: a single JSON document any agent
+can emit to make its transcripts portable into every harness seam
 supports. It is the one format in this collection with no app behind it —
 there is nothing to resume natively, no storage schema to reverse-engineer.
 This document is not a description of the format; it *is* the format. The
 parser in `src/harness/simple.rs` and the integration tests are the
 authoritative mapping, per the convention of this collection.
 
-Simple is a forgiving projection of txcript's canonical model
+Simple is a forgiving projection of seam's canonical model
 (`Transcript<Common>`): every field the canonical model carries has a slot
 here, and almost every slot is optional. The block shapes follow the
 Anthropic Messages API convention, which is also the canonical model's
@@ -32,7 +32,7 @@ reads until it has what it needs and stops.
 
 ## On disk
 
-Nowhere, deliberately. A Simple session is a document you hand to txcript
+Nowhere, deliberately. A Simple session is a document you hand to seam
 directly — there is no managed directory, no discovery, and nothing appears
 in `seam list`. The document itself is the session: keep it wherever you
 like, or never materialize it at all and pipe it in.
@@ -45,16 +45,16 @@ seam continue ./run.json --with claude_code    # a file
 my-agent --dump | seam continue - --with claude_code    # stdin
 ```
 
-txcript parses the document, rewrites it as a real session in the target
+seam parses the document, rewrites it as a real session in the target
 harness's own store, and launches that harness on it. From that moment the
 conversation lives in the target harness; the source document is never
 modified.
 
-A session txcript already knows is handed out the same way: `seam export
+A session seam already knows is handed out the same way: `seam export
 <id>` writes it as a Simple document, to stdout or `--out <file>`. Copy the
 file to another machine and `continue` it there.
 
-Simple has no store: `--with simple` is refused because txcript manages no
+Simple has no store: `--with simple` is refused because seam manages no
 location to continue a session into. `export` is the way out — it renders
 the document through the same symmetric codec the library and WASM APIs
 expose, and leaves where it goes to you.
@@ -76,7 +76,7 @@ plain string.
 ```
 
 `role` is `"user"` or `"assistant"` (matched case-insensitively). This is
-already enough to continue into any harness: txcript synthesizes the
+already enough to continue into any harness: seam synthesizes the
 session id, timestamps, and per-harness bookkeeping.
 
 ### L1 — tool use
@@ -170,7 +170,7 @@ nearest preceding message's, or the session's.
 `id` at the top level: the session's identifier, as the emitting agent
 knows it. Continuing into a live harness always mints a fresh id for the
 copy (so nothing can collide with the target's real sessions), but the
-original id is what exports and provenance refer back to. Absent, txcript
+original id is what exports and provenance refer back to. Absent, seam
 derives one from the file name or generates a UUID.
 
 ### L5 — accounting
@@ -305,7 +305,7 @@ they survive a Simple round trip but do not cross into other harnesses.
 <summary><strong>Prompt for AI agents</strong> — paste this when asking an agent to convert a transcript to Simple, or to write a transformer that emits it</summary>
 
 ````
-Target format: "Simple", txcript's interchange JSON — one JSON object.
+Target format: "Simple", seam's interchange JSON — one JSON object.
 Any transcript in this format can be continued in Claude Code, Codex, and
 other coding agents via `seam continue <file> --with <harness>`.
 
@@ -352,14 +352,14 @@ Rules:
   harness regenerates (directory listings, git status) is best dropped.
 
 Full spec, including stop_reason and thinking signatures:
-https://github.com/skillsynchq/txcript/blob/main/docs/formats/simple.md
+https://github.com/Wisammad/seam/blob/main/docs/formats/simple.md
 ````
 
 </details>
 
 ## References
 
-Simple is defined by txcript; there is no upstream. The parser
+Simple is defined by seam; there is no upstream. The parser
 (`src/harness/simple.rs`) and the integration tests
 (`tests/integration/simple.rs`) are the normative mapping.
 

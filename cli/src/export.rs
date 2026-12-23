@@ -3,15 +3,15 @@
 //! The source is resolved exactly like `view` (id or exact title, optional
 //! `#range`). The output is the full-fidelity Simple rendering of the
 //! canonical model — every `Transcript<Common>` field has a slot in Simple —
-//! so the document is the session as txcript sees it, detached from any
+//! so the document is the session as seam sees it, detached from any
 //! harness's store. `seam continue <file> --with <harness>` brings it
 //! back into a harness, on this machine or another.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use txcript::harness::simple::Simple;
-use txcript::{Codec, Common, HarnessId, TextCodec, Transcript};
+use seam_lib::harness::simple::Simple;
+use seam_lib::{Codec, Common, HarnessId, TextCodec, Transcript};
 
 use crate::{fragment, view};
 
@@ -53,16 +53,16 @@ pub fn render(common: &Transcript<Common>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
-    use txcript::common::{
+    use seam_lib::common::{
         Artifact, ArtifactSource, Block, ImageSource, Message, Meta, Role, StopReason, Tool,
         ToolOutput, Usage,
     };
-    use txcript::harness::simple::Simple;
-    use txcript::{Codec, TextCodec, Transcript};
+    use seam_lib::harness::simple::Simple;
+    use seam_lib::{Codec, TextCodec, Transcript};
 
     /// A transcript with every canonical field populated.
     #[allow(clippy::too_many_lines)]
-    fn full() -> Transcript<txcript::Common> {
+    fn full() -> Transcript<seam_lib::Common> {
         let t0 = Utc.with_ymd_and_hms(2026, 8, 21, 9, 30, 0).unwrap();
         let meta = Meta {
             id: "sess-1".into(),

@@ -1,5 +1,5 @@
 //! The `seam` binary: the library's command line plus `init`, the shell
-//! integration. The library's [`txcript_cli::Cli`] is mounted as is into other
+//! integration. The library's [`seam_cli::Cli`] is mounted as is into other
 //! binaries, so what only this one offers is composed here, the same way.
 //!
 //! ```text
@@ -15,7 +15,7 @@ use clap::{CommandFactory, Parser, Subcommand};
     name = "seam",
     version,
     about = "List, search, and continue local AI coding sessions in any harness",
-    after_help = txcript_cli::HARNESSES
+    after_help = seam_cli::HARNESSES
 )]
 struct Cli {
     /// Without one, `seam` asks for a session's resume command and opens it
@@ -28,7 +28,7 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        env = "TXCRIPT_CACHE",
+        env = "SEAM_CACHE",
         value_name = "PATH",
         value_hint = clap::ValueHint::FilePath
     )]
@@ -39,7 +39,7 @@ struct Cli {
 enum Command {
     /// The library's commands, mounted as this binary's. Maintained there.
     #[command(flatten)]
-    Lib(txcript_cli::Command),
+    Lib(seam_cli::Command),
     /// Print the shell integration (add `eval "$(seam init zsh)"` to your shell config)
     ///
     /// Completions, plus ctrl+shift+r to pick a session recorded in the
@@ -60,7 +60,7 @@ enum Shell {
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let Some(command) = cli.command else {
-        return txcript_cli::pick();
+        return seam_cli::pick();
     };
     let command = match command {
         Command::Init { shell } => {
@@ -71,7 +71,7 @@ fn main() -> std::process::ExitCode {
         }
         // Completions come from this binary's command line, so `init`
         // completes too; the library only knows its own.
-        Command::Lib(txcript_cli::Command::Completion { shell }) => {
+        Command::Lib(seam_cli::Command::Completion { shell }) => {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "seam", &mut script);
             let _ = std::io::Write::write_all(&mut std::io::stdout(), &script);
@@ -79,7 +79,7 @@ fn main() -> std::process::ExitCode {
         }
         Command::Lib(command) => command,
     };
-    txcript_cli::run(txcript_cli::Cli {
+    seam_cli::run(seam_cli::Cli {
         command,
         cache: cli.cache,
     })

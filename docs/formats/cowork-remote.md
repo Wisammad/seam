@@ -26,7 +26,7 @@ Message ranges such as `cse_YOUR_SESSION_ID#5-12` work with view, export, crop,
 and continue. A crop or continue needs a writable destination.
 
 The active Desktop organization is used by default. The shared
-`TXCRIPT_CLAUDE_CHAT_ORGANIZATION_UUID` setting can select another organization;
+`SEAM_CLAUDE_CHAT_ORGANIZATION_UUID` setting can select another organization;
 library callers can also pass it to `CoworkRemoteStore::session_ref`.
 Authentication has the same macOS Keychain, cookie encryption, and platform
 requirements as Claude Chat. No new login or credential environment variables
@@ -44,10 +44,10 @@ transport. The native codec remains available without network features and
 through WASM. Consumers use the ordinary `Store` and `Codec` traits:
 
 ```rust,no_run
-use txcript::{Codec, Store};
-use txcript::harness::cowork_remote::{CoworkRemote, CoworkRemoteStore};
+use seam_lib::{Codec, Store};
+use seam_lib::harness::cowork_remote::{CoworkRemote, CoworkRemoteStore};
 
-# fn main() -> txcript::Result<()> {
+# fn main() -> seam_lib::Result<()> {
 let store = CoworkRemoteStore::from_desktop()?;
 let reference = store.session_ref("cse_YOUR_SESSION_ID", None)?;
 let native = store.load(&reference)?;
@@ -116,7 +116,7 @@ Chat-link reads additionally retain the complete mapping snapshot under
 - `from_common`, `save`, `delete`, and continuing into `cowork_remote` are
   refused. Pull into local `cowork` or another writable harness instead.
 - These private endpoints and Desktop authentication can change independently
-  of txcript. Protocol failures are reported to the explicit caller.
+  of seam. Protocol failures are reported to the explicit caller.
 
 ## Evidence
 
@@ -124,7 +124,3 @@ Protocol paths, headers, id aliases, detail wrappers, and event envelopes were
 inspected in the installed Claude Desktop app's shipped web client on
 2026-09-28. Contract tests use synthetic sessions and a local HTTP server;
 no customer transcripts or credentials are included in fixtures.
-
-Related reports: [missing cloud sessions (#61)](https://github.com/skillsynchq/txcript/issues/61)
-and [missing Cowork files (#62)](https://github.com/skillsynchq/txcript/issues/62).
-

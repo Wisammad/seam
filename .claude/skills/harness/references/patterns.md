@@ -209,7 +209,7 @@ blindly.
   at 255 — use a Python `re` script for bundle archaeology.
 - `audit.jsonl` is an HMAC chain keyed via Electron `safeStorage`: carried
   verbatim on native round trips, never written (the app accepts unsigned
-  and absent logs). Synthesized fields: `processName` (`txcript-<8 hex>`),
+  and absent logs). Synthesized fields: `processName` (`seam-<8 hex>`),
   `hostLoopMode: true` (host CLI, not the VM), `initialMessage`,
   `lastActivityAt` = last message. `cliSessionId` = UUIDv5 of the session id.
 - Ids are `local_<uuid>`; foreign ids get the prefix (the one documented

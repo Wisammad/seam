@@ -1,4 +1,4 @@
-//! CLI over the `txcript` crate: list, search, and continue local AI coding
+//! CLI over the `seam` crate: list, search, and continue local AI coding
 //! sessions across supported harnesses.
 //!
 //! ```text
@@ -47,16 +47,16 @@
 //! an ambiguous prefix errors with the candidates. Exact ids and titles win
 //! over prefix interpretation.
 //!
-//! Session discovery/conversion lives in [`txcript::local`]; ranking lives in
-//! [`txcript::search`].
+//! Session discovery/conversion lives in [`seam_lib::local`]; ranking lives in
+//! [`seam_lib::search`].
 
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use txcript::harness::{amp, chatgpt, claude_chat, claude_code, cowork_remote, simple};
-use txcript::{Codec, Common, HarnessId, Store, TextCodec, Transcript, local};
+use seam_lib::harness::{amp, chatgpt, claude_chat, claude_code, cowork_remote, simple};
+use seam_lib::{Codec, Common, HarnessId, Store, TextCodec, Transcript, local};
 
 pub mod cache;
 mod draft;
@@ -91,7 +91,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "TXCRIPT_CACHE",
+        env = "SEAM_CACHE",
         value_name = "PATH",
         value_hint = clap::ValueHint::FilePath
     )]
@@ -213,7 +213,7 @@ pub enum SessionCommand {
     /// A terminal gets a readable, colored presentation in a pager with
     /// controls: `u`, `a`, `t`, `r` hide or show user messages, assistant
     /// messages, tool calls, and reasoning; `]` and `[` jump between
-    /// messages; `/` searches what is shown. Set `TXCRIPT_PAGER` to use an
+    /// messages; `/` searches what is shown. Set `SEAM_PAGER` to use an
     /// external pager command instead. A pipe or redirect gets the same
     /// compact, colorless text projection the MCP server serves. Both
     /// number messages so a printed ordinal can be fed straight back as a
@@ -345,7 +345,7 @@ pub(crate) fn program() -> &'static str {
     PROGRAM.get().map_or("seam", String::as_str)
 }
 
-fn harness(s: &str) -> Result<HarnessId, txcript::Error> {
+fn harness(s: &str) -> Result<HarnessId, seam_lib::Error> {
     s.parse()
 }
 
@@ -364,7 +364,7 @@ impl clap::builder::TypedValueParser for HarnessParser {
         arg: Option<&clap::Arg>,
         value: &std::ffi::OsStr,
     ) -> Result<HarnessId, clap::Error> {
-        (harness as fn(&str) -> Result<HarnessId, txcript::Error>).parse_ref(cmd, arg, value)
+        (harness as fn(&str) -> Result<HarnessId, seam_lib::Error>).parse_ref(cmd, arg, value)
     }
 
     fn possible_values(
@@ -974,8 +974,8 @@ mod resolve_tests {
             "https://claude.ai/chat/00000000-0000-4000-8000-000000000002",
         ] {
             assert!(matches!(
-                super::load_direct_remote(source, Some(txcript::HarnessId::CoworkRemote)),
-                Some((txcript::HarnessId::CoworkRemote, Err(_)))
+                super::load_direct_remote(source, Some(seam_lib::HarnessId::CoworkRemote)),
+                Some((seam_lib::HarnessId::CoworkRemote, Err(_)))
             ));
         }
     }
@@ -1049,7 +1049,7 @@ mod stamp_tests {
             // the projects root like the broken live import was.
             let root = tempfile::tempdir().unwrap();
             let written =
-                txcript::local::write(HarnessId::ClaudeCode, &copy, Some(root.path())).unwrap();
+                seam_lib::local::write(HarnessId::ClaudeCode, &copy, Some(root.path())).unwrap();
             let reference = std::path::PathBuf::from(written.location.trim_matches('"'));
             assert_ne!(reference.parent(), Some(root.path()));
             assert_eq!(
@@ -1059,7 +1059,7 @@ mod stamp_tests {
         }
 
         let mut copy = super::identity_tests::transcript();
-        copy.meta.cwd = Some("/no/such/dir/txcript-test".into());
+        copy.meta.cwd = Some("/no/such/dir/seam-test".into());
         stamp_live_cwd(&mut copy, None);
         assert_eq!(copy.meta.cwd.as_deref(), current.to_str());
 
@@ -1071,9 +1071,9 @@ mod stamp_tests {
 
         // `--out` exports stay faithful to the source, dead cwd or not.
         let mut copy = super::identity_tests::transcript();
-        copy.meta.cwd = Some("/no/such/dir/txcript-test".into());
+        copy.meta.cwd = Some("/no/such/dir/seam-test".into());
         stamp_live_cwd(&mut copy, Some(std::path::Path::new("/tmp/x")));
-        assert_eq!(copy.meta.cwd.as_deref(), Some("/no/such/dir/txcript-test"));
+        assert_eq!(copy.meta.cwd.as_deref(), Some("/no/such/dir/seam-test"));
 
         let mut copy = super::identity_tests::transcript();
         copy.meta.cwd = None;
@@ -1106,7 +1106,7 @@ mod crop_command_tests {
     #[test]
     fn crop_parses_a_required_range_and_optional_harnesses() {
         let cli = Cli::try_parse_from([
-            "txcript",
+            "seam",
             "crop",
             "session-123#2-4",
             "--from",
@@ -1156,7 +1156,7 @@ mod crop_command_tests {
 #[cfg(test)]
 mod identity_tests {
     use super::{Common, HarnessId, Transcript, ensure_resumable_source, fresh_identity};
-    use txcript::common::Meta;
+    use seam_lib::common::Meta;
 
     pub(crate) fn transcript() -> Transcript<Common> {
         Transcript::new(
@@ -1235,7 +1235,7 @@ mod identity_tests {
     #[test]
     fn resume_alias_is_accepted_for_continue_command() {
         use clap::Parser;
-        let cli = crate::Cli::try_parse_from(["txcript", "resume", "session-123"]).unwrap();
+        let cli = crate::Cli::try_parse_from(["seam", "resume", "session-123"]).unwrap();
         assert!(matches!(
             cli.command,
             crate::Command::Session(crate::SessionCommand::Continue { ref id, .. }) if id == "session-123"
@@ -1323,7 +1323,7 @@ fn cmd_list(
 mod style {
     use std::io::IsTerminal;
 
-    use txcript::HarnessId;
+    use seam_lib::HarnessId;
 
     pub fn enabled() -> bool {
         std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
@@ -1457,7 +1457,7 @@ fn crop_loaded(
     });
     let editor_width = pager::crop_render_width(columns);
     let color = std::env::var_os("NO_COLOR").is_none();
-    let mut document = view::Document::new(common.clone(), txcript::Span(0..total), color, None);
+    let mut document = view::Document::new(common.clone(), seam_lib::Span(0..total), color, None);
     let rendered = document
         .render(editor_width, view::Filters::crop())
         .ok_or_else(|| format!("cannot render a session with {total} messages"))?;
@@ -1724,7 +1724,7 @@ fn continue_document(
         copy.meta.id = uuid::Uuid::new_v4().to_string();
     }
     // A document without a usable recorded cwd continues *here*: the target
-    // stores shard by cwd, and "the directory the user ran txcript in" is the
+    // stores shard by cwd, and "the directory the user ran seam in" is the
     // only sensible home for a transcript that never had one.
     stamp_live_cwd(&mut copy, out);
     let resume_id = write_and_report(HarnessId::Simple, target, &copy, out, metadata)?;
@@ -2136,7 +2136,7 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
 pub(crate) fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, String> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let shown = format!("{bin} {}", args.join(" "));
-    let out = txcript::harness::with_cmd_shim(bin, |program| {
+    let out = seam_lib::harness::with_cmd_shim(bin, |program| {
         std::process::Command::new(program)
             .args(&args)
             .stdin(std::process::Stdio::null())
@@ -2177,7 +2177,7 @@ fn launch_via(
 ) -> Result<ExitCode, String> {
     // Grok Bot has no CLI resume: mint/openAgent already surfaced the agent.
     if target == HarnessId::GrokBot {
-        let _ = txcript::harness::grok_bot::open_in_ui(resume_id);
+        let _ = seam_lib::harness::grok_bot::open_in_ui(resume_id);
         return Ok(ExitCode::SUCCESS);
     }
     let (bin, mut args) = local::resume_command(target, resume_id);
@@ -2388,7 +2388,7 @@ fn handoff(
     // consumes `stdin`.
     let retry_stdin = stdin.as_ref().and_then(|f| f.try_clone().ok());
     let mut stdins = [stdin, retry_stdin].into_iter();
-    let status = txcript::harness::with_cmd_shim(bin, |program| {
+    let status = seam_lib::harness::with_cmd_shim(bin, |program| {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
         if let Some(dir) = workdir {
@@ -2497,8 +2497,8 @@ mod query {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use txcript::search::{Case, DocKey, Extracted, Found, Index, Origin, Query, Scan};
-    use txcript::{Common, HarnessId, Transcript, local};
+    use seam_lib::search::{Case, DocKey, Extracted, Found, Index, Origin, Query, Scan};
+    use seam_lib::{Common, HarnessId, Transcript, local};
 
     use super::cache::Cache;
 
@@ -3117,8 +3117,8 @@ mod query {
         use std::io::{IsTerminal, Read, Write};
         use std::process::{Command, Stdio};
 
+        use seam_lib::search::{DocKey, DocMatch, Hit, Index};
         use terminal_size::{Height, Width};
-        use txcript::search::{DocKey, DocMatch, Hit, Index};
 
         /// RAII guard for raw mode and the alternate screen.
         struct Term {
@@ -3661,7 +3661,7 @@ mod query {
 
     #[cfg(not(unix))]
     mod tui {
-        use txcript::search::{DocKey, Index};
+        use seam_lib::search::{DocKey, Index};
 
         pub(super) fn pick(_: &Index, _: bool) -> Result<Option<DocKey>, String> {
             Err("the interactive picker is unix-only; pass a pattern instead".into())
@@ -3674,9 +3674,9 @@ mod query {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use chrono::{TimeZone, Utc};
-        use txcript::common::{Block, Message, Meta, Role, ToolOutput};
-        use txcript::search::{Case, DocKey, Hit, Index, Mode, Origin, Query, Scan};
-        use txcript::{Common, HarnessId, Transcript};
+        use seam_lib::common::{Block, Message, Meta, Role, ToolOutput};
+        use seam_lib::search::{Case, DocKey, Hit, Index, Mode, Origin, Query, Scan};
+        use seam_lib::{Common, HarnessId, Transcript};
 
         use super::{Best, Pass, one_shot_query, user_query};
         use crate::cache::Cache;

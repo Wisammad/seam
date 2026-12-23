@@ -1,14 +1,14 @@
 # ChatGPT
 
-ChatGPT conversations live on `chatgpt.com`, not in a txcript-managed local
+ChatGPT conversations live on `chatgpt.com`, not in a seam-managed local
 directory. ChatGPT has no supported conversation API, and its web API is
 private and undocumented. This integration is therefore reverse-engineered
 from Codex's current auth contract, a real signed-in account, live list/detail
-responses, and independent readers. It is deliberately **pull-only**: txcript
+responses, and independent readers. It is deliberately **pull-only**: seam
 lists and loads conversations but never creates, updates, deletes, or resumes
 one in ChatGPT.
 
-This is separate from ChatGPT's account data export. txcript accepts one live
+This is separate from ChatGPT's account data export. seam accepts one live
 conversation detail object, not an export archive or `conversations.json`.
 
 ## Access
@@ -22,12 +22,12 @@ seam list --from chatgpt
 
 It reads the access token and account id from `CODEX_HOME/auth.json`, falling
 back to `~/.codex/auth.json`. The Codex login must use `auth_mode: "chatgpt"`;
-an API-key login cannot read a ChatGPT account. txcript does not add login
+an API-key login cannot read a ChatGPT account. seam does not add login
 commands, read browser cookies, use the browser's account, refresh Codex's
 token, or modify Codex's auth file. If the token has expired, opening Codex or
 running `codex login` lets Codex refresh or replace it.
 
-The ChatGPT account visible to txcript is therefore the one signed in to
+The ChatGPT account visible to seam is therefore the one signed in to
 Codex, which may differ from the account signed in at `chatgpt.com` in a
 browser. Secrets are used only in sensitive request headers and are never
 included in errors or debug output.
@@ -124,7 +124,7 @@ user or assistant turns.
 - ChatGPT live list and detail responses, verified with a separate signed-in
   personal account on 2026-08-25.
 - [Soluna-Angelito ChatGPT Conversation Exporter](https://github.com/Soluna-Angelito/chatgpt-conversation-exporter), an independent reader of the same live mapping and active-node contract.
-- Authoritative txcript mapping: `src/harness/chatgpt.rs` and
+- Authoritative seam mapping: `src/harness/chatgpt.rs` and
   `tests/integration/chatgpt.rs`.
 
 Last verified: 2026-08-25.

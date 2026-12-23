@@ -5,10 +5,10 @@
 //! and the codec fixpoint through Common.
 
 use chrono::{TimeZone, Utc};
+use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+use seam_lib::harness::grok_bot;
+use seam_lib::{Codec, Common, HarnessId, Store, TextCodec, Transcript};
 use serde_json::json;
-use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
-use txcript::harness::grok_bot;
-use txcript::{Codec, Common, HarnessId, Store, TextCodec, Transcript};
 
 fn ts() -> chrono::DateTime<Utc> {
     Utc.timestamp_opt(1_780_000_000, 0)
@@ -320,7 +320,7 @@ fn sand_subagent_dirs_are_discovered() {
 fn write_with_root_override_saves_jsonl_only() {
     let common = fixpoint_common();
     let dir = tempfile::tempdir().unwrap();
-    let written = txcript::local::write(HarnessId::GrokBot, &common, Some(dir.path())).unwrap();
+    let written = seam_lib::local::write(HarnessId::GrokBot, &common, Some(dir.path())).unwrap();
     assert_eq!(written.id, "fixpoint-session");
     let path = dir
         .path()
@@ -438,7 +438,7 @@ fn agent_profile_from_falls_back_to_title() {
     let common = fixpoint_common();
     let (name, desc) = grok_bot::agent_profile_from(&common, None);
     assert_eq!(name, "fixpoint");
-    assert!(desc.contains("txcript"));
+    assert!(desc.contains("seam"));
 }
 
 #[test]

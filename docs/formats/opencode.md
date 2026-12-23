@@ -4,7 +4,7 @@ OpenCode is an open-source terminal coding agent built by the SST team
 ([github.com/sst/opencode](https://github.com/sst/opencode)). There is no
 published transcript spec; the open-source storage and export code serves as
 the spec. This document is grounded in that source (permalinks below), in
-txcript's parser (`src/harness/opencode.rs`), and in inspection of real local
+seam's parser (`src/harness/opencode.rs`), and in inspection of real local
 sessions.
 
 OpenCode 2.x (current) keeps sessions in new tables; the 1.x tables below
@@ -23,6 +23,10 @@ linger beside it and is then ignored):
                              time_updated, data (JSON; `id` and `type` live in
                              their columns, not in `data`)
 ```
+
+Newer 2.x databases (seen in 2.6.7) keep an assistant's `content` in
+`session_part` rows (`message_id`, `ordinal`, `data`) and leave the message's
+own `content` empty. Parts are read in `ordinal` order, then any inline content.
 
 `type` is `user`, `assistant`, `idle`, `agent-switched`, `model-switched`,
 `location-switched`, `synthetic`, `system`, `skill`, `shell`, `compaction`.
@@ -65,14 +69,14 @@ session ──< message ──< part      reassembled as the `opencode export` s
 
 Everything lives in one SQLite database, managed by Drizzle ORM inside
 OpenCode: `$XDG_DATA_HOME/opencode/opencode.db`, defaulting to
-`~/.local/share/opencode/opencode.db`. txcript resolves the path as
+`~/.local/share/opencode/opencode.db`. seam resolves the path as
 `OPENCODE_DB` env var, then `$XDG_DATA_HOME/opencode/opencode.db`, then the
 `~/.local/share` fallback (`OpenCodeStore::default_db`). A sibling `storage/`
 directory of per-record JSON files is the pre-SQLite layout; OpenCode migrates
-it into the DB on upgrade and txcript reads only the DB.
+it into the DB on upgrade and seam reads only the DB.
 
 The DB holds more than transcripts (`project`, `todo`, cost/token rollups on
-`session`); txcript reads three tables. `message.data` and `part.data` are
+`session`); seam reads three tables. `message.data` and `part.data` are
 JSON text columns — the schema is relational only down to the message/part
 grain, opaque JSON below that.
 
@@ -83,7 +87,7 @@ file, a store `Ref` is just the session id. Loading a 2.x session reads its
 above. Loading a 1.x session selects its `message` rows (ordered by
 `time_created`, then id) and `part` rows (grouped by message, ordered by id),
 and assembles the same `{info, messages: [{info, parts}]}` document that
-`opencode export` emits — that export shape, not the raw rows, is txcript's
+`opencode export` emits — that export shape, not the raw rows, is seam's
 native `Body` for this harness.
 
 ## Dissection of a transcript
@@ -99,7 +103,7 @@ native `Body` for this harness.
 | part `step-start` / `step-finish` / `snapshot` / `patch` … | Agent-loop bookkeeping | Dropped from the conversation (kept in the native body) |
 
 Two structural translations do most of the work. First, OpenCode keeps a tool
-call and its result in a single `tool` part; txcript splits it Anthropic-style
+call and its result in a single `tool` part; seam splits it Anthropic-style
 into a `ToolUse` on an assistant message and a `ToolResult` on a following
 user message (an error status becomes `is_error: true`; a still
 pending/running call emits the use with no result). Second, one OpenCode
@@ -144,7 +148,7 @@ column. `from_common` never writes it.
 
 ## Caveats
 
-- **Writes go through the CLI, not the DB.** txcript opens the database
+- **Writes go through the CLI, not the DB.** seam opens the database
   read-only. `from_common` always writes the 2.x document: one assistant
   message per canonical assistant message with each tool result folded into
   its tool part (a `completed` state, or `error` when the tool itself failed
@@ -176,7 +180,7 @@ column. `from_common` never writes it.
   conversion.
 - **Delete is archive.** `delete` sets `time_archived`; rows remain and the
   session is recoverable from OpenCode's UI. Discovery filters archived rows.
-- **Schema drift.** The schema is Drizzle-migrated and moves quickly. txcript
+- **Schema drift.** The schema is Drizzle-migrated and moves quickly. seam
   touches only the stable core: `session(id, directory, title, version,
   time_created, time_archived, model, parent_id)`, `message(id, session_id,
   time_created, data)`, `part(id, message_id, session_id, data)` for 1.x, and
@@ -212,7 +216,7 @@ column. `from_common` never writes it.
 - Legacy JSON `storage/` tree and its migration:
   <https://github.com/sst/opencode/blob/3a90639cb57619a21e59f544b3e8d23ffed56f48/packages/opencode/src/storage/storage.ts>
 
-Last verified: 2026-12-17 (OpenCode 2.1.4), against src/harness/opencode.rs and real local
+Last verified: 2026-12-23 (OpenCode 2.6.7), against src/harness/opencode.rs and real local
 sessions. The authoritative mapping is `src/harness/opencode.rs` (codec,
 tool-name normalization, SQLite store) with `tests/integration/opencode.rs`
 as executable shape examples.

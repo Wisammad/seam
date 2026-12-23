@@ -3,7 +3,7 @@
 //!
 //! [`ClaudeChatStore`] is deliberately source-only. It discovers and loads
 //! conversations with GET requests, but [`Store::save`] and [`Store::delete`]
-//! always refuse. [`Codec::from_common`] refuses for the same reason: txcript
+//! always refuse. [`Codec::from_common`] refuses for the same reason: seam
 //! must never manufacture or push a Claude web conversation.
 //!
 //! The native [`Body`](Conversation) is one detail response. `chat_messages`
@@ -54,7 +54,7 @@ pub struct Conversation {
     #[serde(default)]
     pub chat_messages: Vec<Value>,
     /// Images hydrated by the live store, keyed by the file UUID or URL found
-    /// in a message. This field is txcript-owned; server fields remain in
+    /// in a message. This field is seam-owned; server fields remain in
     /// `extra` unchanged.
     #[serde(
         default,
@@ -158,7 +158,7 @@ fn meta_from_conversation(conversation: &Conversation) -> Meta {
         cli_version: None,
         model: conversation_model(conversation),
         // Claude Chat's conversation payload carries no parent/fork/spawn
-        // signal in what txcript reads.
+        // signal in what seam reads.
         lineage: None,
     }
 }
@@ -938,9 +938,9 @@ mod remote {
     const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
     const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
     const DISABLED_CREDENTIAL_ENV_VARS: [&str; 3] = [
-        "TXCRIPT_CLAUDE_CHAT_SESSION_KEY",
-        "TXCRIPT_CLAUDE_CHAT_CF_BM",
-        "TXCRIPT_CLAUDE_CHAT_CF_CLEARANCE",
+        "SEAM_CLAUDE_CHAT_SESSION_KEY",
+        "SEAM_CLAUDE_CHAT_CF_BM",
+        "SEAM_CLAUDE_CHAT_CF_CLEARANCE",
     ];
 
     /// A stable reference to one remote conversation.
@@ -1018,7 +1018,7 @@ mod remote {
             let (sender, receiver) = mpsc::channel::<BrowserRequest>();
             let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
             thread::Builder::new()
-                .name("txcript-claude-chat-http".to_string())
+                .name("seam-claude-chat-http".to_string())
                 .spawn(move || {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -1414,7 +1414,7 @@ mod remote {
         ///
         /// ```compile_fail
         /// #![deny(deprecated)]
-        /// use txcript::harness::claude_chat::ClaudeChatStore;
+        /// use seam_lib::harness::claude_chat::ClaudeChatStore;
         /// fn discover(store: &ClaudeChatStore) {
         ///     let _ = store.discover();
         /// }
@@ -1447,7 +1447,7 @@ mod remote {
                     ),
                 });
             }
-            let organization_uuid = nonempty_env("TXCRIPT_CLAUDE_CHAT_ORGANIZATION_UUID");
+            let organization_uuid = nonempty_env("SEAM_CLAUDE_CHAT_ORGANIZATION_UUID");
             let credentials = desktop_credentials()?;
             Self::build(credentials, organization_uuid, CLAUDE_BASE_URL.to_string())
         }
@@ -2454,7 +2454,7 @@ mod remote {
                 anonymous_id: cookies.remove("ajs_anonymous_id"),
                 device_id: cookies.remove("anthropic-device-id"),
                 activity_session_id: cookies.remove("activitySessionId"),
-                // Txcript reuses Desktop's cookie but is still a web client;
+                // Seam reuses Desktop's cookie but is still a web client;
                 // claiming Electron's privileged platform would be false and
                 // is rejected by Claude's bootstrap authorization.
                 client_platform: "web_claude_ai",
@@ -2535,7 +2535,7 @@ mod remote {
         impl CookieCopy {
             fn new(source: &Path) -> Result<Self> {
                 let directory = std::env::temp_dir().join(format!(
-                    "txcript-claude-cookies-{}-{}",
+                    "seam-claude-cookies-{}-{}",
                     std::process::id(),
                     uuid::Uuid::new_v4()
                 ));
@@ -2598,14 +2598,14 @@ mod remote {
             let found = disabled_credential_variables(|name| {
                 matches!(
                     name,
-                    "TXCRIPT_CLAUDE_CHAT_SESSION_KEY" | "TXCRIPT_CLAUDE_CHAT_CF_CLEARANCE"
+                    "SEAM_CLAUDE_CHAT_SESSION_KEY" | "SEAM_CLAUDE_CHAT_CF_CLEARANCE"
                 )
             });
             assert_eq!(
                 found,
                 [
-                    "TXCRIPT_CLAUDE_CHAT_SESSION_KEY",
-                    "TXCRIPT_CLAUDE_CHAT_CF_CLEARANCE"
+                    "SEAM_CLAUDE_CHAT_SESSION_KEY",
+                    "SEAM_CLAUDE_CHAT_CF_CLEARANCE"
                 ]
             );
         }

@@ -1,9 +1,9 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+use seam_lib::common::{Block, ToolOutput};
+use seam_lib::harness::{claude_chat::ClaudeChat, claude_code::ClaudeCode};
+use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
-use txcript::common::{Block, ToolOutput};
-use txcript::harness::{claude_chat::ClaudeChat, claude_code::ClaudeCode};
-use txcript::{Codec, TextCodec};
 
 /// Claude.ai adds UUIDs to tool-result content blocks. Passing them through
 /// to Claude Code caused HTTP 400 on resume: `tool_result.content.0.text.uuid:

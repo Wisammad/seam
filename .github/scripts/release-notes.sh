@@ -20,7 +20,7 @@ printf '%s\n\n' "$section"
 cat <<NOTES
 ---
 
-- crates.io: https://crates.io/crates/txcript/$ver
-- npm: https://www.npmjs.com/package/txcript/v/$ver
-- docs.rs: https://docs.rs/txcript/$ver
+- crates.io: https://crates.io/crates/seam-lib/$ver
+- npm: https://www.npmjs.com/package/seam-lib/v/$ver
+- docs.rs: https://docs.rs/seam-lib/$ver
 NOTES

@@ -3,12 +3,12 @@
 //! Integration tests for the Cursor `SQLite` chat-store harness.
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
 #[cfg(feature = "opencode")]
-use txcript::Store;
-use txcript::common;
-use txcript::harness::cursor;
-use txcript::{Codec, Common, TextCodec, Transcript};
+use seam_lib::Store;
+use seam_lib::common;
+use seam_lib::harness::cursor;
+use seam_lib::{Codec, Common, TextCodec, Transcript};
+use serde_json::json;
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()

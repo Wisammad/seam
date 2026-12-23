@@ -16,12 +16,12 @@ mod parallel_tool_calls;
 mod pi_slash_command;
 
 use chrono::{DateTime, Utc};
-use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
-use txcript::harness::{claude_code, codex, grok, opencode};
-use txcript::{Codec, HarnessId, Store, TextCodec, Transcript};
+use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+use seam_lib::harness::{claude_code, codex, grok, opencode};
+use seam_lib::{Codec, HarnessId, Store, TextCodec, Transcript};
 
 #[cfg(feature = "search")]
-use txcript::Common;
+use seam_lib::Common;
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -97,7 +97,7 @@ fn opencode_refuses_a_root_override_instead_of_importing_live() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let result = txcript::local::write(HarnessId::OpenCode, &common, Some(dir.path()));
+    let result = seam_lib::local::write(HarnessId::OpenCode, &common, Some(dir.path()));
     assert!(result.is_err(), "a root override for opencode must error");
     let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert!(
@@ -324,7 +324,7 @@ fn claude_envelope_markup_inside_payloads_round_trips() {
 #[cfg(feature = "search")]
 #[test]
 fn search_substring_matches_flag_shaped_needles() {
-    use txcript::search::{Origin, Query, search};
+    use seam_lib::search::{Origin, Query, search};
 
     let t = Transcript::<Common>::new(
         meta("a"),

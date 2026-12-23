@@ -15,13 +15,13 @@
 use chrono::{DateTime, Utc};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
-use serde_json::json;
-use txcript::common::{Block, Message, Meta, Role, Tool, ToolOutput};
-use txcript::harness::{
+use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
+use seam_lib::harness::{
     amp, antigravity, campfire, claude_code, codex, cowork, cursor, cursor_desktop, fx, grok,
     grok_bot, hermes, opencode, pi, simple,
 };
-use txcript::{Codec, Common, Transcript};
+use seam_lib::{Codec, Common, Transcript};
+use serde_json::json;
 
 fn ts(secs: u32) -> DateTime<Utc> {
     format!("2026-01-02T03:{:02}:{:02}.000Z", secs / 60, secs % 60)

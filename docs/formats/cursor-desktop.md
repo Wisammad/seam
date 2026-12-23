@@ -1,6 +1,6 @@
 # Cursor desktop
 
-Cursor is Anysphere's AI coding product. txcript reads the agent sessions of
+Cursor is Anysphere's AI coding product. seam reads the agent sessions of
 its **desktop app** (the IDE's Agent panel and Agents home), which the app
 keeps as rows in one global SQLite database, `state.vscdb`. This is *not* the
 CLI agent's store — `cursor-agent` sessions live under `~/.cursor/chats` and
@@ -8,7 +8,7 @@ are covered by [cursor.md](cursor.md). The format is closed source and
 undocumented: Cursor's docs describe chat history features but never the
 storage, and community forum threads confirm only the file path. Everything
 below is **reverse-engineered** from real local sessions and encoded in
-txcript's parser. Observations are from Cursor 3.16 and 3.17.8 on macOS.
+seam's parser. Observations are from Cursor 3.16 and 3.17.8 on macOS.
 
 Each session (Cursor calls it a *composer*) is one row in a header table plus
 a handful of keys in a key-value table: a state document and one JSON
@@ -40,7 +40,7 @@ on macOS, `%USERPROFILE%\AppData\Roaming\Cursor\User` on Windows,
 `~/.config/Cursor/User` elsewhere (`CursorDesktopStore::default_root()`). The
 `CURSOR_DESKTOP_USER_DIR` environment variable overrides it. Every session on
 the machine lives in the single database at `globalStorage/state.vscdb`;
-`-wal`/`-shm` sidecars sit beside it while the app is running, and txcript
+`-wal`/`-shm` sidecars sit beside it while the app is running, and seam
 opens it read-only. Workspace ids in `composerHeaders.workspaceId` are the
 app's own 32-hex-digit hashes (or `empty-window` for a session with no
 folder); `workspaceStorage/<hash>/workspace.json` maps a hash back to its
@@ -54,12 +54,12 @@ never read during discovery. Databases from before Cursor introduced the
 header table (the app records the migration under the
 `composer.composerHeaders.migratedToTable` key) fall back to scanning
 `composerData:` keys and synthesizing a head from each document. The session
-id txcript reports is the `composerId`, a UUID. Change detection uses
+id seam reports is the `composerId`, a UUID. Change detection uses
 `composerHeaders.lastUpdatedAt`.
 
 SQLite support is gated behind the `opencode` cargo feature (the shared
 rusqlite dependency); without it the store is inert, though the codec still
-converts txcript's JSON text form.
+converts seam's JSON text form.
 
 ## Dissection of a transcript
 
@@ -123,13 +123,13 @@ serializer writes on every bubble stripped out:
 }
 ```
 
-txcript's text form of a session is a JSON object with the header row's
+seam's text form of a session is a JSON object with the header row's
 columns, the `composer_data` cell, and the `bubbles` and `aux` rows as
 `{key, value}` pairs, every cell still a string.
 
 ### Writing
 
-Coming *from* Common, txcript synthesizes what the app's loader insists on:
+Coming *from* Common, seam synthesizes what the app's loader insists on:
 a complete `composerData` document (started from a default-state template
 captured from a fresh Cursor 3.16 composer — sparser documents fail with
 "Failed to load composer data"), the full bubble skeleton, a ProseMirror
@@ -144,7 +144,7 @@ Writing a session is not enough for the app to list it. The Agents home
 sidebar reads `glass.localAgentProjects.v1` (projects keyed by workspace
 folder) and `glass.localAgentProjectMembership.v1` (composer id → project)
 from `ItemTable`; a session absent from the membership map never appears. On
-save txcript adds the session to the project for `Meta.cwd`, creating the
+save seam adds the session to the project for `Meta.cwd`, creating the
 project when needed, and resolves the header's `workspaceId` from
 `workspaceStorage/*/workspace.json`. Without a `cwd` the session is written
 but not registered. Saves replace the session's bubbles wholesale inside one
@@ -165,7 +165,7 @@ transaction.
 - **Only two tools are typed.** Shell and read calls become `Tool::Bash` and
   `Tool::Read`; every other native tool — search, glob, ask, MCP — stays
   `Tool::Raw`. Cursor's own edit tools have not been observed with a numeric
-  id in real sessions and are not renamed. Sessions txcript imported carry
+  id in real sessions and are not renamed. Sessions seam imported carry
   canonical names (`Edit`, `Write`, `Bash`) with no `tool` number, and read
   back as typed tools.
 - **Lossy through Common by design.** Image blocks, stop reasons, encrypted
@@ -182,7 +182,7 @@ transaction.
   `save` and `delete` write into a live app's database, and the app may not
   notice until it reloads.
 - **Older per-workspace stores are not read.** Earlier Cursor versions kept
-  chat history in `workspaceStorage/<hash>/state.vscdb`; txcript reads only
+  chat history in `workspaceStorage/<hash>/state.vscdb`; seam reads only
   the global database.
 - Hostile input: session ids are validated as path components before writes,
   and `delete()` removes the header row plus every `cursorDiskKV` key naming

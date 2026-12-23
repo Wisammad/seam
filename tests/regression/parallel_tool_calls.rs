@@ -13,10 +13,10 @@
 
 use std::collections::HashSet;
 
+use seam_lib::common::{Block, Role};
+use seam_lib::harness::{claude_code, codex, pi};
+use seam_lib::{Codec, TextCodec, Transcript};
 use serde_json::{Value, json};
-use txcript::common::{Block, Role};
-use txcript::harness::{claude_code, codex, pi};
-use txcript::{Codec, TextCodec, Transcript};
 
 fn codex_session(parallel: bool) -> String {
     let call = |id: &str, file: &str| json!({"type": "response_item", "payload": {"type": "function_call", "call_id": id, "name": "exec_command", "arguments": json!({"cmd": format!("cat {file}")}).to_string()}});
@@ -73,11 +73,11 @@ fn claude_session() -> String {
     .join("\n")
 }
 
-fn from_codex(parallel: bool) -> Transcript<txcript::Common> {
+fn from_codex(parallel: bool) -> Transcript<seam_lib::Common> {
     codex::Codex::to_common(&codex::Codex::from_text(&codex_session(parallel)).unwrap()).unwrap()
 }
 
-fn from_claude() -> Transcript<txcript::Common> {
+fn from_claude() -> Transcript<seam_lib::Common> {
     claude_code::ClaudeCode::to_common(
         &claude_code::ClaudeCode::from_text(&claude_session()).unwrap(),
     )

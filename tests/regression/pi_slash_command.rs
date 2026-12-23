@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 
+use seam_lib::harness::claude_code::ClaudeCode;
+use seam_lib::harness::pi::Pi;
+use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
-use txcript::harness::claude_code::ClaudeCode;
-use txcript::harness::pi::Pi;
-use txcript::{Codec, TextCodec};
 
 /// Issue #105. A Claude Code local slash command (`/rename`) is a
 /// `Tool::Command` call on a *user* turn plus its printed output as the

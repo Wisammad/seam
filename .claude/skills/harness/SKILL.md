@@ -1,12 +1,12 @@
 ---
 name: harness
-description: Integrate a new AI coding-agent harness into txcript — native Body types, Codec, TextCodec, Store, wiring, and tests. Use when asked to add or integrate a new harness or transcript format. Takes the harness name, its format docs (URL or path), and one real local session id to anchor implementation and verification on.
+description: Integrate a new AI coding-agent harness into seam — native Body types, Codec, TextCodec, Store, wiring, and tests. Use when asked to add or integrate a new harness or transcript format. Takes the harness name, its format docs (URL or path), and one real local session id to anchor implementation and verification on.
 argument-hint: <name> <docs-url-or-path> <sample-session-id>
 ---
 
 # Integrate a new harness
 
-You are adding a harness to txcript, the transcript converter in this repo. The
+You are adding a harness to seam, the transcript converter in this repo. The
 work is one flat file `src/harness/<name>.rs` plus wiring and tests, but the
 quality bar is set by two fidelity contracts (below) and by the fact that the
 output must actually *resume* in the native app — a session that loads but

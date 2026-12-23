@@ -45,9 +45,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use seam_lib::common::Message;
+use seam_lib::{Common, Span as MessageSpan, Transcript};
 use tui_term::widget::{Cursor, PseudoTerminal};
-use txcript::common::Message;
-use txcript::{Common, Span as MessageSpan, Transcript};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::view::{Document, Filters, MessageKind, Rendered, render_width};
@@ -993,7 +993,7 @@ impl Cropper {
             return;
         };
         let path = std::env::temp_dir().join(format!(
-            "txcript-{}-message-{}.md",
+            "seam-{}-message-{}.md",
             std::process::id(),
             index + 1
         ));
@@ -2611,8 +2611,8 @@ mod tests {
 
     fn pager(text: &str, message_starts: Vec<usize>) -> Pager {
         let document = Document::new(
-            txcript::Transcript::new(
-                txcript::common::Meta {
+            seam_lib::Transcript::new(
+                seam_lib::common::Meta {
                     id: "s".into(),
                     timestamp: chrono::DateTime::UNIX_EPOCH,
                     cwd: None,
@@ -2624,7 +2624,7 @@ mod tests {
                 },
                 Vec::new(),
             ),
-            txcript::Span(0..0),
+            seam_lib::Span(0..0),
             false,
             None,
         );
@@ -2705,7 +2705,7 @@ mod tests {
     #[test]
     fn crop_edit_starts_with_everything_kept_and_clamps_navigation() {
         let mut edit = CropEdit::new(4, &[]).unwrap();
-        assert_eq!(edit.kept_spans(), vec![txcript::Span(0..4)]);
+        assert_eq!(edit.kept_spans(), vec![seam_lib::Span(0..4)]);
         assert_eq!(edit.cursor, 0);
         assert!(!edit.edited());
         assert_eq!(edit.selection(), 0..1);
@@ -2727,7 +2727,7 @@ mod tests {
         assert!(!edit.selecting());
         assert_eq!(
             edit.kept_spans(),
-            vec![txcript::Span(0..2), txcript::Span(10..12)]
+            vec![seam_lib::Span(0..2), seam_lib::Span(10..12)]
         );
         assert_eq!(edit.removed_count(), 8);
         assert!(edit.edited());
@@ -2748,7 +2748,7 @@ mod tests {
         edit.mark_end();
         assert_eq!(edit.selection(), 1..4);
         assert_eq!(edit.keep_only(), [] as [usize; 0]);
-        assert_eq!(edit.kept_spans(), vec![txcript::Span(1..4)]);
+        assert_eq!(edit.kept_spans(), vec![seam_lib::Span(1..4)]);
 
         // `]` alone selects from the first message.
         edit.jump_to(2);
@@ -2768,14 +2768,14 @@ mod tests {
         assert_eq!(edit.cut(), vec![1]);
         assert_eq!(
             edit.kept_spans(),
-            vec![txcript::Span(0..1), txcript::Span(3..7)]
+            vec![seam_lib::Span(0..1), seam_lib::Span(3..7)]
         );
 
         edit.jump_to(4);
         assert_eq!(edit.cut(), vec![3, 5]);
         assert_eq!(
             edit.kept_spans(),
-            vec![txcript::Span(0..1), txcript::Span(6..7)]
+            vec![seam_lib::Span(0..1), seam_lib::Span(6..7)]
         );
 
         edit.jump_to(3);
@@ -2788,7 +2788,7 @@ mod tests {
 
         edit.select(3..4);
         assert_eq!(edit.keep_only(), vec![4, 5]);
-        assert_eq!(edit.kept_spans(), vec![txcript::Span(3..6)]);
+        assert_eq!(edit.kept_spans(), vec![seam_lib::Span(3..6)]);
     }
 
     #[test]
@@ -2807,15 +2807,15 @@ mod tests {
         assert!(edit.undo().is_some());
         assert_eq!(
             edit.kept_spans(),
-            vec![txcript::Span(0..1), txcript::Span(2..3)]
+            vec![seam_lib::Span(0..1), seam_lib::Span(2..3)]
         );
         assert!(edit.undo().is_some());
-        assert_eq!(edit.kept_spans(), vec![txcript::Span(0..3)]);
+        assert_eq!(edit.kept_spans(), vec![seam_lib::Span(0..3)]);
         assert!(!edit.edited());
         assert!(edit.redo().is_some());
         assert_eq!(
             edit.kept_spans(),
-            vec![txcript::Span(0..1), txcript::Span(2..3)]
+            vec![seam_lib::Span(0..1), seam_lib::Span(2..3)]
         );
         // A new edit drops the redo branch.
         edit.jump_to(0);
@@ -2835,7 +2835,7 @@ mod tests {
         assert!(editor.done);
         assert_eq!(
             editor.result,
-            Some(vec![txcript::Span(0..1), txcript::Span(4..6)])
+            Some(vec![seam_lib::Span(0..1), seam_lib::Span(4..6)])
         );
 
         let mut cancelled = cropper(2);
@@ -2884,7 +2884,7 @@ mod tests {
         );
         press_crop(&mut editor, KeyCode::Char('u'));
         press_crop(&mut editor, KeyCode::Enter);
-        assert_eq!(editor.result, Some(vec![txcript::Span(0..2)]));
+        assert_eq!(editor.result, Some(vec![seam_lib::Span(0..2)]));
     }
 
     #[test]
@@ -2903,7 +2903,7 @@ mod tests {
         press_crop(&mut editor, KeyCode::Enter);
         assert_eq!(editor.edit.selection(), 2..5);
         press_crop(&mut editor, KeyCode::Char('t'));
-        assert_eq!(editor.edit.kept_spans(), vec![txcript::Span(2..5)]);
+        assert_eq!(editor.edit.kept_spans(), vec![seam_lib::Span(2..5)]);
 
         for ch in ":x".chars() {
             press_crop(&mut editor, KeyCode::Char(ch));
@@ -2920,15 +2920,15 @@ mod tests {
 
     #[test]
     fn cropper_preselects_an_initial_range_as_the_kept_set() {
-        let editor = cropper_with(5, Some(txcript::Span(1..3)));
-        assert_eq!(editor.edit.kept_spans(), vec![txcript::Span(1..3)]);
+        let editor = cropper_with(5, Some(seam_lib::Span(1..3)));
+        assert_eq!(editor.edit.kept_spans(), vec![seam_lib::Span(1..3)]);
         assert_eq!(editor.edit.cursor, 1);
         assert!(
             !editor.edit.edited(),
             "the range is the starting point, not an edit"
         );
-        assert!(cropper_new(3, Some(txcript::Span(2..2))).is_err());
-        assert!(cropper_new(3, Some(txcript::Span(1..4))).is_err());
+        assert!(cropper_new(3, Some(seam_lib::Span(2..2))).is_err());
+        assert!(cropper_new(3, Some(seam_lib::Span(1..4))).is_err());
     }
 
     #[test]
@@ -3192,7 +3192,7 @@ mod tests {
 
     #[test]
     fn terminal_restoration_failure_blocks_the_crop_result() {
-        let result = Ok(Some(vec![txcript::Span(1..2)]));
+        let result = Ok(Some(vec![seam_lib::Span(1..2)]));
         let restore = Err(std::io::Error::other("restore failed"));
 
         let error = finish_after_restore(result, restore).unwrap_err();
@@ -3218,7 +3218,7 @@ mod tests {
             })
         );
         assert_eq!(edit.undo(), Some(Reverted::Kept));
-        assert_eq!(edit.kept_spans(), vec![txcript::Span(0..3)]);
+        assert_eq!(edit.kept_spans(), vec![seam_lib::Span(0..3)]);
         assert_eq!(edit.redo(), Some(Reverted::Kept));
         assert_eq!(
             edit.redo(),
@@ -3253,7 +3253,7 @@ mod tests {
         assert!(!path.exists(), "an applied draft is cleaned up");
         assert_eq!(
             editor.document.message(1).unwrap().content,
-            vec![txcript::common::Block::Text {
+            vec![seam_lib::common::Block::Text {
                 text: "message one, edited".into()
             }]
         );
@@ -3298,7 +3298,7 @@ mod tests {
         // A file that no longer parses keeps the user's text around: a
         // message with two blocks needs its headings back.
         let mut two_blocks = editor.document.message(1).unwrap().clone();
-        two_blocks.content.push(txcript::common::Block::Text {
+        two_blocks.content.push(seam_lib::common::Block::Text {
             text: "second".into(),
         });
         editor.document.replace_message(1, two_blocks);
@@ -3358,8 +3358,8 @@ mod tests {
 
     fn text_message(text: &str) -> Message {
         Message {
-            role: txcript::common::Role::User,
-            content: vec![txcript::common::Block::Text { text: text.into() }],
+            role: seam_lib::common::Role::User,
+            content: vec![seam_lib::common::Block::Text { text: text.into() }],
             timestamp: chrono::DateTime::UNIX_EPOCH,
             model: None,
             stop_reason: None,
@@ -3384,22 +3384,22 @@ mod tests {
         cropper_with(message_count, None)
     }
 
-    fn cropper_with(message_count: usize, initial: Option<txcript::Span>) -> Cropper {
+    fn cropper_with(message_count: usize, initial: Option<seam_lib::Span>) -> Cropper {
         cropper_new(message_count, initial).unwrap()
     }
 
     fn cropper_new(
         message_count: usize,
-        initial: Option<txcript::Span>,
+        initial: Option<seam_lib::Span>,
     ) -> Result<Cropper, String> {
         let body = (0..message_count)
-            .map(|index| txcript::common::Message {
+            .map(|index| seam_lib::common::Message {
                 role: if index % 2 == 0 {
-                    txcript::common::Role::User
+                    seam_lib::common::Role::User
                 } else {
-                    txcript::common::Role::Assistant
+                    seam_lib::common::Role::Assistant
                 },
-                content: vec![txcript::common::Block::Text {
+                content: vec![seam_lib::common::Block::Text {
                     text: format!("message {index}"),
                 }],
                 timestamp: chrono::DateTime::UNIX_EPOCH,
@@ -3408,8 +3408,8 @@ mod tests {
                 usage: None,
             })
             .collect::<Vec<_>>();
-        let common = txcript::Transcript::new(
-            txcript::common::Meta {
+        let common = seam_lib::Transcript::new(
+            seam_lib::common::Meta {
                 id: "crop-test".into(),
                 timestamp: chrono::DateTime::UNIX_EPOCH,
                 cwd: None,
@@ -3421,7 +3421,7 @@ mod tests {
             },
             body,
         );
-        let mut document = Document::new(common, txcript::Span(0..message_count), false, None);
+        let mut document = Document::new(common, seam_lib::Span(0..message_count), false, None);
         let rendered = document.render(80, Filters::crop()).unwrap();
         Cropper::new(document, rendered, 80, initial)
     }

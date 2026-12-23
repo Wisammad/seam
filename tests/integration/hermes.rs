@@ -3,11 +3,11 @@
 //! Integration tests for Hermes Agent's exported session and `SQLite` store.
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
 #[cfg(feature = "hermes")]
-use txcript::Store;
-use txcript::harness::hermes;
-use txcript::{Codec, Common, TextCodec, Transcript};
+use seam_lib::Store;
+use seam_lib::harness::hermes;
+use seam_lib::{Codec, Common, TextCodec, Transcript};
+use serde_json::json;
 
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -102,27 +102,27 @@ fn exported_session_preserves_conversation_tools_and_reasoning() {
     assert_eq!(common.body.len(), 4);
     assert!(matches!(
         &common.body[1].content[0],
-        txcript::common::Block::Thinking { text, .. }
+        seam_lib::common::Block::Thinking { text, .. }
             if text == "Need to inspect the requested file."
     ));
     assert!(matches!(
         &common.body[1].content[2],
-        txcript::common::Block::ToolUse {
+        seam_lib::common::Block::ToolUse {
             id,
-            tool: txcript::common::Tool::Read { file_path, offset: Some(1), .. },
+            tool: seam_lib::common::Tool::Read { file_path, offset: Some(1), .. },
         } if id == "call-1" && file_path == "/repo/README.md"
     ));
     assert!(matches!(
         &common.body[2].content[0],
-        txcript::common::Block::ToolResult {
+        seam_lib::common::Block::ToolResult {
             tool_use_id,
-            content: txcript::common::ToolOutput::Json(value),
+            content: seam_lib::common::ToolOutput::Json(value),
             is_error: false,
         } if tool_use_id == "call-1" && value["content"] == "1|# Demo"
     ));
     assert_eq!(
         common.body[3].stop_reason,
-        Some(txcript::common::StopReason::EndTurn)
+        Some(seam_lib::common::StopReason::EndTurn)
     );
 
     let rendered = hermes::Hermes::to_text(&native).unwrap();
@@ -133,7 +133,7 @@ fn exported_session_preserves_conversation_tools_and_reasoning() {
 }
 
 fn sample_common() -> Transcript<Common> {
-    let meta = txcript::common::Meta {
+    let meta = seam_lib::common::Meta {
         id: "hermes-fixpoint".into(),
         timestamp: ts("2026-01-02T03:04:05Z"),
         cwd: Some("/repo".into()),
@@ -146,9 +146,9 @@ fn sample_common() -> Transcript<Common> {
     Transcript::new(
         meta,
         vec![
-            txcript::common::Message {
-                role: txcript::common::Role::User,
-                content: vec![txcript::common::Block::Text {
+            seam_lib::common::Message {
+                role: seam_lib::common::Role::User,
+                content: vec![seam_lib::common::Block::Text {
                     text: "read it".into(),
                 }],
                 timestamp: ts("2026-01-02T03:04:06Z"),
@@ -156,20 +156,20 @@ fn sample_common() -> Transcript<Common> {
                 stop_reason: None,
                 usage: None,
             },
-            txcript::common::Message {
-                role: txcript::common::Role::Assistant,
+            seam_lib::common::Message {
+                role: seam_lib::common::Role::Assistant,
                 content: vec![
-                    txcript::common::Block::Thinking {
+                    seam_lib::common::Block::Thinking {
                         text: "I should inspect it.".into(),
                         signature: None,
                         encrypted: Some("opaque-reasoning".into()),
                     },
-                    txcript::common::Block::Text {
+                    seam_lib::common::Block::Text {
                         text: "Inspecting.".into(),
                     },
-                    txcript::common::Block::ToolUse {
+                    seam_lib::common::Block::ToolUse {
                         id: "call-1".into(),
-                        tool: txcript::common::Tool::Read {
+                        tool: seam_lib::common::Tool::Read {
                             file_path: "/repo/README.md".into(),
                             offset: Some(1),
                             limit: Some(20),
@@ -178,14 +178,14 @@ fn sample_common() -> Transcript<Common> {
                 ],
                 timestamp: ts("2026-01-02T03:04:07Z"),
                 model: Some("gpt-5.6-sol".into()),
-                stop_reason: Some(txcript::common::StopReason::ToolUse),
+                stop_reason: Some(seam_lib::common::StopReason::ToolUse),
                 usage: None,
             },
-            txcript::common::Message {
-                role: txcript::common::Role::User,
-                content: vec![txcript::common::Block::ToolResult {
+            seam_lib::common::Message {
+                role: seam_lib::common::Role::User,
+                content: vec![seam_lib::common::Block::ToolResult {
                     tool_use_id: "call-1".into(),
-                    content: txcript::common::ToolOutput::Json(json!({"content": "demo"})),
+                    content: seam_lib::common::ToolOutput::Json(json!({"content": "demo"})),
                     is_error: false,
                 }],
                 timestamp: ts("2026-01-02T03:04:08Z"),
@@ -193,14 +193,14 @@ fn sample_common() -> Transcript<Common> {
                 stop_reason: None,
                 usage: None,
             },
-            txcript::common::Message {
-                role: txcript::common::Role::Assistant,
-                content: vec![txcript::common::Block::Text {
+            seam_lib::common::Message {
+                role: seam_lib::common::Role::Assistant,
+                content: vec![seam_lib::common::Block::Text {
                     text: "Done.".into(),
                 }],
                 timestamp: ts("2026-01-02T03:04:09Z"),
                 model: Some("gpt-5.6-sol".into()),
-                stop_reason: Some(txcript::common::StopReason::EndTurn),
+                stop_reason: Some(seam_lib::common::StopReason::EndTurn),
                 usage: None,
             },
         ],
@@ -242,11 +242,11 @@ fn from_common_preserves_artifacts() {
     let mut common = sample_common();
     common.body[0]
         .content
-        .push(txcript::common::Block::Artifact {
-            artifact: txcript::common::Artifact {
+        .push(seam_lib::common::Block::Artifact {
+            artifact: seam_lib::common::Artifact {
                 id: "art-1".into(),
                 name: "report.pdf".into(),
-                source: txcript::common::ArtifactSource::Path {
+                source: seam_lib::common::ArtifactSource::Path {
                     path: "/tmp/report.pdf".into(),
                     media_type: Some("application/pdf".into()),
                 },
@@ -254,11 +254,11 @@ fn from_common_preserves_artifacts() {
         });
     common.body[3]
         .content
-        .push(txcript::common::Block::Artifact {
-            artifact: txcript::common::Artifact {
+        .push(seam_lib::common::Block::Artifact {
+            artifact: seam_lib::common::Artifact {
                 id: "art-2".into(),
                 name: "summary.txt".into(),
-                source: txcript::common::ArtifactSource::Text {
+                source: seam_lib::common::ArtifactSource::Text {
                     text: "result data".into(),
                     media_type: Some("text/plain".into()),
                 },
@@ -321,7 +321,7 @@ fn encrypted_reasoning_survives_without_plaintext() {
     let common = hermes::Hermes::to_common(&native).unwrap();
     assert!(matches!(
         &common.body[0].content[0],
-        txcript::common::Block::Thinking {
+        seam_lib::common::Block::Thinking {
             text,
             encrypted: Some(value),
             ..
@@ -351,8 +351,8 @@ fn malformed_tool_arguments_remain_raw() {
     let common = hermes::Hermes::to_common(&native).unwrap();
     assert!(matches!(
         &common.body[0].content[0],
-        txcript::common::Block::ToolUse {
-            tool: txcript::common::Tool::Raw { tool_name, input },
+        seam_lib::common::Block::ToolUse {
+            tool: seam_lib::common::Tool::Raw { tool_name, input },
             ..
         } if tool_name == "read_file" && input == "not-json"
     ));
@@ -377,30 +377,30 @@ fn multimodal_content_and_parallel_tool_count_survive() {
     let native = hermes::Hermes::from_text(&text).unwrap();
     let common = hermes::Hermes::to_common(&native).unwrap();
     assert!(
-        matches!(&common.body[0].content[0], txcript::common::Block::Text { text } if text == "inspect this")
+        matches!(&common.body[0].content[0], seam_lib::common::Block::Text { text } if text == "inspect this")
     );
     assert!(matches!(
         &common.body[0].content[1],
-        txcript::common::Block::Image { source }
+        seam_lib::common::Block::Image { source }
             if source.media_type == "image/png" && source.data == "aGVsbG8="
     ));
     let round = hermes::Hermes::to_common(&hermes::Hermes::from_common(&common).unwrap()).unwrap();
     assert_eq!(round, common);
 
     let mut with_calls = common;
-    with_calls.body.push(txcript::common::Message {
-        role: txcript::common::Role::Assistant,
+    with_calls.body.push(seam_lib::common::Message {
+        role: seam_lib::common::Role::Assistant,
         content: vec![
-            txcript::common::Block::ToolUse {
+            seam_lib::common::Block::ToolUse {
                 id: "call-a".into(),
-                tool: txcript::common::Tool::Raw {
+                tool: seam_lib::common::Tool::Raw {
                     tool_name: "one".into(),
                     input: json!({}),
                 },
             },
-            txcript::common::Block::ToolUse {
+            seam_lib::common::Block::ToolUse {
                 id: "call-b".into(),
-                tool: txcript::common::Tool::Raw {
+                tool: seam_lib::common::Tool::Raw {
                     tool_name: "two".into(),
                     input: json!({}),
                 },
@@ -408,7 +408,7 @@ fn multimodal_content_and_parallel_tool_count_survive() {
         ],
         timestamp: ts("2026-01-09T23:06:42Z"),
         model: None,
-        stop_reason: Some(txcript::common::StopReason::ToolUse),
+        stop_reason: Some(seam_lib::common::StopReason::ToolUse),
         usage: None,
     });
     let native = hermes::Hermes::from_common(&with_calls).unwrap();
@@ -508,7 +508,7 @@ fn sqlite_store_discovers_and_loads_export_shape_read_only() {
     assert_eq!(common.body.len(), 3);
     assert!(matches!(
         &common.body[1].content[0],
-        txcript::common::Block::ToolUse { id, .. } if id == "call-1"
+        seam_lib::common::Block::ToolUse { id, .. } if id == "call-1"
     ));
 
     let error = store.save(&loaded).unwrap_err().to_string();

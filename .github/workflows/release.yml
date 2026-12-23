@@ -61,7 +61,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Only the library goes to crates.io; the cli crate is publish = false.
-      - run: cargo publish --locked -p txcript
+      - run: cargo publish --locked -p seam-lib
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 

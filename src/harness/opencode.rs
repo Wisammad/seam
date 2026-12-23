@@ -1796,7 +1796,12 @@ mod store {
                 let conn = self.open()?;
                 // 2.x updates a message in place as it streams, so its
                 // `time_updated` moves where `time_created` does not.
-                let query = if has_v2(&conn)? {
+                let query = if has_table(&conn, "session_part")? {
+                    "SELECT session_id, MAX(time_updated) FROM \
+                     (SELECT session_id, time_updated FROM session_message \
+                      UNION ALL SELECT session_id, time_updated FROM session_part) \
+                     GROUP BY session_id"
+                } else if has_v2(&conn)? {
                     "SELECT session_id, MAX(time_updated) FROM session_message GROUP BY session_id"
                 } else {
                     "SELECT session_id, MAX(time_created) FROM message GROUP BY session_id"
@@ -1874,9 +1879,13 @@ mod store {
     /// Whether the database has the 2.x tables (it may still hold a 1.x
     /// `session` table alongside, so this is the dispatch).
     fn has_v2(conn: &Connection) -> Result<bool> {
+        has_table(conn, "session_v2")
+    }
+
+    fn has_table(conn: &Connection, name: &str) -> Result<bool> {
         conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2')",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
             |row| row.get(0),
         )
         .map_err(sqlite_err)
@@ -1911,7 +1920,8 @@ mod store {
 
     /// A 2.x session: the `session_v2` row as the document's `info`, then its
     /// `session_message` rows in `seq` order with `id` and `type` put back (the
-    /// table keeps them out of `data`).
+    /// table keeps them out of `data`). Newer 2.x databases keep an assistant's
+    /// content in `session_part`; those parts come before any inline content.
     fn load_v2(conn: &Connection, id: &str) -> Result<Transcript<OpenCode>> {
         let (meta, mut info, model_json) = conn
             .query_row(
@@ -1969,6 +1979,7 @@ mod store {
             obj.insert("model".into(), serde_json::from_str(&model)?);
         }
 
+        let mut parts = load_parts(conn, id)?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq",
@@ -1992,11 +2003,41 @@ mod store {
                     detail: format!("message `{message_id}` is not a JSON object"),
                 });
             };
+            if let Some(mut content) = parts.remove(&message_id) {
+                if let Some(Value::Array(inline)) = message.remove("content") {
+                    content.extend(inline);
+                }
+                message.insert("content".into(), Value::Array(content));
+            }
             message.insert("id".into(), json!(message_id));
             message.insert("type".into(), json!(kind));
             messages.push(Value::Object(message));
         }
         Ok(Transcript::new(meta, Export::V2 { info, messages }))
+    }
+
+    /// The session's `session_part` rows by message, in `ordinal` order.
+    fn load_parts(conn: &Connection, id: &str) -> Result<HashMap<String, Vec<Value>>> {
+        let mut parts: HashMap<String, Vec<Value>> = HashMap::new();
+        if !has_table(conn, "session_part")? {
+            return Ok(parts);
+        }
+        let mut stmt = conn
+            .prepare("SELECT message_id, data FROM session_part WHERE session_id = ?1 ORDER BY message_id, ordinal")
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sqlite_err)?;
+        for row in rows {
+            let (message_id, data) = row.map_err(sqlite_err)?;
+            parts
+                .entry(message_id)
+                .or_default()
+                .push(serde_json::from_str(&data)?);
+        }
+        Ok(parts)
     }
 
     fn is_placeholder_title(title: &str) -> bool {
@@ -2490,6 +2531,39 @@ mod store {
             store.delete(&"ses_v2".to_string()).unwrap();
             assert!(store.discover().unwrap().is_empty());
             assert!(store.delete(&"ses_v2".to_string()).is_err());
+        }
+
+        #[test]
+        fn v2_parts_table_fills_assistant_content_in_order() {
+            let path = make_db_v2();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                     type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                     data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal));
+                   INSERT INTO session_part VALUES ('msg_a','ses_v2',1,'tool','c1',1778834704530,1778834704900,
+                     '{"type":"tool","id":"c1","name":"shell","state":{"status":"completed","input":{"command":"ls"},"content":[{"type":"text","text":"a.txt"}],"metadata":{"exit":0}}}');
+                   INSERT INTO session_part VALUES ('msg_a','ses_v2',0,'text',NULL,1778834704530,1778834704530,
+                     '{"type":"text","text":"looking"}');"#,
+            )
+            .unwrap();
+            let store = OpenCodeStore::new(&path);
+            let body = OpenCode::to_common(&store.load(&"ses_v2".to_string()).unwrap())
+                .unwrap()
+                .body;
+            let blocks: Vec<&Block> = body.iter().skip(1).flat_map(|m| &m.content).collect();
+            assert!(matches!(blocks[0], Block::Text { text } if text == "looking"));
+            assert!(matches!(blocks[1], Block::ToolUse { id, .. } if id == "c1"));
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| matches!(b, Block::Text { text } if text == "hi there"))
+            );
+            assert!(blocks.iter().any(
+                |b| matches!(b, Block::ToolResult { tool_use_id, .. } if tool_use_id == "c1")
+            ));
+            let prints = store.fingerprints(&["ses_v2".to_string()]).unwrap();
+            assert_eq!(prints["ses_v2"], "1778834704900");
         }
 
         #[test]

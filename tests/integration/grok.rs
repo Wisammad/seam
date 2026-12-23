@@ -4,17 +4,17 @@
 //! extraction, codec fixpoints, and format-specific behavior.
 
 use chrono::{DateTime, Utc};
+use seam_lib::common::{Block, Message, Meta, Role, StopReason, Tool, ToolOutput};
+use seam_lib::harness::grok::{ChatRecord, Grok, GrokStore};
+use seam_lib::{Codec, Store, TextCodec, Transcript};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use txcript::common::{Block, Message, Meta, Role, StopReason, Tool, ToolOutput};
-use txcript::harness::grok::{ChatRecord, Grok, GrokStore};
-use txcript::{Codec, Store, TextCodec, Transcript};
 
 const SESSION_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 fn png_image_block() -> Block {
     Block::Image {
-        source: txcript::common::ImageSource {
+        source: seam_lib::common::ImageSource {
             source_type: "base64".into(),
             media_type: "image/png".into(),
             data: "UE5HYnl0ZXM=".into(),
@@ -336,7 +336,7 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
 /// results one per message, stop reasons only on each turn's last assistant
 /// message, millisecond timestamps.
 #[allow(clippy::too_many_lines)]
-fn representable_common() -> Transcript<txcript::Common> {
+fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
         id: SESSION_ID.into(),
         timestamp: ts("2026-07-02T01:24:11.341Z"),

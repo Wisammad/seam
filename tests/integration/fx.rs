@@ -5,11 +5,11 @@
 //! interrupted turns, reasoning preserved in the private sidecar).
 
 use chrono::{DateTime, Utc};
+use seam_lib::common::{Block, ImageSource, Message, Meta, Role, StopReason, Tool, ToolOutput};
+use seam_lib::harness::fx::{Fx, FxStore};
+use seam_lib::{Codec, Store, TextCodec, Transcript};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use txcript::common::{Block, ImageSource, Message, Meta, Role, StopReason, Tool, ToolOutput};
-use txcript::harness::fx::{Fx, FxStore};
-use txcript::{Codec, Store, TextCodec, Transcript};
 
 const SESSION_ID: &str = "1787599019497-1787599019497274000-8ce6639806926fb7";
 
@@ -364,7 +364,7 @@ fn to_common_extracts_conversation_with_typed_tools() {
 /// results one message per tool round, stop reason on each turn's last
 /// assistant message.
 #[allow(clippy::too_many_lines)]
-fn representable_common() -> Transcript<txcript::Common> {
+fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
         id: SESSION_ID.into(),
         timestamp: ts("2026-07-02T01:24:11.341Z"),
