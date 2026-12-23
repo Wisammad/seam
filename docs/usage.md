@@ -71,7 +71,9 @@ seam take <share-id> --with <harness>    # new worktree with the code, chat cont
     [--no-resume]                         #   write the session but don't launch
 ```
 
-`share` snapshots tracked files plus new files that are not gitignored, through a temporary index, so your index, work tree and branches are untouched. The push also carries any unpushed commits on your branch. Edits inside submodules are not included. `take` checks the snapshot out, submodules included, on a new `seam/<id>` branch and points the chat's working directory at it; if the checkout or the import into the harness fails, the worktree and branch are removed so a retry starts clean. If only the launch fails, they are kept: resume with the printed command.
+`share` snapshots tracked files plus new files that are not gitignored, through a temporary index, so your index, work tree and branches are untouched. The push also carries any unpushed commits on your branch. `take` checks the snapshot out on a new `seam/<id>` branch and points the chat's working directory at it; if the checkout or the import into the harness fails, the worktree and branch are removed so a retry starts clean. If only the launch fails, they are kept: resume from the printed directory.
+
+Repositories with submodules or nested clones, sparse checkouts, and files marked skip-worktree or assume-unchanged are refused rather than shared incompletely.
 
 ### Search
 
