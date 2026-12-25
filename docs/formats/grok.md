@@ -79,6 +79,8 @@ A synthetic `chat_history.jsonl` assistant line, shaped like the real thing:
 ## Caveats
 
 - Observations are from grok 0.2.114 (`chat_format_version: 1`).
+- `updates.jsonl` is what `grok --resume` and `grok export` replay; a session
+  without it is invisible to Grok.
 - The model log carries **no timestamps**. Every date comes from the display
   log's `_meta.agentTimestampMs` (or the line-level epoch `timestamp`); a
   session missing `updates.jsonl` — they exist in the wild — parses fine but
@@ -92,7 +94,8 @@ A synthetic `chat_history.jsonl` assistant line, shaped like the real thing:
 - Token usage is never extracted (the display log's `_meta.totalTokens` is
   ignored), so `usage` is always absent.
 - Regenerating from Common is lossy: per-turn usage, non-turn stop reasons,
-  reasoning record ids, structured tool-result JSON (flattened to strings),
+  reasoning signatures, reasoning record ids, structured tool-result JSON
+  (flattened to strings),
   and the system prompt record are not reproduced; sidecars are left empty
   for Grok to regenerate. Native load → save round-trips everything except
   `terminal/` output scratch and `*.lock` files, which are deliberately
@@ -110,7 +113,7 @@ A synthetic `chat_history.jsonl` assistant line, shaped like the real thing:
 - This document was reverse-engineered from sessions observed under
   `~/.grok/sessions` (grok 0.2.114) before the upstream release; the code
   above corroborates it but was not the primary source.
-- Authoritative mapping: `src/harness/grok.rs` (module docs and code) and
+- Authoritative mapping: `src/harness/grok.rs` and
   `tests/integration/grok.rs` (fixtures shaped like real sessions).
 
 Last verified: 2026-08-10, against src/harness/grok.rs and real local sessions.

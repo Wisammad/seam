@@ -1,9 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the Grok Bot codec and store — JSONL envelopes with
-//! `role: tool` results, shell/read normalization, address-prefix stripping,
-//! and the codec fixpoint through Common.
-
 use chrono::{TimeZone, Utc};
 use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
 use seam_lib::harness::grok_bot;
@@ -16,7 +12,6 @@ fn ts() -> chrono::DateTime<Utc> {
         .unwrap_or_default()
 }
 
-/// Anonymized native fixture modeled on observed Grok Bot JSONL shapes.
 fn native_fixture_lines() -> String {
     let records = vec![
         json!({"role":"user","message":{"content":[{"type":"text","text":"[t0u]\nList the project root"}]}}),
@@ -38,7 +33,6 @@ fn native_fixture_lines() -> String {
             "failure":{"message":"not found"}
         }}]}}),
         json!({"role":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}),
-        // Unmodeled role: must survive disk round trips.
         json!({"role":"supervisor","note":"bookkeeping the codec does not model"}),
     ];
     records
@@ -87,7 +81,6 @@ fn discover_extracts_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     write_session(dir.path(), id, &native_fixture_lines());
-    // Stray non-session directory must be skipped.
     std::fs::create_dir_all(dir.path().join("not-a-session")).unwrap();
     std::fs::write(dir.path().join("not-a-session/notes.txt"), "hi").unwrap();
 
@@ -105,9 +98,6 @@ fn to_common_strips_address_prefixes_and_types_shell_read() {
         grok_bot::GrokBot::to_common(&grok_bot::GrokBot::from_text(&text).unwrap()).unwrap();
     let msgs = &common.body;
 
-    // user, assistant(text), assistant(send_message), user(result),
-    // assistant(shell), user(shell result), assistant(read), user(read err),
-    // assistant(Done) — supervisor skipped.
     assert_eq!(msgs.len(), 9);
 
     assert_eq!(msgs[0].role, Role::User);
@@ -349,8 +339,6 @@ fn common_to_transcript_entries_maps_user_and_assistant_text() {
 
 #[test]
 fn common_to_transcript_entries_ids_unique_across_consecutive_assistants() {
-    // Codex-style tool rounds emit consecutive assistant messages with no
-    // user between them; ids must stay unique or mint hits SQLite UNIQUE.
     let common = Transcript::new(
         Meta {
             id: "unique-entry-ids".into(),
@@ -470,7 +458,6 @@ fn discover_unions_agents_profile_and_transcripts() {
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::create_dir_all(&transcripts).unwrap();
 
-    // Live agent with profile, no JSONL.
     let marcus = "5a1951b5-c513-43dd-92ea-85679adc4a6d";
     let marcus_dir = agents.join(marcus);
     std::fs::create_dir_all(&marcus_dir).unwrap();
@@ -480,7 +467,6 @@ fn discover_unions_agents_profile_and_transcripts() {
     )
     .unwrap();
 
-    // Minted agent with profile + JSONL — title must be profile name, not snippet.
     let minted = "11111111-2222-4333-8444-555555555555";
     let minted_agent = agents.join(minted);
     std::fs::create_dir_all(&minted_agent).unwrap();
@@ -498,7 +484,6 @@ fn discover_unions_agents_profile_and_transcripts() {
         ),
     );
 
-    // Subagent JSONL only (no profile).
     let sub = "sand-subagent-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     write_session(
         &transcripts,
@@ -519,6 +504,12 @@ fn discover_unions_agents_profile_and_transcripts() {
     assert_eq!(by_id[marcus].meta.title.as_deref(), Some("Marcus"));
     assert_eq!(by_id[minted].meta.title.as_deref(), Some("Relay bot"));
     assert_eq!(by_id[sub].meta.title.as_deref(), Some("subtask work"));
+
+    grok_bot::GrokBotStore::new(&transcripts)
+        .with_agents(&agents)
+        .delete(&by_id[marcus].reference)
+        .unwrap();
+    assert!(marcus_dir.join("profile.json").is_file());
 }
 
 #[test]

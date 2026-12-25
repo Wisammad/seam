@@ -1,9 +1,3 @@
-//! Cloud Cowork sessions, pulled explicitly from the signed-in Claude Desktop
-//! account. Native exports retain the session response and event envelopes;
-//! Common uses the Claude Code codec for complete top-level SDK messages.
-//! Streaming deltas, control events, and subagent messages remain native-only.
-//! Explicit attachments and presented files are downloaded on an explicit load.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,7 +6,6 @@ use crate::common::{ArtifactSource, Block, Meta, Tool};
 use crate::harness::claude_code::{self, Record};
 use crate::{Codec, Common, Error, Harness, Result, TextCodec, Transcript};
 
-/// A read-only cloud Cowork source, distinct from the writable local `cowork`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoworkRemote;
 
@@ -21,8 +14,6 @@ impl Harness for CoworkRemote {
     type Body = RemoteSession;
 }
 
-/// The complete detail response and ordered event envelopes. Unknown fields
-/// are retained, including tool metadata and attachment references.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteSession {
     pub session: Value,
@@ -121,8 +112,6 @@ impl Codec for CoworkRemote {
                 if let Block::Artifact { artifact } = block
                     && matches!(artifact.source, ArtifactSource::Path { .. })
                 {
-                    // A VM path must never be mistaken for a readable host
-                    // file. Keep its original tool reference until hydrated.
                     let input = file_tools
                         .get(&artifact.id)
                         .cloned()
@@ -149,9 +138,6 @@ impl Codec for CoworkRemote {
     }
 }
 
-/// Validate a full Cowork id or a Claude Cowork/chat URL. Chat aliases use
-/// Claude's version-8 UUIDs; resolving them never enumerates the account.
-///
 /// # Errors
 /// When the input is not a Cowork id, chat alias, or supported claude.ai URL.
 pub fn normalize_id(id: &str) -> Result<String> {
@@ -179,8 +165,6 @@ pub fn normalize_id(id: &str) -> Result<String> {
 }
 
 fn chat_id(id: &str) -> Option<String> {
-    // Require the normal URL spelling, not UUID parser conveniences such as
-    // URNs or braces. Version alone selects a lookup, never proves its source.
     let uuid = uuid::Uuid::parse_str(id).ok()?;
     (id.len() == 36 && uuid.get_version_num() == 8).then(|| uuid.to_string())
 }
@@ -260,7 +244,6 @@ fn metadata(session: &Value) -> Result<Meta> {
     Ok(Meta {
         id: normalize_session_id(id)?,
         timestamp: timestamp(session, "created_at").unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-        // This is a remote VM path, not a directory on the receiving machine.
         cwd: None,
         git_branch: None,
         title: session
@@ -311,7 +294,6 @@ mod remote {
     const MAX_PAGES: usize = 1000;
     const MAX_ROWS: usize = 500_000;
 
-    /// The account and Cowork id or chat alias needed for an explicit read.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct CoworkRemoteRef {
         pub organization_uuid: String,
@@ -319,14 +301,11 @@ mod remote {
         pub updated_at: Option<DateTime<Utc>>,
     }
 
-    /// Read-only store using the same host-owned login as Claude Chat.
     pub struct CoworkRemoteStore {
         claude: ClaudeChatStore,
     }
 
     impl CoworkRemoteStore {
-        /// Reuse the signed-in Claude Desktop account without enumerating it.
-        ///
         /// # Errors
         /// When Desktop credentials are unavailable or invalid.
         pub fn from_desktop() -> Result<Self> {
@@ -335,9 +314,6 @@ mod remote {
             })
         }
 
-        /// Resolve an id in the explicit or Desktop-active organization,
-        /// without first listing cloud sessions.
-        ///
         /// # Errors
         /// When either identifier is invalid or no organization is selected.
         pub fn session_ref(
@@ -422,8 +398,6 @@ mod remote {
                     "/v1/code/sessions?tags=cowork-remote&limit=200",
                     &organization,
                 )? {
-                    // The code-session endpoint also serves Claude Code; keep
-                    // the provider's explicit Cowork tag as a second guard.
                     if !row
                         .get("tags")
                         .and_then(Value::as_array)
@@ -478,7 +452,6 @@ mod remote {
                 &format!("{path}/events?limit=500&sort_order=asc"),
                 &reference.organization_uuid,
             )?;
-            // Reject malformed pages before claiming to have loaded a session.
             if events
                 .iter()
                 .any(|event| !event.get("payload").is_some_and(Value::is_object))

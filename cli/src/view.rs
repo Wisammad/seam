@@ -1,18 +1,3 @@
-//! `seam view` — inspect a session in the terminal or print compact text.
-//!
-//! The source is a session id or exact title, looked up like `continue`,
-//! with an optional `#range` fragment (see `fragment.rs`). A terminal gets a
-//! readable, colored view in the built-in pager (see `pager.rs`), whose
-//! controls hide roles, tool calls, and reasoning; `SEAM_PAGER` names an
-//! external pager command instead, and `--no-pager` writes the view
-//! directly. A pipe or redirect keeps the established compact, colorless text
-//! projection. Both presentations print message numbers, so what you see is
-//! what you reference.
-//!
-//! On a terminal that draws kitty graphics (see `graphics.rs`), images in the
-//! human view are shown inline instead of noted as omitted, through the
-//! pager included.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::IsTerminal as _;
@@ -28,9 +13,6 @@ use crate::fragment;
 use crate::graphics;
 use crate::pager;
 
-/// Resolve a `view`/`export` source — a session id or exact title, with
-/// an optional `#range` — to the session's canonical transcript and the
-/// parsed range request, if any.
 pub fn load_source(
     source: &str,
     from: Option<HarnessId>,
@@ -39,8 +21,6 @@ pub fn load_source(
         return loaded;
     }
     let sessions = super::discover_with_spinner(from)?;
-    // A whole-input match (a title that itself contains `#12`) beats the
-    // fragment interpretation.
     let (src, request) = match fragment::parse_ref(source) {
         (_, Some(_)) if super::find_exact(&sessions, from, source).is_some() => (source, None),
         parsed => parsed,
@@ -82,7 +62,6 @@ pub fn cmd_view(source: &str, from: Option<HarnessId>, no_pager: bool) -> Result
     let width = render_width(columns);
     let out_of_bounds = || format!("range is out of bounds — the session has {total} messages");
     if !stdout_is_terminal {
-        // `resolve` bounds-checked against `total`, so the render lands.
         let text = text::to_text_fragment(&common, &span).ok_or_else(out_of_bounds)?;
         return write_stream(std::io::stdout().lock(), text.as_bytes())
             .map(|()| ExitCode::SUCCESS)
@@ -96,7 +75,6 @@ pub fn cmd_view(source: &str, from: Option<HarnessId>, no_pager: bool) -> Result
         .render(width, Filters::default())
         .ok_or_else(out_of_bounds)?;
     match pager {
-        // A view that fits on the screen reads better printed than paged.
         Pager::Builtin if pager::visual_rows(&rendered.text, columns) < rows => {
             output(&rendered, Pager::Direct)?;
         }
@@ -106,8 +84,6 @@ pub fn cmd_view(source: &str, from: Option<HarnessId>, no_pager: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-/// The column the human view is laid out to: the terminal's width, within
-/// reason.
 pub(crate) const fn render_width(columns: usize) -> usize {
     if columns < 40 {
         40
@@ -118,10 +94,6 @@ pub(crate) const fn render_width(columns: usize) -> usize {
     }
 }
 
-/// The terminal geometry for inline images, when the terminal draws kitty
-/// graphics and the pager will pass placeholder cells through: the built-in
-/// pager, no pager, or an external `less` new enough to be told the
-/// placeholder is printable.
 fn inline_images(pager: Pager<'_>) -> Option<graphics::Cells> {
     let less = match pager {
         Pager::Direct | Pager::Builtin => None,
@@ -132,25 +104,18 @@ fn inline_images(pager: Pager<'_>) -> Option<graphics::Cells> {
         .then_some(cells)
 }
 
-/// The program a configured pager command runs, if it is `less`.
 fn less_program(command: &str) -> Option<&str> {
     let program = command.split_whitespace().next()?;
     (std::path::Path::new(program).file_name() == Some(std::ffi::OsStr::new("less")))
         .then_some(program)
 }
 
-/// A rendered view: the text, the graphics transmissions the terminal
-/// needs before it can draw the text's image placeholders (those not yet
-/// sent), and where each message starts.
 pub(crate) struct Rendered {
     pub(crate) text: String,
     pub(crate) transmissions: Vec<Vec<u8>>,
-    /// Line index of each message's rule, in text order.
     pub(crate) message_starts: Vec<usize>,
 }
 
-/// What the human view shows; everything, by default.
-// A set of independent switches, one per pager key.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Filters {
@@ -197,8 +162,6 @@ impl Filters {
     }
 }
 
-/// A message's place in the conversation's rhythm: what the user said,
-/// what the assistant answered, and the tool traffic in between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageKind {
     User,
@@ -207,8 +170,6 @@ pub(crate) enum MessageKind {
     ToolResult,
 }
 
-/// A session range the pager re-renders on demand: the same text under
-/// different [`Filters`] or widths, with images placed once and reused.
 pub(crate) struct Document {
     common: Transcript<Common>,
     span: Span,
@@ -231,8 +192,6 @@ impl Document {
         }
     }
 
-    /// The human view at `width` under `filters`; `None` when the span is
-    /// out of bounds.
     pub(crate) fn render(&mut self, width: usize, filters: Filters) -> Option<Rendered> {
         render_human(
             &self.common,
@@ -256,7 +215,6 @@ impl Document {
         self.common.body.get(index)
     }
 
-    /// Put `message` at `index`; later renders show it.
     pub(crate) fn replace_message(&mut self, index: usize, message: Message) {
         if let Some(slot) = self.common.body.get_mut(index) {
             *slot = message;
@@ -275,12 +233,10 @@ impl Document {
         self.common.crop_to(spans).map(|_| ())
     }
 
-    /// The complete tool call/result pairs, as message indices.
     pub(crate) fn tool_pairs(&self) -> Result<Vec<(usize, usize)>, seam_lib::CropError> {
         self.common.tool_pairs()
     }
 
-    /// What each message mostly is, for a one-cell-per-message overview.
     pub(crate) fn message_kinds(&self) -> Vec<MessageKind> {
         self.common
             .body
@@ -307,8 +263,6 @@ impl Document {
             .collect()
     }
 
-    /// The pager's prompt line: the range shown and the controls, with
-    /// switched-off ones marked.
     pub(crate) fn status(&self, filters: Filters) -> String {
         let shown = match self.span.0.len() {
             0 => "none".to_string(),
@@ -333,8 +287,6 @@ impl Document {
     }
 }
 
-/// Where a terminal view goes. `PAGER` is deliberately not consulted: the
-/// built-in pager is the product, and `SEAM_PAGER` is the opt-out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pager<'a> {
     Direct,
@@ -379,34 +331,22 @@ fn render_human(
     })
 }
 
-/// Inline images placed while rendering: each gets the next id and its
-/// transmission queued for the terminal once; re-renders reuse the
-/// placeholder rows.
 struct Images {
     cells: Option<graphics::Cells>,
     next_id: u32,
     placed: u32,
     remaining_bytes: usize,
     transmissions: Vec<Vec<u8>>,
-    /// Placeholder rows (or the decision to omit) by message and block.
     rows: HashMap<(usize, usize), Option<String>>,
 }
 
 impl Images {
-    /// Images per view; ids are one byte wide under the process's base.
     const MAX_COUNT: u32 = 255;
-    /// Transmission bytes per view, so a screenshot-heavy session does not
-    /// stall the terminal before the pager opens.
     const MAX_BYTES: usize = 64 * 1024 * 1024;
-    /// Rows kept free around an image so it fits on one screen.
     const ROW_MARGIN: u16 = 3;
-    /// The `│ ` gutter that marks image rows, in cells.
     const GUTTER_WIDTH: usize = 2;
 
     fn new(cells: Option<graphics::Cells>) -> Self {
-        // Ids 1..=255 are reserved for the placeholder's 8-bit color form;
-        // start above them, in a band derived from the pid so successive
-        // views in one terminal do not repaint each other's scrollback.
         let base = ((std::process::id() % 0x7FFF) + 1) << 8;
         Self {
             cells,
@@ -418,16 +358,10 @@ impl Images {
         }
     }
 
-    /// The transmissions queued since the last call.
     fn take_transmissions(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.transmissions)
     }
 
-    /// Placeholder rows for `source`, the image at `key` (message offset,
-    /// block index), each behind a gutter bar so the image reads as a
-    /// quoted block rather than loose text; `None` when images are off, the
-    /// view's quota is spent, or the image cannot be shown. A key seen
-    /// before answers as it did the first time.
     fn place(
         &mut self,
         key: (usize, usize),
@@ -516,9 +450,6 @@ fn human_header(out: &mut String, common: &Transcript<Common>, span: &Span, colo
     );
 }
 
-/// Render `messages` under `filters`, returning the line index of each
-/// message rule. A message whose role is hidden, or with nothing left to
-/// show, is skipped whole.
 fn human_messages(
     out: &mut String,
     messages: &[Message],
@@ -553,7 +484,6 @@ fn human_messages(
         };
         lines += out[counted..].bytes().filter(|byte| *byte == b'\n').count();
         counted = out.len();
-        // The rule follows the blank line `human_rule` opens with.
         message_starts.push(lines + 1);
         human_rule(out, &format!("Message #{ordinal} · {role}"), width, color);
         for (index, block) in message.content.iter().enumerate() {
@@ -565,7 +495,6 @@ fn human_messages(
     message_starts
 }
 
-/// Per-block rendering state for one view: tool numbering and images.
 struct Blocks<'a, 'm> {
     tool_ids: HashMap<&'m str, usize>,
     next_tool_id: usize,
@@ -734,8 +663,6 @@ fn nonempty_env(name: &str) -> Option<String> {
 
 fn output(rendered: &Rendered, pager: Pager<'_>) -> Result<(), String> {
     let bytes = rendered.text.as_bytes();
-    // Images go to the terminal first, so they exist by the time their
-    // placeholders are drawn — whoever draws them.
     if !rendered.transmissions.is_empty() {
         let mut stdout = std::io::stdout().lock();
         for transmission in &rendered.transmissions {
@@ -769,9 +696,6 @@ fn output(rendered: &Rendered, pager: Pager<'_>) -> Result<(), String> {
     if let Some(stdin) = child.stdin.take()
         && let Err(error) = write_stream(stdin, bytes)
     {
-        // Do not leave a pager behind if its stdin fails for a reason other
-        // than the normal early-close/BrokenPipe case handled by
-        // `write_stream`.
         let _ = child.kill();
         let _ = child.wait();
         return Err(format!("writing to pager: {error}"));
@@ -912,18 +836,15 @@ mod tests {
         let drawn = document.render(60, Filters::default()).unwrap();
         assert!(drawn.text.contains("▸ Image · image/png\n│ \x1b[38;2;"));
         assert!(!drawn.text.contains("omitted"));
-        // A 40×20 image is 4 cells wide and one row tall, behind the gutter.
         assert_eq!(drawn.text.matches('\u{10EEEE}').count(), 4);
         assert_eq!(drawn.text.matches("│ ").count(), 1);
         assert_eq!(drawn.transmissions.len(), 1);
         assert!(drawn.transmissions[0].starts_with(b"\x1b_Ga=T,U=1,q=2,i="));
 
-        // A re-render reuses the placement: same rows, nothing new to send.
         let again = document.render(60, Filters::default()).unwrap();
         assert_eq!(again.text, drawn.text);
         assert_eq!(again.transmissions, [] as [Vec<u8>; 0]);
 
-        // Compact output never carries images.
         let compact = text::to_text_fragment(&common, &span).unwrap();
         assert!(!compact.contains('\u{10EEEE}'));
     }
@@ -1036,7 +957,6 @@ mod tests {
             .unwrap();
         assert!(!no_tools.text.contains("Tool #1"));
         assert!(!no_tools.text.contains("Result #1"));
-        // The result-only message has nothing left and is skipped whole.
         assert!(!no_tools.text.contains("Message #3"));
         assert_eq!(no_tools.message_starts.len(), 2);
 

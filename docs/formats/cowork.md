@@ -117,7 +117,7 @@ same conversation always yields the same files. A session id without the
 - The record schema and loader (`LocalAgentModeSessionManager`) were read
   from the app bundle (`app.asar`, `.vite/build/index2.chunk-*.js`) of the
   installed desktop app on 2026-08-20.
-- Authoritative mapping: `src/harness/cowork.rs` (module docs and code) and
+- Authoritative mapping: `src/harness/cowork.rs` and
   `tests/integration/cowork.rs` (fixtures shaped like real sessions).
 
 Last verified: 2026-08-20, against src/harness/cowork.rs and real local sessions.

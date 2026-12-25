@@ -1,45 +1,3 @@
-//! fx (Vercel's terminal coding agent): `~/.fx/sessions/<session-id>/`.
-//!
-//! An fx session is a *directory* of files built around an append-only event
-//! log. The files that matter here:
-//!
-//! - `events.jsonl` — the event log, one JSON object per line with a typed
-//!   envelope (`schema_version`, `log_generation`, `seq`, `event_id`,
-//!   `timestamp_ms`, `kind`, `payload`). Only `history_turn_committed` events
-//!   carry the conversation; `session_started` is the required header, and
-//!   `recovery_checkpoint_set` / `usage_checkpointed` are bookkeeping. fx's
-//!   loader is strict: it rejects unknown event kinds and unknown keys at
-//!   every level, and a tool result's `output` must be a string.
-//! - `session.json` — the derived header (id, workspace, preferences, and the
-//!   byte offsets into `events.jsonl` that pin the current generation).
-//! - `authority.json` — session identity (`authority_id`, `storage_format`).
-//! - `commit.<log_generation>.json` + an empty `commit.lock` — the commit
-//!   boundary. Both are required or fx reports the session unavailable.
-//! - `display.json` — title/preview for `fx sessions`.
-//! - `usage-v2.json`, `checkpoint.json`, `images/*.bin` — carried when present.
-//!
-//! A `history_turn_committed` turn holds `user` (prompt text + images),
-//! `execution.tool_steps` (each an intermediate assistant message with its
-//! tool calls and results), and `assistant` (the concluding text). An
-//! `interrupted` turn instead carries a single in-flight `tool_call` and a
-//! `terminal_reason`.
-//!
-//! `to_common` reads the conversation from the `history_turn_committed`
-//! events; `from_common` regenerates `events.jsonl` (header + turns) and every
-//! sidecar fx validates on resume, recomputing the byte offsets.
-//!
-//! fx's committed-turn schema has no slot for model reasoning and rejects
-//! unknown keys, so `Thinking` blocks are preserved out-of-band in a private
-//! `txcript-meta.json` sidecar that fx ignores: same-harness round trips keep
-//! reasoning, while fx resume simply renders the conversation without it.
-//!
-//! Known representational losses through `Common`: per-turn token usage and
-//! per-message model (fx stores one session model), `replace_all` on edits
-//! (fx's `edit_file` has no such flag), `terminal` action/profile and other
-//! non-Bash tool argument shapes when a session leaves fx, and the recovery
-//! checkpoint state. `execution.files` (fx's changed-file panel) is emitted
-//! empty; the conversation itself is intact.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,7 +13,6 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The fx harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fx;
 
@@ -64,14 +21,6 @@ impl Harness for Fx {
     type Body = FxSession;
 }
 
-// ── native records ─────────────────────────────────────────────────────
-
-/// Faithful in-memory representation of one fx session directory.
-///
-/// The event log stays raw JSON (`Vec<Value>`) so native ↔ disk is lossless
-/// without modeling fx's internals; only `history_turn_committed` events are
-/// interpreted by the codec, and everything else passes through untouched.
-/// The `reasoning` sidecar is seam-private (fx never writes or reads it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FxSession {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -94,8 +43,6 @@ pub struct FxSession {
     pub reasoning: Option<Value>,
 }
 
-/// One snapshot image under `images/`. `path` is its directory-relative name
-/// (e.g. `images/image-1-<hex>.bin`); the bytes are hex in the text form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FxImage {
     pub path: String,
@@ -131,8 +78,6 @@ impl TextCodec for Fx {
     }
 }
 
-// ── codec: to_common ───────────────────────────────────────────────────
-
 fn body_to_messages(body: &FxSession, fallback_ts: DateTime<Utc>) -> Vec<Message> {
     let reasoning = index_reasoning(body.reasoning.as_ref());
     let images: HashMap<&str, &FxImage> =
@@ -167,10 +112,6 @@ fn body_to_messages(body: &FxSession, fallback_ts: DateTime<Utc>) -> Vec<Message
     messages
 }
 
-/// Emit one committed (or interrupted) turn as `Common` messages. Reasoning
-/// blocks for the turn's `n`-th assistant message are keyed `(turn_idx, n)` in
-/// the private sidecar and spliced back in the same order `from_common` wrote
-/// them.
 fn emit_turn(
     turn: &Value,
     ts: DateTime<Utc>,
@@ -180,7 +121,6 @@ fn emit_turn(
     images: &HashMap<&str, &FxImage>,
     out: &mut Vec<Message>,
 ) {
-    // The user prompt opens the turn.
     let user_content = user_blocks(turn.get("user"), images);
     if !user_content.is_empty() {
         out.push(plain(Role::User, user_content, ts));
@@ -222,7 +162,6 @@ fn emit_turn(
         return;
     }
 
-    // Committed turn: intermediate steps, then the concluding text.
     if let Some(steps) = turn
         .pointer("/execution/tool_steps")
         .and_then(Value::as_array)
@@ -272,8 +211,6 @@ fn user_blocks(user: Option<&Value>, images: &HashMap<&str, &FxImage>) -> Vec<Bl
     blocks
 }
 
-/// Resolve a committed-turn image entry to inline base64, pulling the bytes
-/// from the carried `images/` snapshot it names.
 fn image_source(entry: &Value, images: &HashMap<&str, &FxImage>) -> Option<ImageSource> {
     let snapshot = entry.get("snapshot_path").and_then(Value::as_str)?;
     let bytes = &images.get(snapshot)?.data;
@@ -329,8 +266,6 @@ fn nonempty_str(v: Option<&Value>) -> Option<String> {
         .map(String::from)
 }
 
-/// Tool-call `arguments_json` is JSON-in-a-string; keep the raw string when it
-/// isn't valid JSON so nothing is dropped.
 fn parse_arguments(arguments: Option<&Value>) -> Value {
     match arguments {
         Some(Value::String(raw)) => {
@@ -388,12 +323,6 @@ fn reasoning_block(v: &Value) -> Option<Block> {
     })
 }
 
-// ── tool normalization (fx native ↔ canonical) ─────────────────────────
-
-/// fx's file/shell tools onto the Claude convention. Names and argument keys
-/// are mapped, then `Tool::from_canonical`'s `deny_unknown_fields` fallback
-/// keeps anything unexpected lossless. Non-file/shell tools (`grep_files`,
-/// `vision`, `mcp_*`, …) pass through as `Tool::Raw` under their native name.
 fn normalize_tool(name: &str, input: Value) -> Tool {
     match name {
         "read_file" => Tool::from_canonical("Read", rename_keys(input, &[("path", "file_path")])),
@@ -404,8 +333,6 @@ fn normalize_tool(name: &str, input: Value) -> Tool {
     }
 }
 
-/// Inverse of [`normalize_tool`]. Returns the native tool name and the input
-/// value to serialize into `arguments_json`.
 fn denormalize_tool(tool: &Tool) -> (String, Value) {
     let (name, input) = tool.to_canonical();
     match name.as_str() {
@@ -429,9 +356,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
     }
 }
 
-/// fx `terminal` args → canonical `Bash`: keep the command, map `cwd` to
-/// `workdir`, and drop fx-only keys (`action`, `profile`) so the typed `Bash`
-/// variant is used rather than falling to `Raw`.
 fn terminal_to_bash(input: Value) -> Value {
     let Value::Object(obj) = input else {
         return input;
@@ -447,7 +371,6 @@ fn terminal_to_bash(input: Value) -> Value {
                     out.insert("workdir".into(), v);
                 }
             }
-            // fx-specific shell keys have no canonical Bash slot.
             "action" | "profile" => {}
             _ => {
                 out.insert(k, v);
@@ -457,9 +380,6 @@ fn terminal_to_bash(input: Value) -> Value {
     Value::Object(out)
 }
 
-/// Inverse of [`terminal_to_bash`]: canonical `Bash` → fx `terminal`, synthesizing
-/// the `action`/`profile`/`cwd` fx expects. Bash-only extras with no fx slot
-/// (`timeout_ms`, `description`, `run_in_background`) are dropped.
 fn bash_to_terminal(input: &Value) -> Value {
     let command = input
         .get("command")
@@ -505,8 +425,6 @@ fn drop_keys(input: Value, keys: &[&str]) -> Value {
     }
 }
 
-// ── codec: from_common ─────────────────────────────────────────────────
-
 fn body_from_messages(meta: &Meta, messages: &[Message]) -> FxSession {
     let session_id = if meta.id.is_empty() {
         Uuid::new_v4().to_string()
@@ -526,8 +444,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> FxSession {
     let mut i = 0;
     let mut turn_idx: u64 = 0;
     while i < messages.len() {
-        // A turn opens at a prompt user message (text/image); any leading
-        // non-prompt messages form a turn with no explicit prompt.
         let prompt = if is_prompt(&messages[i]) {
             let p = Some(&messages[i]);
             i += 1;
@@ -539,8 +455,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> FxSession {
         while i < messages.len() && !is_prompt(&messages[i]) {
             i += 1;
         }
-        // A prompt carrying tool results also closes this turn; `i` stays on
-        // it so its text still opens the next.
         let body_end = i + usize::from(messages.get(i).is_some_and(has_tool_result));
         let body = &messages[body_start..body_end];
         let ts = prompt
@@ -551,8 +465,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> FxSession {
         turn_idx += 1;
     }
 
-    // Assemble the event log: the session header, then one committed event
-    // per turn. Byte offsets are computed from the rendered lines.
     let mut events: Vec<Value> = Vec::new();
     events.push(session_started(&session_id, &generation, created_ms, meta));
     let mut last_ts = created_ms;
@@ -587,8 +499,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> FxSession {
     )
 }
 
-/// Wrap a finished event log with the derived header and sidecars fx validates
-/// on resume, recomputing the byte offsets `session.json`/`commit.json` pin.
 #[allow(clippy::too_many_arguments)]
 fn assemble_body(
     meta: &Meta,
@@ -668,14 +578,9 @@ fn assemble_body(
     }
 }
 
-/// Groups `Common` messages back into fx turns, collecting the reasoning
-/// sidecar entries and image snapshots as it goes.
 struct TurnBuilder {
     images: Vec<FxImage>,
     reasoning: Vec<Value>,
-    /// `tool_use_id` → native tool name, so a result carries the same
-    /// `tool_name` its call did (fx pairs them when rebuilding the model
-    /// history — a mismatch is rejected as invalid gateway history).
     tool_names: HashMap<String, String>,
 }
 
@@ -683,8 +588,6 @@ impl TurnBuilder {
     fn build_turn(&mut self, turn_idx: u64, prompt: Option<&Message>, body: &[Message]) -> Value {
         let user = self.user_value(prompt);
 
-        // An aborted turn whose only assistant content is the in-flight call
-        // maps to fx's `interrupted` turn shape.
         if let [only] = body
             && only.role == Role::Assistant
             && only.stop_reason == Some(StopReason::Aborted)
@@ -719,7 +622,6 @@ impl TurnBuilder {
                             }));
                         }
                     } else {
-                        // Results ride on the following tool-result message.
                         let mut results = Vec::new();
                         if let Some(next) = body.get(j + 1)
                             && next.role == Role::User
@@ -737,8 +639,6 @@ impl TurnBuilder {
                     aidx += 1;
                 }
                 Role::User => {
-                    // Orphan tool results (no preceding call this turn) attach
-                    // to the last step rather than being dropped.
                     if has_tool_result(msg)
                         && let Some(Value::Object(step)) = steps.last_mut()
                         && let Some(Value::Array(existing)) = step.get_mut("tool_results")
@@ -799,8 +699,6 @@ impl TurnBuilder {
         json!({ "text": text_parts.join("\n\n"), "images": images })
     }
 
-    /// Materialize a `Common` image into an `images/` snapshot and return the
-    /// committed-turn entry that references it.
     fn push_image(&mut self, index: usize, source: &ImageSource) -> Option<Value> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(source.data.as_bytes())
@@ -912,8 +810,6 @@ impl TurnBuilder {
     }
 }
 
-/// fx stores tool output as a plain string. Anthropic-style block arrays
-/// flatten to their text; anything else structured becomes compact JSON.
 fn tool_output_string(content: &ToolOutput) -> String {
     match content {
         ToolOutput::Text(s) => s.clone(),
@@ -1032,8 +928,6 @@ fn total_bytes(events: &[Value]) -> usize {
     events.iter().map(line_bytes).sum()
 }
 
-/// Deterministic 32-hex identifiers (fx's own shape) derived from the session
-/// id, so `from_common` is a pure function of the transcript.
 const NS: Uuid = Uuid::from_bytes([
     0x0f, 0x27, 0x3b, 0x8a, 0x14, 0x62, 0x4d, 0x91, 0xb2, 0x0e, 0x71, 0x6a, 0x3d, 0x9d, 0x18, 0x2f,
 ]);
@@ -1043,8 +937,6 @@ fn derived_hex(session_id: &str, key: &str) -> String {
         .simple()
         .to_string()
 }
-
-// ── metadata ───────────────────────────────────────────────────────────
 
 fn meta_from_body(body: &FxSession) -> Meta {
     let header = body.session.as_ref();
@@ -1104,13 +996,10 @@ fn meta_from_body(body: &FxSession) -> Meta {
         title,
         cli_version: None,
         model,
-        // fx's session body carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
 
-/// The first user prompt, truncated, as a title fallback when `display.json`
-/// carries none.
 fn first_prompt_title(events: &[Value]) -> Option<String> {
     let text = events
         .iter()
@@ -1131,10 +1020,6 @@ fn first_prompt_title(events: &[Value]) -> Option<String> {
     )
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes fx session directories under a sessions root (default
-/// `~/.fx/sessions`, or `$FX_HOME/sessions`).
 #[derive(Debug, Clone)]
 pub struct FxStore {
     pub sessions_dir: PathBuf,
@@ -1147,8 +1032,6 @@ impl FxStore {
         }
     }
 
-    /// The default sessions root: `$FX_HOME/sessions` when set, else
-    /// `~/.fx/sessions`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("FX_HOME")
@@ -1158,8 +1041,6 @@ impl FxStore {
     }
 }
 
-/// Parse one fx session directory into its native body and metadata. All file
-/// reads are tolerant: a missing sidecar yields `None`, never an error.
 fn read_session(dir: &Path) -> Transcript<Fx> {
     let text = |name: &str| fs::read_to_string(dir.join(name)).ok();
     let value =
@@ -1195,7 +1076,6 @@ fn read_session(dir: &Path) -> Transcript<Fx> {
     Transcript::new(meta, body)
 }
 
-/// Read every `images/*.bin` snapshot, sorted by name for a deterministic body.
 fn load_images(dir: &Path) -> Vec<FxImage> {
     let images_dir = dir.join("images");
     let mut out: Vec<FxImage> = match fs::read_dir(&images_dir) {
@@ -1217,8 +1097,6 @@ fn load_images(dir: &Path) -> Vec<FxImage> {
     out
 }
 
-/// Whether an event log begins with fx's `session_started` header — the sniff
-/// that identifies a session directory.
 fn is_fx_session(dir: &Path) -> bool {
     let Ok(text) = fs::read_to_string(dir.join("events.jsonl")) else {
         return false;
@@ -1237,7 +1115,6 @@ impl Store for FxStore {
 
     fn discover(&self) -> Result<Vec<Discovered<PathBuf>>> {
         let Ok(entries) = fs::read_dir(&self.sessions_dir) else {
-            // No sessions root (fx never ran here) means no sessions.
             return Ok(Vec::new());
         };
         Ok(entries
@@ -1277,9 +1154,6 @@ impl Store for FxStore {
         super::checked_id_component(Fx::NAME, &id)?;
         let dir = self.sessions_dir.join(&id);
         fs::create_dir_all(&dir)?;
-        // fx refuses to load a session whose durable storage is world- or
-        // group-accessible ("private permissions unsupported"), so every file
-        // and directory must be owner-only.
         restrict_dir(&dir);
 
         let body = &transcript.body;
@@ -1314,8 +1188,6 @@ impl Store for FxStore {
                 serde_json::to_string(commit)?.as_bytes(),
             )?;
         }
-        // The commit boundary is settled: an empty `commit.lock` must exist or
-        // fx reports the session's authority unavailable.
         write_file("commit.lock", b"")?;
 
         if !body.images.is_empty() {
@@ -1334,10 +1206,6 @@ impl Store for FxStore {
         Ok(Saved { id, reference: dir })
     }
 
-    /// An fx session is a self-contained directory; delete removes it whole.
-    /// Guarded on shape and containment: the directory must carry an fx event
-    /// log and resolve (symlinks and all) to `<sessions_dir>/<id>`, so a stale
-    /// or foreign reference never removes an unrelated tree.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if !reference.join("events.jsonl").is_file() {
             return Err(Error::Malformed {
@@ -1374,16 +1242,12 @@ impl Store for FxStore {
     }
 }
 
-/// Make a session directory owner-only (`0700`). fx treats group- or
-/// world-accessible session storage as unsafe and refuses to load it.
 #[cfg(unix)]
 fn restrict_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }
 
-/// Make a session file owner-only (`0600`), for the same reason as
-/// [`restrict_dir`].
 #[cfg(unix)]
 fn restrict_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -1409,8 +1273,6 @@ fn file_fingerprint(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-// ── hashes and hex ──────────────────────────────────────────────────────
-
 fn sha256_hex(data: &[u8]) -> String {
     let digest = sha256(data);
     let mut out = String::with_capacity(64);
@@ -1423,8 +1285,6 @@ fn sha256_hex(data: &[u8]) -> String {
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-// FIPS 180-4 SHA-256, hand-rolled to keep the codec dependency-free (matching
-// the repo's other pure-Rust hashes). Only used to name/verify image snapshots.
 #[allow(clippy::many_single_char_names, clippy::unreadable_literal)]
 fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [

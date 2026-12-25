@@ -1,7 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Regressions for Codex call/result pairing when completed IDs are reused.
-
 use seam_lib::common::{Block, Role, Tool, ToolOutput};
 use seam_lib::harness::codex;
 use seam_lib::{Codec, Common, TextCodec, Transcript};
@@ -9,10 +7,6 @@ use serde_json::json;
 
 use super::{meta, msg};
 
-/// Fixed in 7b854de ("pair reused tool IDs by call occurrence"), issue #59.
-/// A global patch-ID set made a shell result use the custom-tool envelope
-/// if any later edit reused that ID. Each completed call must retain its
-/// native result type and survive reading the exported transcript.
 #[test]
 fn reused_call_ids_preserve_result_types_and_round_trip() {
     let mut common = Transcript::<Common>::new(meta("reused-calls"), Vec::new());
@@ -64,8 +58,6 @@ fn reused_call_ids_preserve_result_types_and_round_trip() {
     }
 
     let native = codex::Codex::from_common(&common).unwrap();
-    // Code mode wraps every call, patches included, in `exec`; the reused id
-    // is minted once and each call keeps its own output.
     let items: Vec<_> = native
         .body
         .iter()
@@ -88,7 +80,6 @@ fn reused_call_ids_preserve_result_types_and_round_trip() {
         );
         assert_eq!(call_id, &id);
     }
-    // Codex renames ids; the reused one is still one id for every call.
     let mut back = codex::Codex::to_common(&native).unwrap();
     let read_ids: Vec<&str> = back
         .body
@@ -111,10 +102,6 @@ fn reused_call_ids_preserve_result_types_and_round_trip() {
     assert_eq!(common, back);
 }
 
-/// Fixed in 7b854de ("pair reused tool IDs by call occurrence"), issue #59.
-/// Deduplicating canonical results by ID across the entire transcript
-/// erased other calls' only results when they reused that ID. Suppress only
-/// the matching mirror, regardless of which copy arrives first.
 #[test]
 fn reused_call_ids_deduplicate_only_their_own_mirrors() {
     let shell = json!({

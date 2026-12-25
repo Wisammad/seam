@@ -161,13 +161,15 @@ directory now.
 - Carry a `tool_use_id → native tool name` map while emitting tool calls so
   redundant result fields can be reconstructed; give orphans a fallback.
 - Fabricate required-but-derivable fields plausibly (provider from a model-id
-  prefix, zero cost objects, `totalTokens`) and comment that they are
-  best-effort historical reconstruction.
+  prefix, zero cost objects, `totalTokens`) and note in
+  `docs/formats/<name>.md` that they are best-effort historical
+  reconstruction.
 - Option-vs-zero trap: never serialize a default that parses back as
   `Some(default)` (e.g. omit an all-zero cache object entirely).
 - Some Common detail may have no native slot (thinking signatures,
-  `replace_all`, `StopReason::Other`). Accept the loss, document it in the
-  module doc, and keep the fixpoint fixture inside the representable subset.
+  `replace_all`, `StopReason::Other`). Accept the loss, document it in
+  `docs/formats/<name>.md`, and keep the fixpoint fixture inside the
+  representable subset.
 
 ### Meta
 
@@ -203,8 +205,9 @@ the Store fills it from the filename/row. Timestamp fallback: `Utc::now()`.
 Every item, in order; the exhaustive matches make most omissions compile
 errors:
 
-1. `src/harness/<name>.rs` — the whole harness, one flat file, module doc
-   explaining format + known losses.
+1. `src/harness/<name>.rs` — the whole harness, one flat file, no comments
+   (what must not break is a test); `docs/formats/<name>.md` explains the
+   format + known losses.
 2. `src/harness/mod.rs` — `pub mod <name>;`
 3. `src/transcript.rs` — `HarnessId` variant, `ALL` array (bump its length),
    `as_str`, `FromStr` with friendly aliases.
@@ -282,8 +285,8 @@ All must pass before you call it done:
    Order the resume work by cost: the read-only export/list oracle first
    (validates the display log), then one headless `-p`-style resume turn
    (validates the model log actually carries the context), then the TUI.
-5. README and module docs updated; known representational losses documented in
-   the module doc.
+5. README and `docs/formats/<name>.md` updated; known representational losses
+   documented in the latter.
 
 Report the result with: record kinds handled vs passed-through, tool mappings,
 known losses, and the resume verification outcome for both directions.

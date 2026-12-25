@@ -59,8 +59,8 @@ columns, message columns, and bookkeeping roles survive text round trips.
 ## Caveats
 
 - Read-only by design (no import API); `--with hermes` is refused.
-- Multiple same-kind reasoning blocks join with newlines on write; images
-  have no native message-row slot outside structured content parts.
+- Multiple same-kind text or reasoning blocks join with newlines on
+  write; images have no native message-row slot outside structured content parts.
 - `started_at` missing or malformed parses to the Unix epoch,
   deterministically, rather than the current time — discovery order stays
   stable for a database seam cannot fully interpret.

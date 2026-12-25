@@ -1,21 +1,8 @@
 #!/usr/bin/env bash
-# Pre-push gate mirroring .github/workflows/. Install once per clone:
-#
-#     git config core.hooksPath .githooks
-#
-# Branch pushes run the ci.yml checks (fmt, clippy, tests, wasm32, MSRV).
-# Tag pushes (v*) run the publish-crates / publish-npm guards and dry runs.
-# Bypass with `git push --no-verify`.
-#
-# Builds use CARGO_TARGET_DIR=target/pre-push so the `-D warnings` RUSTFLAGS
-# CI sets don't invalidate the dev cache in target/ on every run.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# ci.yml builds with -D warnings; the publish workflows don't, and
-# package.json's build script reads the wasm artifact from target/, so the
-# release gate restores the caller's environment (see release_gate).
 orig_rustflags="${RUSTFLAGS-}"
 orig_target_dir="${CARGO_TARGET_DIR-}"
 export RUSTFLAGS="-D warnings"
@@ -26,7 +13,7 @@ run_sanity=0
 tags=()
 
 while read -r _local_ref local_sha remote_ref _remote_sha; do
-  [ "$local_sha" = "$zero" ] && continue   # deletion
+  [ "$local_sha" = "$zero" ] && continue
   case "$remote_ref" in
     refs/tags/v*) tags+=("${remote_ref#refs/tags/}:$local_sha") ;;
     *)            run_sanity=1 ;;
@@ -46,8 +33,6 @@ step() {
     exit 1
   fi
 }
-
-# --- ci.yml ----------------------------------------------------------------
 
 sanity() {
   step "cargo fmt --all --check" cargo fmt --all --check
@@ -78,8 +63,6 @@ msrv_check() {
     printf '\033[33m! MSRV (%s) toolchain not installed; skipping (rustup toolchain install %s)\033[0m\n' "$msrv" "$msrv"
   fi
 }
-
-# --- publish-crates.yml / publish-npm.yml ----------------------------------
 
 tag_matches_manifests() {
   local tag="$1" cargo_ver npm_ver

@@ -1,45 +1,3 @@
-//! Amp (ampcode.com): one JSON document per thread at
-//! `~/.local/share/amp/threads/<T-…>.json`.
-//!
-//! The native [`Body`](Thread) is Amp's thread document — the same shape the
-//! local-first CLI wrote to disk and `amp threads export` emits today:
-//! `{v, id, created, title, env, messages, …}`. Only `messages` is typed (as
-//! raw JSON values); every other top-level key rides in `extra`, so the
-//! document round-trips without loss across schema eras (the legacy
-//! local-first files and the modern server-side export differ in bookkeeping
-//! keys like `meta`, `protocolMessageID`, and `readAt`, and in tool names —
-//! legacy `Bash{cmd,cwd}` vs modern `shell_command{command,workdir}` — all of
-//! which this codec accepts).
-//!
-//! Amp already follows the Anthropic convention: assistant messages carry
-//! `tool_use` blocks and the *user* messages that follow carry `tool_result`
-//! blocks, so messages map 1:1 onto [`Common`]. Turn attribution lives on the
-//! assistant message itself (`usage.model`, `usage.timestamp`, `state`).
-//!
-//! Current Amp CLI versions are server-authoritative: they neither read nor
-//! write the local `threads/` directory (verified by bisection — a thread
-//! file placed there is invisible to `amp threads list`/`export`). The store
-//! therefore targets the legacy local-first location, which era-matched CLI
-//! versions (`@sourcegraph/amp` ≤ early 2026) read and resume natively.
-//! Bisecting against such a version: `created` is the one top-level field
-//! its parser requires (`from_common` always writes it); `v`, `agentMode`,
-//! `nextMessageId`, and `env` are optional but observed-shaped.
-//!
-//! Known representational losses through [`Common`] (the native body keeps
-//! them; they do not survive `from_common`):
-//! - `run.progress`, `run.trackFiles`, and per-run `~debug` on tool results;
-//!   `cancelled` / `rejected-by-user` result statuses collapse to
-//!   `is_error: true` text results.
-//! - Message bookkeeping: `userState`, `fileMentions`, `interrupted`,
-//!   `originalToolUseInput`, `turnElapsedMs`, `readAt`, `protocolMessageID`,
-//!   and `usage.credits`.
-//! - An assistant with no stop reason renders as `end_turn` (Amp requires a
-//!   `state`); `StopReason::Aborted` maps to `state: {type: "cancelled"}`.
-//! - `sourcePath` on image blocks and `signature`-less thinking providers.
-//! - Shared-thread-era kinds never observed locally (`role: "parent"`
-//!   messages, `manual_bash_invocation` blocks) pass through the native body
-//!   unmodeled and carry nothing into [`Common`].
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,7 +12,6 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Amp harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Amp;
 
@@ -63,10 +20,6 @@ impl Harness for Amp {
     type Body = Thread;
 }
 
-/// Amp's thread document. `messages` holds each message as raw JSON — the
-/// codec interprets them, serde stays lossless — and every other top-level
-/// key (`v`, `id`, `created`, `title`, `env`, `agentMode`, `~debug`, …)
-/// passes through `extra` untouched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     #[serde(default)]
@@ -76,14 +29,11 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// The thread id (`T-…`) as recorded in the document.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.extra.get("id").and_then(Value::as_str)
     }
 }
-
-// ── codec: to_common ───────────────────────────────────────────────────
 
 impl Codec for Amp {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
@@ -95,8 +45,6 @@ impl Codec for Amp {
             .filter_map(|m| match m.get("role").and_then(Value::as_str) {
                 Some("user") => user_message(m, &mut last_ts),
                 Some("assistant") => assistant_message(m, &mut last_ts),
-                // Any other role (or a missing one) carries no conversational
-                // turn; the native body keeps the record.
                 _ => None,
             })
             .collect();
@@ -112,8 +60,6 @@ impl Codec for Amp {
 }
 
 impl TextCodec for Amp {
-    /// The text form is the thread JSON document — the bytes of a local
-    /// thread file, byte-compatible with `amp threads export` output.
     fn from_text(text: &str) -> Result<Transcript<Self>> {
         let thread: Thread = serde_json::from_str(text)?;
         let meta = meta_from_thread(&thread);
@@ -121,7 +67,6 @@ impl TextCodec for Amp {
     }
 
     fn to_text(transcript: &Transcript<Self>) -> Result<String> {
-        // Amp writes its thread files pretty-printed; match that.
         Ok(serde_json::to_string_pretty(&transcript.body)?)
     }
 }
@@ -141,12 +86,9 @@ fn user_message(m: &Value, last_ts: &mut DateTime<Utc>) -> Option<Message> {
             Some("text") => text_block(b),
             Some("image") => image_block(b),
             Some("tool_result") => tool_result_block(b),
-            // Unknown block kinds carry nothing into the canonical model;
-            // the native message value still round-trips them.
             _ => None,
         })
         .collect();
-    // A message whose blocks parse to nothing carries no turn.
     (!content.is_empty()).then_some(Message {
         role: Role::User,
         content,
@@ -173,12 +115,9 @@ fn assistant_message(m: &Value, last_ts: &mut DateTime<Utc>) -> Option<Message> 
             Some("thinking") => thinking_block(b),
             Some("tool_use") => tool_use_block(b),
             Some("image") => image_block(b),
-            // Unknown block kinds carry nothing into the canonical model;
-            // the native message value still round-trips them.
             _ => None,
         })
         .collect();
-    // A message whose blocks parse to nothing carries no turn.
     let message = Message {
         role: Role::Assistant,
         content,
@@ -193,15 +132,10 @@ fn assistant_message(m: &Value, last_ts: &mut DateTime<Utc>) -> Option<Message> 
     (!message.content.is_empty()).then_some(message)
 }
 
-/// A message's `content` as a block list — borrowed straight from the
-/// message in the common array case; a bare string becomes one synthetic
-/// text block value.
 fn content_values(m: &Value) -> std::borrow::Cow<'_, [Value]> {
     match m.get("content") {
         Some(Value::Array(arr)) => std::borrow::Cow::Borrowed(arr.as_slice()),
         Some(Value::String(s)) => std::borrow::Cow::Owned(vec![json!({"type": "text", "text": s})]),
-        // Content is an array (or, defensively, a string) on the wire; any
-        // other shape carries no blocks.
         _ => std::borrow::Cow::Borrowed(&[]),
     }
 }
@@ -267,11 +201,8 @@ fn tool_result_block(b: &Value) -> Option<Block> {
             false,
         ),
         Some("error") => (ToolOutput::Text(error_message(run.get("error"))), true),
-        // Cancelled and rejected runs have no canonical status of their own;
-        // both collapse to an error-flagged result (documented loss).
         Some("cancelled") => (ToolOutput::Text(reason_or("cancelled")), true),
         Some("rejected-by-user") => (ToolOutput::Text(reason_or("rejected by user")), true),
-        // An unknown or missing status keeps the whole run payload.
         _ => (ToolOutput::Json(run.clone()), false),
     };
     Some(Block::ToolResult {
@@ -300,8 +231,6 @@ fn parse_state(state: Option<&Value>) -> Option<StopReason> {
             .and_then(Value::as_str)
             .map(parse_stop_reason),
         Some("cancelled") => Some(StopReason::Aborted),
-        // "streaming" means the turn was still in flight when the thread was
-        // captured — no stop reason yet. Unknown states carry none either.
         _ => None,
     }
 }
@@ -323,8 +252,6 @@ fn parse_usage(u: &Value) -> Option<Usage> {
     let output = count("outputTokens").unwrap_or(0);
     let cache_read = count("cacheReadInputTokens");
     let cache_creation = count("cacheCreationInputTokens");
-    // An all-zero usage is what `from_common` writes when no usage was
-    // recorded; parse it back to None so the absence round-trips.
     (input != 0
         || output != 0
         || cache_read.is_some_and(|n| n != 0)
@@ -358,8 +285,6 @@ fn output_to_string(out: &ToolOutput) -> String {
     }
 }
 
-// ── codec: from_common ─────────────────────────────────────────────────
-
 fn build_thread(meta: &Meta, messages: &[Message]) -> Thread {
     let thread_id = amp_thread_id(&meta.id);
 
@@ -373,7 +298,6 @@ fn build_thread(meta: &Meta, messages: &[Message]) -> Thread {
         .collect();
 
     let mut extra = Map::new();
-    // `v` is Amp's revision counter; 1 is a plausible fresh-write value.
     extra.insert("v".into(), json!(1));
     extra.insert("id".into(), json!(thread_id));
     extra.insert("created".into(), json!(meta.timestamp.timestamp_millis()));
@@ -392,11 +316,6 @@ fn build_thread(meta: &Meta, messages: &[Message]) -> Thread {
     }
 }
 
-/// The thread id Amp will accept. Amp validates ids against `T-` followed
-/// by at least eight `[A-Za-z0-9-]` characters, so a foreign session id
-/// (a Claude uuid, a codex rollout id) becomes a *deterministic* `T-` id —
-/// `UUIDv5` over the original — and only an absent id mints a fresh random
-/// one.
 fn amp_thread_id(id: &str) -> String {
     const NS: Uuid = Uuid::from_bytes([
         0x61, 0x6d, 0x70, 0x2d, 0x74, 0x68, 0x72, 0x65, 0x61, 0x64, 0x2d, 0x69, 0x64, 0x2d, 0x6e,
@@ -409,17 +328,12 @@ fn amp_thread_id(id: &str) -> String {
     if valid {
         id.to_string()
     } else if id.is_empty() {
-        // The sole non-deterministic fallback: a brand-new id when the
-        // transcript has none.
         format!("T-{}", Uuid::new_v4())
     } else {
         format!("T-{}", Uuid::new_v5(&NS, id.as_bytes()))
     }
 }
 
-/// Best-effort historical reconstruction of the `env.initial` header Amp
-/// records at thread start — enough for `meta_from_thread` to recover the
-/// cwd, branch, and CLI version.
 fn build_env(meta: &Meta) -> Option<Value> {
     let mut initial = Map::new();
     if let Some(cwd) = meta.cwd.as_deref().filter(|c| !c.is_empty()) {
@@ -470,8 +384,6 @@ fn user_value(msg: &Message, index: usize) -> Value {
                 "toolUseID": tool_use_id,
                 "run": run_value(content, *is_error),
             })),
-            // Thinking and ToolUse never occur on user turns in the canonical
-            // model; there is nothing of them to render.
             Block::Thinking { .. } | Block::ToolUse { .. } => None,
         })
         .collect();
@@ -479,9 +391,6 @@ fn user_value(msg: &Message, index: usize) -> Value {
     m.insert("role".into(), json!("user"));
     m.insert("messageId".into(), json!(index));
     m.insert("content".into(), Value::Array(content));
-    // Amp stamps `sentAt` on messages the user actually sent; tool-result
-    // carriers don't have one (their time is recovered from the preceding
-    // assistant turn on read).
     let is_result_carrier = msg
         .content
         .iter()
@@ -546,8 +455,6 @@ fn assistant_value(msg: &Message, index: usize, meta: &Meta) -> Value {
             Block::Artifact { artifact } => {
                 Some(json!({ "type": "text", "text": artifact.display_text() }))
             }
-            // A ToolResult never occurs on assistant turns in the canonical
-            // model; there is nothing of it to render.
             Block::ToolResult { .. } => None,
         })
         .collect();
@@ -565,16 +472,12 @@ fn state_value(stop: Option<&StopReason>) -> Value {
     match stop {
         Some(StopReason::Aborted) => json!({ "type": "cancelled" }),
         Some(reason) => json!({ "type": "complete", "stopReason": stop_reason_str(reason) }),
-        // Amp requires a state; a turn with no recorded stop reason renders
-        // as a normal completion (documented loss).
         None => json!({ "type": "complete", "stopReason": "end_turn" }),
     }
 }
 
 fn stop_reason_str(r: &StopReason) -> String {
     match r {
-        // Aborted is rendered as a cancelled state by `state_value`; if it
-        // reaches here it degrades to a plain completion.
         StopReason::EndTurn | StopReason::Aborted => "end_turn".into(),
         StopReason::ToolUse => "tool_use".into(),
         StopReason::MaxTokens => "max_tokens".into(),
@@ -602,8 +505,6 @@ fn usage_value(msg: &Message, meta: &Meta) -> Value {
         "outputTokens".into(),
         json!(usage.map_or(0, |u| u.output_tokens)),
     );
-    // Cache counts only when recorded — a written 0 would read back as
-    // `Some(0)` and a `None` cache wouldn't round-trip.
     let mut total = usage.map_or(0, |u| u.input_tokens);
     if let Some(read) = usage.and_then(|u| u.cache_read_input_tokens) {
         u.insert("cacheReadInputTokens".into(), json!(read));
@@ -613,18 +514,11 @@ fn usage_value(msg: &Message, meta: &Meta) -> Value {
         u.insert("cacheCreationInputTokens".into(), json!(creation));
         total += creation;
     }
-    // Required-but-derivable bookkeeping, reconstructed best-effort: the
-    // context window Amp recorded for this model era, and the running total.
     u.insert("maxInputTokens".into(), json!(168_000));
     u.insert("totalInputTokens".into(), json!(total));
     Value::Object(u)
 }
 
-// ── tool normalization ─────────────────────────────────────────────────
-
-/// Map an Amp tool name and input onto the Claude-canonical convention.
-/// Handles both eras: legacy (`Bash{cmd,cwd}`, `Read{path,read_range}`) and
-/// modern (`shell_command{command,workdir}`). Unknown tools pass through.
 fn normalize_tool(name: &str, input: Value) -> (String, Value) {
     match name {
         "Bash" => (
@@ -661,15 +555,10 @@ fn normalize_tool(name: &str, input: Value) -> (String, Value) {
             "WebFetch".to_string(),
             rename_keys(input, &[("objective", "prompt")]),
         ),
-        // Grep already matches the canonical name and keys; web_search,
-        // painter, finder, look_at, skill, … have no canonical counterpart
-        // and pass through as themselves (landing in `Tool::Raw`).
         other => (other.to_string(), input),
     }
 }
 
-/// Exact inverse of [`normalize_tool`], emitting the legacy-era native names
-/// the local-first CLI renders natively.
 fn denormalize_tool(name: &str, input: Value) -> (String, Value) {
     match name {
         "Bash" => (
@@ -705,16 +594,10 @@ fn denormalize_tool(name: &str, input: Value) -> (String, Value) {
             "read_web_page".to_string(),
             rename_keys(input, &[("prompt", "objective")]),
         ),
-        // Grep is shared verbatim; canonical names Amp has no spelling for
-        // (MultiEdit, WebSearch, …) pass through and normalize back the same.
         other => (other.to_string(), input),
     }
 }
 
-/// `read_range: [first, last]` (1-based, inclusive) becomes canonical
-/// `offset`/`limit`. Any other shape — or a range next to explicit
-/// `offset`/`limit` keys — is left in place so the input falls through to
-/// `Tool::Raw` losslessly.
 fn read_range_to_offset(input: Value) -> Value {
     match input {
         Value::Object(mut obj) => {
@@ -728,19 +611,13 @@ fn read_range_to_offset(input: Value) -> Value {
                     obj.insert("limit".into(), json!(last - first + 1));
                     Value::Object(obj)
                 }
-                // No well-formed range to convert; keep the input untouched.
                 _ => Value::Object(obj),
             }
         }
-        // A non-object input has no keys to convert.
         other => other,
     }
 }
 
-/// Inverse of [`read_range_to_offset`]: both `offset` and `limit` fold back
-/// into `read_range`. A lone `offset` or `limit` has no exact range spelling
-/// and stays as its canonical key (which `normalize_tool` passes back
-/// unchanged, so the pair still round-trips).
 fn offset_to_read_range(input: Value) -> Value {
     match input {
         Value::Object(mut obj) => {
@@ -753,12 +630,9 @@ fn offset_to_read_range(input: Value) -> Value {
                     obj.insert("read_range".into(), json!([first, first + limit - 1]));
                     Value::Object(obj)
                 }
-                // Without both halves there is no exact range; keep the
-                // canonical keys.
                 _ => Value::Object(obj),
             }
         }
-        // A non-object input has no keys to convert.
         other => other,
     }
 }
@@ -767,10 +641,8 @@ fn range_bounds(range: &Value) -> Option<(u64, u64)> {
     match range.as_array().map(Vec::as_slice) {
         Some([first, last]) => match (first.as_u64(), last.as_u64()) {
             (Some(first), Some(last)) if first >= 1 && last >= first => Some((first, last)),
-            // Bounds that aren't ordered 1-based integers aren't a range.
             _ => None,
         },
-        // Anything but a two-element array isn't a range.
         _ => None,
     }
 }
@@ -785,15 +657,10 @@ fn rename_keys(input: Value, renames: &[(&str, &str)]) -> Value {
             }
             Value::Object(obj)
         }
-        // A non-object input has no keys to rename; pass it through untouched.
         other => other,
     }
 }
 
-// ── meta ───────────────────────────────────────────────────────────────
-
-/// Session metadata from a thread document. `id` is left empty when the
-/// document carries none; the [`Store`] fills it from the filename.
 fn meta_from_thread(thread: &Thread) -> Meta {
     let earliest_sent = thread
         .messages
@@ -824,8 +691,6 @@ fn meta_from_thread(thread: &Thread) -> Meta {
     })
 }
 
-/// The raw ingredients of a [`Meta`], shared by the full parse and the
-/// store's shallow discovery scan.
 struct MetaParts {
     id: Option<String>,
     created: Option<i64>,
@@ -859,8 +724,6 @@ fn meta_from_parts(parts: MetaParts) -> Meta {
         .and_then(|p| p.get("clientVersion"))
         .and_then(Value::as_str)
         .map(String::from);
-    // Threads with no assistant turn still record the model as an
-    // `env.initial.tags` entry of the form `model:<id>`.
     let tag_model = parts
         .env
         .as_ref()
@@ -885,15 +748,10 @@ fn meta_from_parts(parts: MetaParts) -> Meta {
         title: parts.title.filter(|t| !t.trim().is_empty()),
         cli_version,
         model: parts.model.or(tag_model),
-        // Amp threads carry no parent/fork/spawn signal in what seam reads.
         lineage: None,
     }
 }
 
-// ── file: URI helpers ──────────────────────────────────────────────────
-
-/// `file:///a%20b` → `/a b`. Anything that isn't a `file://` URI is not a
-/// local path.
 fn file_uri_to_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let bytes = rest.as_bytes();
@@ -906,7 +764,6 @@ fn file_uri_to_path(uri: &str) -> Option<String> {
                     out.push(byte);
                     i += 3;
                 } else {
-                    // A stray `%` that isn't an escape passes through verbatim.
                     out.push(b'%');
                     i += 1;
                 }
@@ -918,8 +775,6 @@ fn file_uri_to_path(uri: &str) -> Option<String> {
         }
     }
     let decoded = String::from_utf8_lossy(&out).into_owned();
-    // A drive-letter path came from Windows (`file:///C%3A/Users/x` →
-    // `/C:/Users/x`): drop the URI's leading slash and restore backslashes.
     let bytes = decoded.as_bytes();
     if bytes.len() >= 3
         && bytes[0] == b'/'
@@ -932,9 +787,6 @@ fn file_uri_to_path(uri: &str) -> Option<String> {
     Some(decoded)
 }
 
-/// `/a b` → `file:///a%20b`, percent-encoding everything outside the RFC 3986
-/// unreserved set (plus `/`). A Windows path is normalized into URI shape
-/// first (`C:\Users\x` → `file:///C%3A/Users/x`).
 fn path_to_file_uri(path: &str) -> String {
     let bytes = path.as_bytes();
     let windows = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -973,10 +825,6 @@ fn hex_pair(hi: u8, lo: u8) -> Option<u8> {
     Some(digit(hi)? * 16 + digit(lo)?)
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes Amp threads as JSON documents in a flat directory
-/// (default `~/.local/share/amp/threads`).
 #[derive(Debug, Clone)]
 pub struct AmpStore {
     pub threads_dir: PathBuf,
@@ -989,16 +837,12 @@ impl AmpStore {
         }
     }
 
-    /// The default threads directory, honoring `AMP_THREADS_DIR` /
-    /// `XDG_DATA_HOME`, falling back to `~/.local/share/amp/threads`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("AMP_THREADS_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                // amp's own platform switch consults XDG_DATA_HOME only off
-                // Windows; there the data dir is always `<home>\.local\share\amp`.
                 if cfg!(windows) {
                     None
                 } else {
@@ -1025,15 +869,12 @@ impl Store for AmpStore {
 
     fn discover(&self) -> Result<Vec<Discovered<PathBuf>>> {
         if self.threads_dir.is_dir() {
-            // An unreadable directory lists nothing.
             let entries = fs::read_dir(&self.threads_dir).into_iter().flatten();
             Ok(entries
                 .flatten()
                 .map(|entry| entry.path())
                 .filter(|path| path.extension().is_some_and(|e| e == "json"))
                 .filter_map(|path| {
-                    // A file that fails to read or isn't a thread document is
-                    // skipped, not fatal.
                     let text = fs::read_to_string(&path).ok()?;
                     let mut meta = scan_meta(&text)?;
                     if meta.id.is_empty() {
@@ -1046,7 +887,6 @@ impl Store for AmpStore {
                 })
                 .collect())
         } else {
-            // A missing root means no threads, not an error.
             Ok(Vec::new())
         }
     }
@@ -1060,9 +900,6 @@ impl Store for AmpStore {
     }
 
     fn save(&self, transcript: &Transcript<Amp>) -> Result<Saved<PathBuf>> {
-        // The document's own id wins: it is the one `from_common` shaped to
-        // Amp's `T-…` rules, and the one the CLI resumes by. A foreign
-        // `meta.id` (a Claude uuid) is not a valid Amp thread id.
         let id = transcript
             .body
             .id()
@@ -1083,9 +920,6 @@ impl Store for AmpStore {
         })
     }
 
-    /// Removes an Amp thread document. Guarded on shape and containment: the
-    /// reference must be a `.json` file resolving directly under `threads_dir`,
-    /// so a foreign or stale reference never removes an unrelated file.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if reference.extension().is_none_or(|ext| ext != "json") {
             return Err(Error::Malformed {
@@ -1115,11 +949,6 @@ impl Store for AmpStore {
     }
 }
 
-// ── discover: shallow meta scan ────────────────────────────────────────
-
-/// Shallow mirror of [`Thread`] for discovery: top-level metadata is typed,
-/// message payloads are skipped rather than built. `v` doubles as the format
-/// sniff — every Amp thread document carries it.
 #[derive(Deserialize)]
 struct ScanThread {
     v: Option<serde::de::IgnoredAny>,
@@ -1135,7 +964,6 @@ struct ScanThread {
     messages: Vec<ScanMessage>,
 }
 
-/// Only the attribution keys; block content is never built.
 #[derive(Deserialize)]
 struct ScanMessage {
     #[serde(default)]
@@ -1156,13 +984,8 @@ struct ScanUsage {
     model: Option<String>,
 }
 
-/// [`meta_from_thread`] over a shallow scan of the raw text — equivalent to
-/// `from_text(text)?.meta`, but discovery never builds message content.
-/// `None` when the text isn't an Amp thread document.
 fn scan_meta(text: &str) -> Option<Meta> {
     let scan: ScanThread = serde_json::from_str(text).ok()?;
-    // The `v` revision counter marks the format; a JSON file without it is
-    // some other artifact that happens to live in the directory.
     scan.v.as_ref()?;
     let earliest_sent = scan
         .messages
@@ -1185,7 +1008,6 @@ fn scan_meta(text: &str) -> Option<Meta> {
 
 fn file_fingerprint(path: &Path) -> String {
     match fs::metadata(path) {
-        // An unreadable file has no fingerprint.
         Err(_) => String::new(),
         Ok(meta) => {
             let mtime = meta

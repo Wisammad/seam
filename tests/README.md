@@ -41,17 +41,17 @@ references cannot escape a store root), `store_delete`, `search`, and
 conversations for every harness that writes (all but the pull-only Claude
 Chat and ChatGPT) at once. The generator in `properties`
 is deliberately constrained to what every harness models; widen it
-deliberately (see its module docs), and commit any
+deliberately (per-harness losses are in `docs/formats/`), and commit any
 `tests/proptest-regressions/` file proptest writes — that is its record of
 past failing seeds.
 
 ## Regression
 
-`tests/regression/` — one test per bug that actually shipped, cited by the
-commit that fixed it, self-contained enough to understand the incident from
-this file alone. The rule: if a test exists because something *broke* (here
-or upstream), it goes here with the story in its doc comment. If it exists
-because something must always hold, it's an integration test.
+`tests/regression/` — one test per bug that actually shipped, self-contained
+enough to understand the incident from this file alone. The rule: if a test
+exists because something *broke* (here or upstream), it goes here, named after
+what broke. If it exists because something must always hold, it's an
+integration test.
 
 ## Benchmarks
 

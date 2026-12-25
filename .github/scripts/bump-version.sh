@@ -1,8 +1,4 @@
 #!/usr/bin/env sh
-# Set the release version everywhere it lives, then refresh the lockfile.
-# Usage: bump-version.sh 0.13.0
-# Four locations: the library manifest, the CLI manifest, the CLI's pin on
-# the library, and package.json. All must agree or the release guards fail.
 set -eu
 ver="$1"
 case "$ver" in

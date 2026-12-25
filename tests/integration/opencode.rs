@@ -1,11 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the `OpenCode` codec — the part→block transform
-//! (synthetic/bookkeeping parts dropped, tool parts split into use+result,
-//! turn usage/finish attached), the 2.x `session_message` reader and writer,
-//! and the codec fixpoint through Common. The
-//! `SQLite` store has its own feature-gated unit test in the module.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::opencode;
@@ -50,9 +44,6 @@ fn an_empty_export_keeps_its_version_through_text() {
 
 #[test]
 fn to_common_splits_parts_and_attaches_turn_usage() {
-    // One user message and one assistant message whose parts mix reasoning,
-    // text, a completed edit tool, and trailing text — plus bookkeeping parts
-    // (step-start/finish) that must be ignored.
     let export: opencode::Export = serde_json::from_value(json!({
         "info": { "id": "ses_1", "directory": "/repo" },
         "messages": [
@@ -87,7 +78,6 @@ fn to_common_splits_parts_and_attaches_turn_usage() {
     let common = opencode::OpenCode::to_common(&Transcript::new(meta(), export)).unwrap();
     let msgs = &common.body;
 
-    // user | assistant(reasoning+text) | assistant(ToolUse) | user(ToolResult) | assistant(text)
     assert_eq!(msgs.len(), 5);
 
     assert!(
@@ -99,7 +89,6 @@ fn to_common_splits_parts_and_attaches_turn_usage() {
     );
     assert!(matches!(&msgs[1].content[1], common::Block::Text { text } if text == "On it."));
 
-    // `edit` normalizes to a typed Edit with renamed keys.
     assert!(matches!(
         &msgs[2].content[0],
         common::Block::ToolUse { id, tool: common::Tool::Edit { file_path, old_string, new_string, .. } }
@@ -111,7 +100,6 @@ fn to_common_splits_parts_and_attaches_turn_usage() {
             if tool_use_id == "call-1" && t == "done"
     ));
 
-    // Usage + finish land on the turn's last assistant message.
     let last = &msgs[4];
     assert!(
         matches!(&last.content[0], common::Block::Text { text } if text == "Finished the edit.")
@@ -178,10 +166,6 @@ fn pending_tool_call_has_no_result() {
     ));
 }
 
-/// Shaped to round-trip through `OpenCode`'s grouping (call ids already in its
-/// `call_` + 24 hex shape, since the writer re-derives any other): each assistant turn is its
-/// own message, every assistant carries a model and a `stop_reason` (`OpenCode`
-/// requires a finish), and the tool turn's result folds into the tool part.
 fn sample_common() -> Transcript<Common> {
     let model = || Some("claude-opus-4-7".to_string());
     let body = vec![
@@ -240,8 +224,6 @@ fn sample_common() -> Transcript<Common> {
                 content: common::ToolOutput::Text("Edited a.rs (1 replacement)".into()),
                 is_error: false,
             }],
-            // OpenCode folds the result into the tool part, so it shares the
-            // tool turn's timestamp — reflect that for the fixpoint.
             timestamp: ts("2026-01-02T03:04:08.000Z"),
             model: None,
             stop_reason: None,
@@ -361,7 +343,6 @@ fn sample_parallel_common() -> Transcript<Common> {
     Transcript::new(meta, body)
 }
 
-/// Message `type`s of a 2.x document, in order.
 fn v2_types(export: &opencode::Export) -> Vec<String> {
     let opencode::Export::V2 { messages, .. } = export else {
         panic!("from_common must write the 2.x document");
@@ -388,11 +369,8 @@ fn parallel_tool_calls_fold_their_results_into_one_assistant_message() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0]["name"], "read");
     assert_eq!(calls[0]["state"]["status"], "completed");
-    // `read` input is renamed to `path`; the result is not `N\tline`, so it
-    // stays as it was.
     assert_eq!(calls[0]["state"]["input"], json!({ "path": "/repo/a.rs" }));
     assert_eq!(calls[0]["state"]["content"][0]["text"], "file content a");
-    // An edit's result is OpenCode's own boilerplate, path relative to cwd.
     assert_eq!(calls[1]["name"], "edit");
     assert_eq!(
         calls[1]["state"]["content"][0]["text"],
@@ -418,11 +396,11 @@ fn v2_ids_are_deterministic_and_opencode_shaped() {
         session.starts_with("ses_") && session.len() == 30,
         "{session}"
     );
+    assert_eq!(session, "ses_483567377ffeBlDkqITZ2i6OQo");
     for m in messages {
         let id = m["id"].as_str().unwrap();
         assert!(id.starts_with("msg_") && id.len() == 30, "{id}");
     }
-    // `id` is the `session_message` primary key, even within one millisecond.
     let mut same_ms = common.clone();
     let first = same_ms.body[0].timestamp;
     for m in &mut same_ms.body {
@@ -437,7 +415,6 @@ fn v2_ids_are_deterministic_and_opencode_shaped() {
     let ids: std::collections::HashSet<&str> =
         same_ms.iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids.len(), same_ms.len());
-    // An id already shaped `ses…` is kept.
     common.meta.id = session.to_string();
     let again = opencode::OpenCode::from_common(&common).unwrap().body;
     let opencode::Export::V2 { info: kept, .. } = &again else {
@@ -445,14 +422,11 @@ fn v2_ids_are_deterministic_and_opencode_shaped() {
     };
     assert_eq!(kept["id"], session);
     assert_eq!(again, a);
-    // Source ids that are not `call_` + 24 hex are re-derived.
     let tool = messages[1]["content"][0]["id"].as_str().unwrap();
     assert!(tool.starts_with("call_") && tool.len() == 29, "{tool}");
     assert_ne!(tool, "call-1");
 }
 
-/// A session of shell and read calls: a failed command, a read, an empty
-/// output, a refused command, a second prompt, and a call that never returned.
 fn shell_session() -> Transcript<Common> {
     let user = |text: &str, t: &str| common::Message {
         role: common::Role::User,
@@ -538,7 +512,6 @@ fn v2_write_maps_shell_read_idle_and_exit_codes() {
         panic!("not 2.x");
     };
     let part = |i: usize| &messages[i]["content"][0];
-    // Non-zero exit: still `completed`, with the exit notice and code.
     assert_eq!(part(1)["name"], "shell");
     assert_eq!(
         part(1)["state"]["input"],
@@ -553,23 +526,19 @@ fn v2_write_maps_shell_read_idle_and_exit_codes() {
         part(1)["state"]["metadata"],
         json!({ "truncated": false, "exit": 3 })
     );
-    // Read results get OpenCode's header and `N: line`.
     assert_eq!(part(2)["name"], "read");
     assert_eq!(
         part(2)["state"]["content"][0]["text"],
         "Read file /repo/x.txt, lines 1-2\n1: one\n2: two"
     );
-    // Empty output is `(no output)`; a refused command is a tool error.
     assert_eq!(part(3)["state"]["content"][0]["text"], "(no output)");
     assert_eq!(part(3)["state"]["metadata"]["exit"], 0);
     assert_eq!(part(4)["state"]["status"], "error");
     assert_eq!(part(4)["state"]["error"]["message"], "refused");
-    // A call with no result ends the session interrupted.
     assert_eq!(part(7)["state"]["error"]["type"], "tool.interrupted");
     assert_eq!(messages[8]["outcome"], "interrupted");
     assert_eq!(messages[5]["outcome"], "succeeded");
 
-    // And back: the exit code is the canonical `Exit code N` error again.
     let back = opencode::OpenCode::to_common(&Transcript::new(meta(), export)).unwrap();
     assert!(matches!(
         &back.body[2].content[0],
@@ -635,7 +604,6 @@ fn v2_messages_read_to_common() {
     }))
     .unwrap();
     let t = opencode::OpenCode::to_common(&Transcript::new(meta(), export)).unwrap();
-    // user | reasoning | read | result | shell | result | grep | result | text
     assert_eq!(t.body.len(), 9);
     assert!(matches!(&t.body[0].content[0], common::Block::Text { text } if text == "look"));
     assert!(matches!(
@@ -828,8 +796,6 @@ fn an_image_read_keeps_its_file_item_both_ways() {
     )));
 }
 
-/// `sample_parallel_common` with its first result replaced by `output`,
-/// written as 2.x: that call's `state.content`.
 fn written_result_items(output: serde_json::Value) -> serde_json::Value {
     let mut common = sample_parallel_common();
     let common::Block::ToolResult { content, .. } = common

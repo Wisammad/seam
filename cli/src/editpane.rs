@@ -1,11 +1,3 @@
-//! The user's editor, run from inside the crop editor.
-//!
-//! A terminal editor runs in a pseudo-terminal sized to a pane of the
-//! screen: its output is parsed into a screen the pane paints, every key
-//! is forwarded as the bytes a terminal would send, and the pane closes
-//! when the editor exits. An editor that opens a window of its own runs
-//! detached, and the crop editor waits for it to close.
-
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
@@ -13,7 +5,6 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// The editor to run: `$VISUAL`, else `$EDITOR`, else `notepad` on Windows or `vi` on Unix.
 pub(crate) fn editor_command() -> String {
     ["VISUAL", "EDITOR"]
         .iter()
@@ -31,8 +22,6 @@ pub(crate) fn editor_command() -> String {
         })
 }
 
-/// The editor's name as the user knows it: the command's program, without
-/// its directory.
 pub(crate) fn editor_name(command: &str) -> String {
     let program = command.split_whitespace().next().unwrap_or(command);
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -43,8 +32,6 @@ pub(crate) fn editor_name(command: &str) -> String {
         .to_string()
 }
 
-/// Whether the command opens a window of its own rather than drawing in
-/// the terminal, so it cannot run in a pane.
 pub(crate) fn opens_a_window(command: &str) -> bool {
     const WINDOWED: &[&str] = &[
         "code",
@@ -82,7 +69,6 @@ pub(crate) fn opens_a_window(command: &str) -> bool {
         .or_else(|| name.strip_suffix(".bat"))
         .unwrap_or(&name);
     if matches!(name, "emacs" | "emacsclient") {
-        // Emacs draws in the terminal only when asked to.
         return !command
             .split_whitespace()
             .skip(1)
@@ -91,7 +77,6 @@ pub(crate) fn opens_a_window(command: &str) -> bool {
     WINDOWED.contains(&name)
 }
 
-/// `command "<file>"` through the shell, so `$EDITOR` may carry arguments.
 fn shell_invocation(command: &str) -> (&'static str, Vec<String>) {
     if cfg!(windows) {
         ("cmd", vec!["/C".into(), command.to_string()])
@@ -103,11 +88,6 @@ fn shell_invocation(command: &str) -> (&'static str, Vec<String>) {
     }
 }
 
-/// Run `command` on `file` in the terminal itself, inheriting it, and wait.
-/// The caller has already handed the terminal over.
-///
-/// # Errors
-/// When the command cannot start or exits unsuccessfully.
 pub(crate) fn run_in_terminal(command: &str, file: &Path) -> Result<(), String> {
     let (program, args) = shell_invocation(command);
     let status = std::process::Command::new(program)
@@ -122,7 +102,6 @@ pub(crate) fn run_in_terminal(command: &str, file: &Path) -> Result<(), String> 
     }
 }
 
-/// A terminal editor drawing into a pane.
 pub(crate) struct Pane {
     parser: Arc<RwLock<vt100::Parser>>,
     master: Box<dyn MasterPty + Send>,
@@ -131,10 +110,6 @@ pub(crate) struct Pane {
 }
 
 impl Pane {
-    /// Start `command` on `file` in a pseudo-terminal `rows` by `cols`.
-    ///
-    /// # Errors
-    /// When no pseudo-terminal can be opened or the command cannot start.
     pub(crate) fn open(command: &str, file: &Path, rows: u16, cols: u16) -> Result<Self, String> {
         let size = PtySize {
             rows: rows.max(1),
@@ -158,8 +133,6 @@ impl Pane {
             .slave
             .spawn_command(builder)
             .map_err(|error| format!("starting `{command}`: {error}"))?;
-        // The editor holds the only other end now; closing ours lets the
-        // reader see the end of its output when it exits.
         drop(pair.slave);
         let mut reader = pair
             .master
@@ -192,7 +165,6 @@ impl Pane {
         })
     }
 
-    /// The editor's screen, for painting.
     pub(crate) fn screen(&self) -> Option<RwLockReadGuard<'_, vt100::Parser>> {
         self.parser.read().ok()
     }
@@ -202,8 +174,6 @@ impl Pane {
         if let Ok(mut parser) = self.parser.write() {
             parser.screen_mut().set_size(rows, cols);
         }
-        // A pane the editor cannot be told about keeps its old size; the
-        // next paint clips it, which is the best that can be done.
         let _ = self.master.resize(PtySize {
             rows,
             cols,
@@ -212,7 +182,6 @@ impl Pane {
         });
     }
 
-    /// Forward a key to the editor.
     pub(crate) fn key(&mut self, key: &KeyEvent) {
         let application_cursor = self
             .parser
@@ -225,7 +194,6 @@ impl Pane {
         }
     }
 
-    /// Forward pasted text to the editor, bracketed when it asked for that.
     pub(crate) fn paste(&mut self, text: &str) {
         let bracketed = self
             .parser
@@ -240,7 +208,6 @@ impl Pane {
         let _ = self.writer.flush();
     }
 
-    /// `Some` once the editor has exited: whether it did so cleanly.
     pub(crate) fn finished(&mut self) -> Option<Result<(), String>> {
         match self.child.try_wait() {
             Ok(Some(status)) if status.success() => Some(Ok(())),
@@ -253,21 +220,17 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        // Closing the pane must not leave an editor behind.
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
         }
     }
 }
 
-/// An editor running in a window of its own.
 pub(crate) struct Detached {
     child: std::process::Child,
 }
 
 impl Detached {
-    /// # Errors
-    /// When the command cannot start.
     pub(crate) fn open(command: &str, file: &Path) -> Result<Self, String> {
         let (program, args) = shell_invocation(command);
         let child = std::process::Command::new(program)
@@ -281,7 +244,6 @@ impl Detached {
         Ok(Self { child })
     }
 
-    /// `Some` once the editor has exited: whether it did so cleanly.
     pub(crate) fn finished(&mut self) -> Option<Result<(), String>> {
         match self.child.try_wait() {
             Ok(Some(status)) if status.success() => Some(Ok(())),
@@ -292,13 +254,10 @@ impl Detached {
     }
 }
 
-/// The bytes a terminal sends for `key`: xterm's encoding, with the cursor
-/// keys in application mode when the editor switched to it.
 pub(crate) fn encode_key(key: &KeyEvent, application_cursor: bool) -> Vec<u8> {
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    // xterm's modifier parameter: 1 + shift(1) + alt(2) + control(4).
     let modifier = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(control);
     let csi = |body: &str, suffix: char| -> Vec<u8> {
         if modifier > 1 {
@@ -364,8 +323,6 @@ pub(crate) fn encode_key(key: &KeyEvent, application_cursor: bool) -> Vec<u8> {
         }
         _ => Vec::new(),
     };
-    // Alt sends an escape before the key, except where it is already a
-    // modifier parameter.
     if alt
         && matches!(
             key.code,
@@ -447,7 +404,6 @@ mod tests {
         assert_eq!(encode_key(&plain(KeyCode::CapsLock), false), [] as [u8; 0]);
     }
 
-    /// Wait up to two seconds for `done` to hold.
     #[cfg(unix)]
     fn settle(mut done: impl FnMut() -> bool) -> bool {
         for _ in 0..200 {
@@ -466,7 +422,6 @@ mod tests {
         let file = dir.path().join("message.md");
         std::fs::write(&file, "draft body\n").unwrap();
 
-        // Print the file, then echo what is typed until EOF.
         let mut pane = Pane::open("sh -c 'cat \"$1\"; cat' _", &file, 10, 40).unwrap();
         assert!(settle(|| {
             pane.screen()

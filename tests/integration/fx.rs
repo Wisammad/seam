@@ -1,9 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! fx harness tests: Store round trip, metadata discovery, Common extraction,
-//! codec fixpoints, and format-specific behavior (errored results, images,
-//! interrupted turns, reasoning preserved in the private sidecar).
-
 use chrono::{DateTime, Utc};
 use seam_lib::common::{Block, ImageSource, Message, Meta, Role, StopReason, Tool, ToolOutput};
 use seam_lib::harness::fx::{Fx, FxStore};
@@ -27,7 +23,6 @@ fn png_image_block() -> Block {
     }
 }
 
-/// One event-log line in fx's envelope shape.
 fn event(seq: u64, ts_ms: i64, kind: &str, payload: &Value) -> Value {
     json!({
         "schema_version": 1,
@@ -40,7 +35,6 @@ fn event(seq: u64, ts_ms: i64, kind: &str, payload: &Value) -> Value {
     })
 }
 
-/// A tool result in fx's committed shape.
 fn tool_result(id: &str, status: &str, output: &str) -> Value {
     json!({
         "tool_call_id": id,
@@ -61,9 +55,6 @@ fn tool_result(id: &str, status: &str, output: &str) -> Value {
     })
 }
 
-/// The event log, modeling the real sample's shapes: the header, a tool-rich
-/// committed turn (read/terminal/edit with a failed terminal), a bookkeeping
-/// event, an image turn, and one unmodeled event that must survive.
 fn events_jsonl() -> String {
     let started = json!({
         "id": SESSION_ID,
@@ -132,7 +123,6 @@ fn events_jsonl() -> String {
         ),
         event(3, 1_787_599_037_222, "history_turn_committed", &tool_turn),
         event(4, 1_787_599_045_084, "history_turn_committed", &image_turn),
-        // Unmodeled bookkeeping: must pass through untouched.
         event(
             5,
             1_787_599_045_100,
@@ -164,7 +154,6 @@ fn session_json() -> String {
     .to_string()
 }
 
-/// Write the native fixture under `<root>/<id>/` the way fx lays a session out.
 fn write_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let dir = root.join(SESSION_ID);
     std::fs::create_dir_all(dir.join("images")).unwrap();
@@ -194,7 +183,6 @@ fn write_fixture(root: &std::path::Path) -> std::path::PathBuf {
         .to_string(),
     )
     .unwrap();
-    // The image bytes the second turn references.
     std::fs::write(dir.join("images/image-1-3fd6e6be528c182d.bin"), b"PNGbytes").unwrap();
     dir
 }
@@ -206,7 +194,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let store = FxStore::new(src.path());
     let first = store.load(&session_dir).unwrap();
 
-    // The unmodeled event is carried, untouched.
     assert!(
         first
             .body
@@ -214,7 +201,6 @@ fn store_round_trip_is_lossless_on_disk() {
             .iter()
             .any(|e| { e.get("kind").and_then(Value::as_str) == Some("custom_marker") })
     );
-    // The image bytes came along.
     assert_eq!(first.body.images.len(), 1);
     assert_eq!(first.body.images[0].data, b"PNGbytes");
 
@@ -222,12 +208,32 @@ fn store_round_trip_is_lossless_on_disk() {
     let dst_store = FxStore::new(dst.path());
     let saved = dst_store.save(&first).unwrap();
 
-    // fx's directory encoding: the session id is the directory name.
     assert_eq!(saved.id, SESSION_ID);
     assert_eq!(saved.reference, dst.path().join(SESSION_ID));
 
     let second = dst_store.load(&saved.reference).unwrap();
     assert_eq!(first, second);
+}
+
+#[test]
+fn a_saved_session_keeps_its_reasoning_in_owner_only_files() {
+    let native = Fx::from_common(&representable_common()).unwrap();
+    let root = TempDir::new().unwrap();
+    let store = FxStore::new(root.path());
+    let saved = store.save(&native).unwrap();
+
+    assert!(saved.reference.join("txcript-meta.json").is_file());
+    assert_eq!(
+        store.load(&saved.reference).unwrap().body.reasoning,
+        native.body.reasoning
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&saved.reference), 0o700);
+        assert_eq!(mode(&saved.reference.join("events.jsonl")), 0o600);
+    }
 }
 
 #[test]
@@ -263,10 +269,6 @@ fn to_common_extracts_conversation_with_typed_tools() {
     let common = Fx::to_common(&store.load(&dir).unwrap()).unwrap();
     let msgs = &common.body;
 
-    // session_started, usage_checkpointed and custom_marker are skipped; two
-    // committed turns produce their messages.
-    // turn 1: user, assistant(step text + 4 tool uses), user(4 results),
-    //         assistant("DONE"). turn 2: user(text+image), assistant("Solid red.")
     assert_eq!(msgs.len(), 6);
 
     assert_eq!(msgs[0].role, Role::User);
@@ -277,11 +279,10 @@ fn to_common_extracts_conversation_with_typed_tools() {
         }]
     );
 
-    // The tool-bearing assistant message: typed tools with renamed keys.
     let assistant = &msgs[1];
     assert_eq!(assistant.role, Role::Assistant);
     assert_eq!(assistant.model.as_deref(), Some("zai/glm-5.2"));
-    assert_eq!(assistant.content.len(), 5); // step text + 4 tool uses
+    assert_eq!(assistant.content.len(), 5);
     assert_eq!(
         assistant.content[1],
         Block::ToolUse {
@@ -319,7 +320,6 @@ fn to_common_extracts_conversation_with_typed_tools() {
         }
     );
 
-    // Results pair by call id; the failed terminal marks is_error.
     let results = &msgs[2];
     assert_eq!(results.role, Role::User);
     assert_eq!(results.content.len(), 4);
@@ -332,7 +332,6 @@ fn to_common_extracts_conversation_with_typed_tools() {
         }
     );
 
-    // Concluding text, with the turn's stop reason.
     assert_eq!(
         msgs[3].content,
         vec![Block::Text {
@@ -341,7 +340,6 @@ fn to_common_extracts_conversation_with_typed_tools() {
     );
     assert_eq!(msgs[3].stop_reason, Some(StopReason::EndTurn));
 
-    // The image turn: text + the snapshot image re-inlined from images/.
     assert_eq!(
         msgs[4].content,
         vec![
@@ -359,10 +357,6 @@ fn to_common_extracts_conversation_with_typed_tools() {
     );
 }
 
-/// A Common transcript at fx's native granularity: one timestamp per turn,
-/// text and tool calls grouped per assistant message, thinking on its own,
-/// results one message per tool round, stop reason on each turn's last
-/// assistant message.
 #[allow(clippy::too_many_lines)]
 fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
@@ -454,7 +448,6 @@ fn representable_common() -> Transcript<seam_lib::Common> {
             stop_reason: Some(StopReason::EndTurn),
             usage: None,
         },
-        // A second turn with a plain prompt and reply.
         Message {
             role: Role::User,
             content: vec![Block::Text {
@@ -500,12 +493,10 @@ fn from_common_is_deterministic() {
 fn from_common_regenerates_the_header_and_commit_boundary() {
     let native = Fx::from_common(&representable_common()).unwrap();
 
-    // The event log opens with the required session_started header.
     assert_eq!(
         native.body.events[0].get("kind").and_then(Value::as_str),
         Some("session_started")
     );
-    // The header's byte offsets pin the actual rendered log.
     let session = native.body.session.as_ref().unwrap();
     let rendered: usize = native
         .body
@@ -517,7 +508,6 @@ fn from_common_regenerates_the_header_and_commit_boundary() {
         session.get("event_log_bytes").and_then(Value::as_u64),
         Some(rendered as u64)
     );
-    // The commit boundary agrees on the through byte count.
     let commit = native.body.commit.as_ref().unwrap();
     assert_eq!(
         commit
@@ -526,7 +516,6 @@ fn from_common_regenerates_the_header_and_commit_boundary() {
         Some(rendered as u64)
     );
 
-    // Reasoning lives in the private sidecar, keyed by turn/assistant index.
     let reasoning = native.body.reasoning.as_ref().unwrap();
     let entries = reasoning.get("entries").and_then(Value::as_array).unwrap();
     assert_eq!(entries.len(), 1);
@@ -535,7 +524,6 @@ fn from_common_regenerates_the_header_and_commit_boundary() {
         Some("Find the helper first")
     );
 
-    // The edit denormalizes to fx's native `edit_file` with a `path` key.
     let call = native
         .body
         .events
@@ -562,7 +550,6 @@ fn from_common_regenerates_the_header_and_commit_boundary() {
 #[test]
 fn errored_and_structured_results_round_trip_and_flatten() {
     let mut common = representable_common();
-    // Replace the second turn's reply with a structured JSON tool result.
     common.body[2].content = vec![
         Block::ToolResult {
             tool_use_id: "call-1".into(),
@@ -579,8 +566,6 @@ fn errored_and_structured_results_round_trip_and_flatten() {
         },
     ];
     let native = Fx::from_common(&common).unwrap();
-    // fx stores results as plain strings: block arrays flatten to their text,
-    // other JSON becomes compact string.
     let outputs: Vec<String> = native
         .body
         .events
@@ -591,7 +576,6 @@ fn errored_and_structured_results_round_trip_and_flatten() {
         .collect();
     assert_eq!(outputs[0], "first\n\nsecond");
     assert_eq!(outputs[1], r#"{"tool_name":"WebFetch"}"#);
-    // The failure status survives back to Common.
     let back = Fx::to_common(&native).unwrap();
     let is_errors: Vec<bool> = back
         .body
@@ -657,7 +641,6 @@ fn interrupted_turn_round_trips() {
     );
 
     let native = Fx::from_common(&common).unwrap();
-    // The turn is written in fx's interrupted shape.
     let kind = native
         .body
         .events
@@ -707,7 +690,6 @@ fn unparseable_tool_arguments_fall_back_to_raw_string() {
 
     let store = FxStore::new(root.path());
     let common = Fx::to_common(&store.load(&dir).unwrap()).unwrap();
-    // msgs[0] is the "hi" prompt; the raw tool call rides the assistant step.
     assert_eq!(
         common.body[1].content[0],
         Block::ToolUse {

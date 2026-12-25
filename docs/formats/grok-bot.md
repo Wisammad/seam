@@ -105,6 +105,9 @@ with `POST /api/deleteAgent` `{id}` so half-created bots are not left in the
 sidebar. Delete errors are logged and ignored; the original mint error is
 returned. Successful mints do not delete.
 
+Cloning an existing agent with its full blob history is a separate path
+(`duplicateAgent` plus a DB restore) that seam does not take.
+
 ### `--metadata`
 
 Repeatable `key=value` or a JSON object, merged left-to-right. `grok_bot`

@@ -1,4 +1,3 @@
-//! Explicit Cowork attachment carriers. Ordinary tool paths are not attachments.
 use crate::common::{Artifact, ArtifactSource};
 use crate::{Error, Result};
 use serde_json::Value;
@@ -12,7 +11,6 @@ pub(super) struct FileRef {
     pub uuid: Option<String>,
 }
 
-// Keep the observed attachment shapes together for review.
 #[allow(clippy::too_many_lines)]
 pub(super) fn references(payload: &Value) -> Vec<FileRef> {
     let mut files = BTreeMap::new();
@@ -62,8 +60,6 @@ pub(super) fn references(payload: &Value) -> Vec<FileRef> {
             }
         }
     }
-    // The app prefixes the user prompt with its attachment manifest. Never
-    // scan arbitrary prose, shell commands, or Read/Write tool arguments.
     let content = payload.pointer("/message/content");
     let texts: Vec<&str> = match content {
         Some(Value::String(text)) => vec![text],
@@ -91,7 +87,6 @@ pub(super) fn references(payload: &Value) -> Vec<FileRef> {
         }
     }
     for file in payload["file_attachments"].as_array().into_iter().flatten() {
-        // Images already have their exact bytes in SDK image blocks.
         if file["is_image"] == true {
             continue;
         }
@@ -171,7 +166,6 @@ pub(super) fn error(detail: &str) -> Error {
     }
 }
 
-/// A fallback for local cache files, whose attachment manifests omit MIME types.
 pub(super) fn media_type(name: &str) -> Option<&'static str> {
     let extension = std::path::Path::new(name)
         .extension()?

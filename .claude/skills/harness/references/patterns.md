@@ -71,7 +71,7 @@ blindly.
   pattern as claude_code. `MessageEntry.message` stays raw `Value` (pi's
   role union is messy; "a faithful Value is the lossless choice").
 - Tree punt: entries carry `id`/`parentId`; bytes preserved, file order taken
-  as linear, single-branch assumption documented in the module doc.
+  as linear, single-branch assumption documented in `docs/formats/pi.md`.
 - `bashExecution` records (pi's `!` shell) expand to a synthetic
   ToolUse/ToolResult pair (`bash_exec_{seq}`); `excludeFromContext: true`
   (`!!`) is dropped, mirroring pi's own context semantics. Not regenerated on

@@ -1,10 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the Amp codec and store — 1:1 message mapping
-//! (Amp is already in the Anthropic convention), era-spanning tool
-//! normalization, run-status handling, and the codec fixpoint through
-//! Common.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::amp;
@@ -15,9 +10,6 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// A native thread document shaped like a real legacy local-first file
-/// (anonymized): env header, thinking + `tool_use` turns, dict and error
-/// runs, an unmodeled bookkeeping record, and thread-level `~debug`.
 fn native_fixture() -> serde_json::Value {
     json!({
         "v": 42,
@@ -109,14 +101,10 @@ fn native_fixture() -> serde_json::Value {
                 },
                 "turnElapsedMs": 7000,
             },
-            // An unmodeled record kind: it must survive the disk round trip
-            // even though the codec carries nothing of it into Common.
             { "role": "supervisor", "note": "bookkeeping the codec does not model" },
         ],
     })
 }
-
-// ── store ──────────────────────────────────────────────────────────────
 
 #[test]
 fn store_round_trip_is_lossless_on_disk() {
@@ -133,7 +121,6 @@ fn store_round_trip_is_lossless_on_disk() {
         .load(&src.path().join(format!("{id}.json")))
         .unwrap();
     let saved = amp::AmpStore::new(dst.path()).save(&loaded).unwrap();
-    // The save path is `<root>/<thread-id>.json`, exactly the native scheme.
     assert_eq!(saved.reference, dst.path().join(format!("{id}.json")));
     assert_eq!(saved.id, id);
 
@@ -141,7 +128,6 @@ fn store_round_trip_is_lossless_on_disk() {
         .load(&saved.reference)
         .unwrap();
     assert_eq!(loaded, reloaded);
-    // The unmodeled bookkeeping record survived both hops verbatim.
     assert_eq!(
         reloaded.body.messages.last().unwrap().get("role").unwrap(),
         "supervisor"
@@ -157,7 +143,6 @@ fn discover_extracts_metadata() {
         serde_json::to_string(&native_fixture()).unwrap(),
     )
     .unwrap();
-    // A stray JSON file that is not a thread document must be skipped.
     std::fs::write(dir.path().join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
 
     let found = amp::AmpStore::new(dir.path()).discover().unwrap();
@@ -165,15 +150,12 @@ fn discover_extracts_metadata() {
     let meta = &found[0].meta;
     assert_eq!(meta.id, "T-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001");
     assert_eq!(meta.timestamp, ts("2026-01-12T00:36:24.664Z"));
-    // The file:// URI is percent-decoded back into a plain path.
     assert_eq!(meta.cwd.as_deref(), Some("/Users/dev/proj x"));
     assert_eq!(meta.git_branch.as_deref(), Some("main"));
     assert_eq!(meta.title.as_deref(), Some("Fix the off-by-one"));
     assert_eq!(meta.cli_version.as_deref(), Some("0.0.1768178000-gaaaaaa"));
     assert_eq!(meta.model.as_deref(), Some("claude-opus-4-5-20251101"));
 }
-
-// ── to_common ──────────────────────────────────────────────────────────
 
 fn load_fixture() -> Transcript<Common> {
     let text = serde_json::to_string(&native_fixture()).unwrap();
@@ -183,7 +165,6 @@ fn load_fixture() -> Transcript<Common> {
 #[test]
 fn to_common_maps_messages_one_to_one_with_typed_tools() {
     let msgs = load_fixture().body;
-    // Six conversational messages; the supervisor record carries no turn.
     assert_eq!(msgs.len(), 6);
 
     assert_eq!(msgs[0].role, common::Role::User);
@@ -192,8 +173,6 @@ fn to_common_maps_messages_one_to_one_with_typed_tools() {
         matches!(&msgs[0].content[0], common::Block::Text { text } if text == "fix the loop bound")
     );
 
-    // Thinking keeps its signature; the legacy Bash spelling normalizes to
-    // the canonical typed tool with renamed keys.
     assert!(matches!(
         &msgs[1].content[0],
         common::Block::Thinking { text, signature, .. }
@@ -215,8 +194,6 @@ fn to_common_maps_messages_one_to_one_with_typed_tools() {
     assert_eq!(usage.cache_read_input_tokens, Some(3400));
     assert_eq!(usage.cache_creation_input_tokens, Some(900));
 
-    // A structured run result stays JSON; the result carrier takes the
-    // preceding assistant's timestamp (Amp stamps none of its own).
     assert!(matches!(
         &msgs[2].content[0],
         common::Block::ToolResult { tool_use_id, content: common::ToolOutput::Json(v), is_error: false }
@@ -224,8 +201,6 @@ fn to_common_maps_messages_one_to_one_with_typed_tools() {
     ));
     assert_eq!(msgs[2].timestamp, ts("2026-01-12T00:37:55.000Z"));
 
-    // edit_file becomes a typed Edit; painter has no canonical counterpart
-    // and lands in Raw with its input untouched.
     assert!(matches!(
         &msgs[3].content[0],
         common::Block::ToolUse { tool: common::Tool::Edit { file_path, old_string, new_string, .. }, .. }
@@ -237,7 +212,6 @@ fn to_common_maps_messages_one_to_one_with_typed_tools() {
             if tool_name == "painter" && input.get("savePath").is_some()
     ));
 
-    // The errored run becomes an error-flagged text result.
     assert!(matches!(
         &msgs[4].content[1],
         common::Block::ToolResult { content: common::ToolOutput::Text(t), is_error: true, .. }
@@ -301,7 +275,6 @@ fn read_range_becomes_offset_and_limit() {
         common::Block::ToolUse { tool: common::Tool::Read { file_path, offset, limit }, .. }
             if file_path == "/a.rs" && *offset == Some(280) && *limit == Some(21)
     ));
-    // A malformed range cannot be converted; the whole input survives in Raw.
     assert!(matches!(
         &msgs[0].content[1],
         common::Block::ToolUse { tool: common::Tool::Raw { tool_name, input }, .. }
@@ -367,8 +340,6 @@ fn streaming_turn_has_no_stop_reason() {
     assert_eq!(msgs[0].stop_reason, None);
 }
 
-// ── fixpoint ───────────────────────────────────────────────────────────
-
 fn meta() -> common::Meta {
     common::Meta {
         id: "T-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002".into(),
@@ -382,10 +353,6 @@ fn meta() -> common::Meta {
     }
 }
 
-/// Shaped at Amp's native granularity: assistants carry a model and a stop
-/// reason (Amp requires a `state`), result carriers share the preceding
-/// assistant's timestamp (Amp stamps no time on them), and error results are
-/// text (Amp stores an error message string).
 #[allow(clippy::too_many_lines)]
 fn sample_common() -> Transcript<Common> {
     let model = || Some("claude-opus-4-5-20251101".to_string());
@@ -465,7 +432,6 @@ fn sample_common() -> Transcript<Common> {
                     is_error: false,
                 },
             ],
-            // Result carriers share the tool turn's timestamp (see above).
             timestamp: ts("2026-01-02T03:04:07.000Z"),
             model: None,
             stop_reason: None,
@@ -524,8 +490,6 @@ fn codec_fixpoint_through_common_loses_nothing() {
     assert_eq!(common, back);
 }
 
-/// A Windows cwd survives the trip through Amp's reconstructed `file://`
-/// env URI: `C:\…` normalizes to `file:///C%3A/…` and decodes back.
 #[test]
 fn windows_cwd_round_trips_through_the_env_uri() {
     let mut common = sample_common();
@@ -536,9 +500,6 @@ fn windows_cwd_round_trips_through_the_env_uri() {
     assert_eq!(back.meta.cwd.as_deref(), Some(r"C:\Users\dev\proj x"));
 }
 
-/// A foreign session id (Claude uuid) becomes a deterministic, valid
-/// `T-…` thread id, and the store names the file by it — `amp threads
-/// continue` rejects anything else before even looking it up.
 #[test]
 fn foreign_ids_become_valid_amp_thread_ids() {
     let mut common = sample_common();
@@ -557,7 +518,6 @@ fn foreign_ids_become_valid_amp_thread_ids() {
     assert_eq!(saved.id, id, "save must hand back the resumable id");
     assert_eq!(saved.reference, dir.path().join(format!("{id}.json")));
 
-    // A native amp id passes through untouched.
     let native = amp::Amp::from_common(&sample_common()).unwrap();
     assert_eq!(
         native.body.id(),
@@ -573,20 +533,15 @@ fn from_common_is_deterministic() {
     assert_eq!(a, b);
 }
 
-/// The rendered thread text parses back to identical native records — the
-/// text form is the disk form.
 #[test]
 fn text_codec_round_trips_the_thread_document() {
     let native = amp::Amp::from_common(&sample_common()).unwrap();
     let text = amp::Amp::to_text(&native).unwrap();
     let reparsed = amp::Amp::from_text(&text).unwrap();
     assert_eq!(native.body, reparsed.body);
-    // Meta re-derived from the bytes matches what from_common embedded.
     assert_eq!(reparsed.meta, native.meta);
 }
 
-/// Amp is server-authoritative with no thread import: continuing a session
-/// into amp is refused unconditionally, output-directory override included.
 #[test]
 fn continuing_into_amp_is_refused() {
     let common = sample_common();

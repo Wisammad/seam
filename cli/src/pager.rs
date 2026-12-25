@@ -1,38 +1,3 @@
-//! The pager behind `seam view`: a viewport over the rendered session
-//! with controls over what it shows.
-//!
-//! The pager owns a re-renderable [`Document`], so a control is a change of
-//! [`Filters`] followed by a re-render — the same text projection the
-//! direct and external-pager paths print, minus the parts switched off.
-//! The renderer's ANSI output is parsed into styled spans here, so there is
-//! one source of truth for the presentation. Search runs over what is shown:
-//! hiding everything but user messages *is* "search only user messages".
-//!
-//! Keys: `j`/`k`/arrows scroll, space/`f`/page-down and `b`/page-up page,
-//! `ctrl-d`/`ctrl-u` half-page, `g`/`G` jump to the ends, `]`/`[` jump
-//! between messages; `u`, `a`, `t`, `r` toggle user messages, assistant
-//! messages, tool calls, and reasoning; `/` searches (smart case: all
-//! lowercase matches either case), `n`/`N` step through matches, escape
-//! clears the search; `q` quits.
-//!
-//! The crop editor (`seam crop`) shares the viewport and adds an edit:
-//! which messages are kept. Space removes or restores the message at the
-//! cursor; `v` (or `[` and `]`) opens a selection that `x`, `r`, and `t`
-//! remove, restore, or keep alone; `:N` and `:A-B` go to and select by
-//! number; `e` opens the message in the user's editor (in a pane, or with
-//! `E` in the whole terminal) and applies the file it saves; `u`/`U` undo
-//! and redo both cuts and edits; `?` shows every key. Removed messages
-//! collapse to their header, an overview shows the whole session one cell
-//! per message, and Enter saves the kept runs of the edited session.
-//!
-//! Lines wrap here, at the terminal's width: the renderer leaves body text
-//! unwrapped so the direct and external-pager paths keep it whole. The
-//! viewport, message jumps, and search hits all work in visual rows.
-//!
-//! Inline images ride on Unicode placeholder cells (see `graphics.rs`);
-//! each placeholder and its diacritics is one grapheme, so the cell grid
-//! carries it through unchanged and wrapping never splits it.
-
 use std::io::Write as _;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -53,26 +18,18 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 use crate::view::{Document, Filters, MessageKind, Rendered, render_width};
 use crate::{draft, editpane};
 
-/// Page `first`, the document rendered at `width` under the default
-/// filters, until the user quits.
 pub fn run(document: Document, first: Rendered, width: usize) -> Result<(), String> {
     let (mut terminal, cleanup) = init_terminal("pager")?;
     let result = Pager::new(document, first, width).run(&mut terminal);
     finish_after_restore(result, cleanup.try_restore())
 }
 
-/// What the crop editor produced: the session as edited, and the runs of
-/// it to keep.
 pub struct Cropped {
     pub common: Transcript<Common>,
     pub spans: Vec<MessageSpan>,
-    /// How many messages were edited in place.
     pub edited: usize,
 }
 
-/// Interactively edit `document`: which messages to keep, and their text;
-/// `initial` starts with only that range kept. Enter confirms; q, escape,
-/// and ctrl-c cancel without writing anything.
 pub fn crop(
     document: Document,
     first: Rendered,
@@ -132,32 +89,19 @@ fn finish_after_restore<T>(
     result
 }
 
-/// The editing state of a crop, independent of terminal rendering so it can
-/// be tested without a TTY: which messages are kept, where the cursor is,
-/// what is selected, and the history behind it.
-///
-/// Edits snap to tool pairs: removing or restoring one half of a call and
-/// its result takes the other half along, so a save can never split them.
 #[derive(Debug, Clone, PartialEq)]
 struct CropEdit {
     kept: Vec<bool>,
     cursor: usize,
-    /// The fixed end of the selection while one is open; the cursor is the
-    /// moving end.
     anchor: Option<usize>,
-    /// For each message, the messages that stay with it: a tool call's
-    /// result, a result's call.
     links: Vec<Vec<usize>>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
 
-/// One entry of the edit history.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
-    /// The kept set before (in the undo stack) or after (in the redo stack).
     Kept(Vec<bool>),
-    /// A message's text changed.
     Message {
         index: usize,
         before: Box<Message>,
@@ -165,7 +109,6 @@ enum Step {
     },
 }
 
-/// What undoing or redoing a step asks of the document.
 #[derive(Debug, Clone, PartialEq)]
 enum Reverted {
     Kept,
@@ -206,8 +149,6 @@ impl CropEdit {
         self.total() - self.kept_count()
     }
 
-    /// Whether there is anything to undo: the state differs from what the
-    /// editor opened with.
     fn edited(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -216,7 +157,6 @@ impl CropEdit {
         self.anchor.is_some()
     }
 
-    /// The messages an edit acts on: the selection, or just the cursor.
     fn selection(&self) -> std::ops::Range<usize> {
         let anchor = self.anchor.unwrap_or(self.cursor);
         anchor.min(self.cursor)..anchor.max(self.cursor) + 1
@@ -254,8 +194,6 @@ impl CropEdit {
         self.anchor = Some(self.cursor);
     }
 
-    /// End the selection at the cursor; without a start it runs from the
-    /// first message.
     fn mark_end(&mut self) {
         if self.anchor.is_none() {
             self.anchor = Some(0);
@@ -266,7 +204,6 @@ impl CropEdit {
         self.anchor = None;
     }
 
-    /// `range` plus every message linked to it, transitively, sorted.
     fn closure(&self, range: std::ops::Range<usize>) -> Vec<usize> {
         let mut included = vec![false; self.total()];
         let mut queue: std::collections::VecDeque<usize> = range.clone().collect();
@@ -289,8 +226,6 @@ impl CropEdit {
             .collect()
     }
 
-    /// Make `next` the current state, remembering the old one; a no-op
-    /// change leaves the history alone.
     fn commit(&mut self, next: Vec<bool>) -> bool {
         if next == self.kept {
             return false;
@@ -308,7 +243,6 @@ impl CropEdit {
         self.redo.clear();
     }
 
-    /// Remember that a message's text changed, so it can be undone.
     fn record_message(&mut self, index: usize, before: Message, after: Message) {
         self.record(Step::Message {
             index,
@@ -317,9 +251,6 @@ impl CropEdit {
         });
     }
 
-    /// Set the selection (and what is linked to it) to `keep`; the
-    /// selection closes. Returns the linked messages that changed along
-    /// with it, so the editor can say so.
     fn set_selection(&mut self, keep: bool) -> Vec<usize> {
         let selection = self.selection();
         let mut next = self.kept.clone();
@@ -343,8 +274,6 @@ impl CropEdit {
         self.set_selection(true)
     }
 
-    /// Remove what is kept, restore what is removed: a selection that is
-    /// entirely removed comes back, anything else goes.
     fn toggle(&mut self) -> (bool, Vec<usize>) {
         let all_removed = self.selection().all(|index| !self.kept[index]);
         if all_removed {
@@ -354,8 +283,6 @@ impl CropEdit {
         }
     }
 
-    /// Keep the selection and what is linked to it; remove everything
-    /// else. Returns the linked messages kept along with it.
     fn keep_only(&mut self) -> Vec<usize> {
         let selection = self.selection();
         let mut next = vec![false; self.total()];
@@ -421,7 +348,6 @@ impl CropEdit {
         })
     }
 
-    /// The kept messages as maximal runs, in order.
     fn kept_spans(&self) -> Vec<MessageSpan> {
         let mut spans = Vec::new();
         let mut start = None;
@@ -442,45 +368,33 @@ impl CropEdit {
     }
 }
 
-/// The full state of the pager between key presses.
 struct Pager {
     document: Document,
     filters: Filters,
     width: usize,
     lines: Vec<Styled>,
-    /// Line indices of the message rules in `lines`.
     message_starts: Vec<usize>,
-    /// `lines` wrapped to `cols`: the rows the screen shows.
     visual: Vec<Row>,
-    /// The first visual row of each line.
     line_first_row: Vec<usize>,
-    /// Columns the current layout was wrapped to.
     cols: usize,
-    /// The first visual row on screen.
     top: usize,
-    /// Content rows on screen, as of the last draw.
     rows: usize,
     search: Search,
-    /// The search query being typed, if the prompt is open.
     prompt: Option<String>,
-    /// Image transmissions the terminal has not received yet.
     pending_images: Vec<Vec<u8>>,
     quit: bool,
 }
 
-/// One screen row: a slice of a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     line: usize,
     range: std::ops::Range<usize>,
 }
 
-/// A committed search: the query and the visual rows holding a match.
 #[derive(Default)]
 struct Search {
     query: String,
     matches: Vec<usize>,
-    /// Index into `matches` of the current one.
     current: Option<usize>,
 }
 
@@ -508,9 +422,6 @@ impl Pager {
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<(), String> {
         while !self.quit {
-            // Image data belongs to the screen it is sent on, so it goes out
-            // now, on the alternate screen, before the placeholders that
-            // reference it are drawn.
             if !self.pending_images.is_empty() {
                 let mut stdout = std::io::stdout().lock();
                 for transmission in self.pending_images.drain(..) {
@@ -539,8 +450,6 @@ impl Pager {
         Ok(())
     }
 
-    /// Take a fresh render: parse its lines, queue its images, keep the
-    /// scroll position and search valid against the new text.
     fn accept(&mut self, rendered: Rendered) {
         self.lines = rendered.text.lines().map(parse_ansi).collect();
         self.message_starts = rendered.message_starts;
@@ -548,8 +457,6 @@ impl Pager {
         self.relayout();
     }
 
-    /// Wrap the lines to the current width and remap everything that
-    /// points at rows: the scroll position and the search hits.
     fn relayout(&mut self) {
         self.visual.clear();
         self.line_first_row.clear();
@@ -576,7 +483,6 @@ impl Pager {
         }
     }
 
-    // `q`, escape, and ctrl-c all quit; the guards keep them apart.
     #[allow(clippy::match_same_arms)]
     fn key(&mut self, key: KeyEvent) {
         if self.prompt.is_some() {
@@ -652,7 +558,6 @@ impl Pager {
                     ..Search::default()
                 };
                 self.refresh_search();
-                // Land on the first match at or below the top of the screen.
                 let rows = self.rows;
                 if let Some(index) = self
                     .search
@@ -667,7 +572,6 @@ impl Pager {
                     self.scroll_to(self.search.matches[0], rows);
                 }
             }
-            // Any character, shifted or not — that is what a query is.
             KeyCode::Char(ch) if !control && !key.modifiers.contains(KeyModifiers::ALT) => {
                 prompt.push(ch);
             }
@@ -681,7 +585,6 @@ impl Pager {
         self.rerender();
     }
 
-    /// The visual rows the message rules start on.
     fn message_rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.message_starts
             .iter()
@@ -693,7 +596,6 @@ impl Pager {
         self.top = row.min(max_top);
     }
 
-    /// Move to the next (or previous) match from the current one, wrapping.
     fn step_match(&mut self, forward: bool) {
         if self.search.matches.is_empty() {
             return;
@@ -720,8 +622,6 @@ impl Pager {
         self.scroll_to(self.search.matches[next], rows);
     }
 
-    /// Recompute which visual rows hold a match for the current query: the
-    /// row each match starts on.
     fn refresh_search(&mut self) {
         if self.search.query.is_empty() {
             self.search.matches.clear();
@@ -758,7 +658,6 @@ impl Pager {
             self.cols = usize::from(area.width);
             self.relayout();
         }
-        // A resize may have shrunk the text under the scroll position.
         self.scroll_to(self.top, rows);
         let case_sensitive = smart_case(&self.search.query);
         let text: Vec<Line> = self
@@ -817,11 +716,6 @@ impl Pager {
     }
 }
 
-/// Interactive crop editor over the same rendered document as `view`.
-///
-/// Removed messages collapse to their header, dimmed, so the whole edit
-/// stays readable at a glance; the timeline above the status line is the
-/// same edit one cell per message.
 struct Cropper {
     document: Document,
     color: bool,
@@ -834,24 +728,16 @@ struct Cropper {
     cols: usize,
     top: usize,
     rows: usize,
-    /// Where the overview goes: beside the text when the window is wider
-    /// than the text needs, under it otherwise.
     overview: Overview,
     edit: CropEdit,
-    /// The messages as the editor opened them, to tell edited ones apart.
     original: Vec<Message>,
     edited: Vec<bool>,
-    /// A message out in the user's editor.
     editing: Option<Editing>,
-    /// The editor itself, while `editing`.
     editor: Option<Editor>,
-    /// An editor to run in the terminal itself, once the screen is free.
     takeover: Option<String>,
-    /// The screen as of the last draw, for sizing a pane before it opens.
     area: (u16, u16),
     pending_images: Vec<Vec<u8>>,
     notice: Option<String>,
-    /// The `:` prompt being typed, if open.
     prompt: Option<String>,
     mode: Mode,
     result: Option<Vec<MessageSpan>>,
@@ -880,7 +766,6 @@ impl Cropper {
             edit.select(span.0.clone());
             let extra = edit.keep_only();
             notice = snapped_notice("kept", &extra);
-            // The range is where the edit starts, not an edit to undo.
             edit.undo.clear();
             edit.jump_to(span.0.start);
         }
@@ -937,8 +822,6 @@ impl Cropper {
                 .draw(|frame| self.draw(frame))
                 .map_err(|error| format!("drawing the crop editor: {error}"))?;
             if self.editor.is_some() {
-                // The editor paints and exits on its own schedule: look in
-                // on it between keys.
                 let ready = event::poll(std::time::Duration::from_millis(16))
                     .map_err(|error| format!("reading input: {error}"))?;
                 if !ready {
@@ -981,7 +864,6 @@ impl Cropper {
         }))
     }
 
-    /// Open the message at the cursor in the user's editor.
     fn begin_edit(&mut self, how: How) {
         let index = self.edit.cursor;
         if !self.edit.kept[index] {
@@ -1036,8 +918,6 @@ impl Cropper {
         }
     }
 
-    /// Hand the terminal to the editor until it exits, then take it back
-    /// and apply the file.
     fn run_takeover(
         &mut self,
         terminal: &mut DefaultTerminal,
@@ -1065,7 +945,6 @@ impl Cropper {
         Ok(())
     }
 
-    /// Notice whether the editor has exited, and take its result.
     fn poll_editor(&mut self) {
         let finished = match &mut self.editor {
             Some(Editor::Pane(pane)) => pane.finished(),
@@ -1083,8 +962,6 @@ impl Cropper {
         }
     }
 
-    /// Give up on a windowed editor that has not closed; the file is left
-    /// alone.
     fn stop_waiting(&mut self) {
         self.editor = None;
         if let Some(editing) = self.editing.take() {
@@ -1096,7 +973,6 @@ impl Cropper {
         }
     }
 
-    /// Apply what the editor left in the file, and say what happened.
     fn conclude_edit(&mut self, editing: &Editing, outcome: Result<(), String>) {
         let ordinal = editing.index + 1;
         let text = match outcome.and_then(|()| {
@@ -1139,7 +1015,6 @@ impl Cropper {
         }
     }
 
-    /// Put `message` at `index` and show it.
     fn put_message(&mut self, index: usize, message: Message) {
         self.document.replace_message(index, message);
         if let (Some(edited), Some(original)) =
@@ -1152,7 +1027,6 @@ impl Cropper {
         }
     }
 
-    /// Reflect an undo or redo in the document.
     fn revert(&mut self, reverted: Option<Reverted>, missing: &str) {
         match reverted {
             None => self.after_edit(Some(missing.to_string())),
@@ -1171,16 +1045,12 @@ impl Cropper {
         self.relayout();
     }
 
-    /// The message a line belongs to: a message owns its header rule, the
-    /// blank line before it, and everything up to the next message's blank
-    /// line. Lines before the first message belong to none.
     fn message_of_line(&self, line: usize) -> Option<usize> {
         self.message_starts
             .partition_point(|start| start.saturating_sub(1) <= line)
             .checked_sub(1)
     }
 
-    /// Whether a line is on screen: a removed message shows only its rule.
     fn line_shown(&self, line: usize) -> bool {
         match self.message_of_line(line) {
             Some(message) if !self.edit.kept[message] => self.message_starts[message] == line,
@@ -1308,8 +1178,6 @@ impl Cropper {
         }
     }
 
-    /// `N` moves the cursor to message N; `A-B` (or `A-`, `-B`) selects
-    /// that range.
     fn go_to(&mut self, entered: &str) {
         if entered.is_empty() {
             return;
@@ -1382,7 +1250,6 @@ impl Cropper {
         }
     }
 
-    /// The first visual row of each message's rule.
     fn message_rows(&self) -> Vec<usize> {
         self.message_starts
             .iter()
@@ -1443,10 +1310,6 @@ impl Cropper {
         }
     }
 
-    /// How a `width` by `height` screen is divided: the columns and rows
-    /// the transcript gets, and the editor pane's place when one is open.
-    /// The overview takes the right edge or the bottom by the window's
-    /// shape; a pane takes the same place, and the overview yields to it.
     fn layout(width: usize, height: usize, pane: bool) -> Layout {
         let overview = if width.saturating_sub(3 + crop_render_width(width)) >= SIDE_MARGIN {
             Overview::Side
@@ -1512,7 +1375,6 @@ impl Cropper {
         self.focus_cursor();
     }
 
-    /// The messages with any row on screen.
     fn messages_on_screen(&self) -> std::ops::Range<usize> {
         let first = self
             .visual
@@ -1528,8 +1390,6 @@ impl Cropper {
         first..last.max(first) + 1
     }
 
-    /// The screen's rows as gutter marker and text, from the top of the
-    /// viewport.
     fn visible_lines(
         &self,
         selection: Option<&std::ops::Range<usize>>,
@@ -1681,8 +1541,6 @@ impl Cropper {
         }
     }
 
-    /// Paint what sits beside or under the transcript: the editor pane
-    /// while one is open, else the overview.
     fn draw_beside(
         &mut self,
         frame: &mut Frame,
@@ -1721,7 +1579,6 @@ impl Cropper {
             );
             frame.render_widget(Paragraph::new(Text::from(lines)), minimap_area);
         } else if area.height >= 4 {
-            // A rule closes the transcript before the timeline.
             let rule_area = Rect {
                 y: area.y + area.height - 3,
                 height: 1,
@@ -1749,8 +1606,6 @@ impl Cropper {
         }
     }
 
-    /// Paint the editor's screen into `pane`, behind a border on the side
-    /// facing the transcript, and put the cursor where the editor has it.
     fn draw_pane(&mut self, frame: &mut Frame, pane: Rect) {
         let Some(editing) = &self.editing else {
             return;
@@ -1799,7 +1654,6 @@ impl Cropper {
     }
 }
 
-/// The screen divided up: see [`Cropper::layout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Layout {
     overview: Overview,
@@ -1808,7 +1662,6 @@ struct Layout {
     pane: Option<Rect>,
 }
 
-/// The rows and columns inside a pane's border.
 fn pane_inner(pane: Rect, overview: Overview) -> (u16, u16) {
     match overview {
         Overview::Side => (pane.height.saturating_sub(1), pane.width.saturating_sub(1)),
@@ -1816,32 +1669,24 @@ fn pane_inner(pane: Rect, overview: Overview) -> (u16, u16) {
     }
 }
 
-/// A message out in the user's editor.
 struct Editing {
     index: usize,
     path: std::path::PathBuf,
-    /// The file as written, to tell an untouched save from an edit.
     original: String,
-    /// The editor's name, for the pane title and notices.
     name: String,
 }
 
-/// How the editor is shown: in a pane of this screen, or given the whole
-/// terminal until it exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum How {
     Pane,
     Takeover,
 }
 
-/// Where the editor runs.
 enum Editor {
     Pane(editpane::Pane),
     Window(editpane::Detached),
 }
 
-/// What the next key means: an edit, closing the help, or confirming a
-/// quit that would drop unsaved edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Editing,
@@ -1855,19 +1700,10 @@ enum Overview {
     Bottom,
 }
 
-/// Spare columns beyond the text before the overview moves beside it:
-/// enough that the window reads as wider than the text, not merely wide
-/// enough to squeeze the minimap in.
 const SIDE_MARGIN: usize = 24;
 
-/// The side minimap's columns: a rail, the cursor pointer, and the bars.
 const MINIMAP_WIDTH: usize = 6;
 
-/// The session down the right edge, one row per message (or per run of
-/// messages when they outnumber the rows): a long heavy line for a user
-/// turn, shorter for the assistant, a light line for a tool call, a dot for
-/// its result; dimmed once removed, pointed at the cursor, colored across
-/// the selection. The rail thickens beside the messages on screen.
 fn minimap(
     kinds: &[MessageKind],
     kept: &[bool],
@@ -1983,8 +1819,6 @@ fn crop_gutter(cursor: bool, edge: CropEdge, color: bool) -> Span<'static> {
     Span::styled(format!("{pointer}{rail} "), style)
 }
 
-/// A message's header with a note after its label: `removed`, dimmed, in
-/// place of the body that no longer shows; or `edited`.
 fn labelled_rule(rule: &Styled, width: usize, note: &str, style: Style) -> Styled {
     let label = rule.plain.trim_end_matches('─').trim_end();
     let mut plain = format!("{label} · {note} ");
@@ -1997,8 +1831,6 @@ fn labelled_rule(rule: &Styled, width: usize, note: &str, style: Style) -> Style
     }
 }
 
-/// `also removed #14 · tool calls stay with their results`, for the
-/// messages an edit took along; nothing when it took none.
 fn snapped_notice(verb: &str, extra: &[usize]) -> Option<String> {
     if extra.is_empty() {
         return None;
@@ -2013,10 +1845,6 @@ fn snapped_notice(verb: &str, extra: &[usize]) -> Option<String> {
     ))
 }
 
-/// One cell per message (or per run of messages when they outnumber the
-/// columns): taller for a user turn, shorter for the assistant and for tool
-/// traffic; dimmed once removed, marked at the cursor and across the
-/// selection.
 fn timeline(
     kinds: &[MessageKind],
     kept: &[bool],
@@ -2263,36 +2091,26 @@ pub(crate) fn crop_render_width(columns: usize) -> usize {
     columns.saturating_sub(3).clamp(1, 120)
 }
 
-/// Rows left for content once the rule, timeline, and status line have
-/// theirs.
 const fn crop_content_rows(rows: usize) -> usize {
     if rows > 4 { rows - 3 } else { 1 }
 }
 
-/// How many screen rows `text` (the renderer's ANSI output) takes at
-/// `columns` wide, wrapped the way the pager wraps it.
 pub(crate) fn visual_rows(text: &str, columns: usize) -> usize {
     text.lines()
         .map(|line| wrap(&parse_ansi(line).plain, columns).count())
         .sum()
 }
 
-/// Rows left for content once the status line has its own.
 const fn content_rows(rows: usize) -> usize {
     if rows > 1 { rows - 1 } else { 1 }
 }
 
-/// A line parsed from the renderer's ANSI output: the styled runs, and the
-/// plain text search and highlighting index into.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Styled {
     plain: String,
-    /// `(byte range in plain, style)` runs covering `plain` in order.
     runs: Vec<(std::ops::Range<usize>, Style)>,
 }
 
-/// Parse the SGR sequences the renderer emits (`ESC [ … m`) into styled
-/// runs. Anything else after an escape is dropped through the next `m`.
 fn parse_ansi(line: &str) -> Styled {
     let mut styled = Styled::default();
     let mut style = Style::new();
@@ -2314,7 +2132,6 @@ fn parse_ansi(line: &str) -> Styled {
             run_start = styled.plain.len();
             style = apply_sgr(style, &params);
         } else if ch == '\t' {
-            // The cell grid has no tab stops.
             styled.plain.push_str("    ");
         } else {
             styled.plain.push(ch);
@@ -2326,7 +2143,6 @@ fn parse_ansi(line: &str) -> Styled {
     styled
 }
 
-/// `style` after the SGR parameter list `params` (e.g. `1;36`, `38;2;1;2;3`).
 fn apply_sgr(mut style: Style, params: &str) -> Style {
     let mut codes = params.split(';').map(|code| code.parse::<u8>().ok());
     while let Some(code) = codes.next() {
@@ -2364,12 +2180,10 @@ fn apply_sgr(mut style: Style, params: &str) -> Style {
     style
 }
 
-/// Case-sensitive when the query has an uppercase letter; otherwise not.
 fn smart_case(query: &str) -> bool {
     query.chars().any(char::is_uppercase)
 }
 
-/// Byte ranges in `text` where `query` occurs; case-insensitivity is ASCII.
 fn find_all(text: &str, query: &str, case_sensitive: bool) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     if query.is_empty() || query.len() > text.len() {
@@ -2396,9 +2210,6 @@ fn find_all(text: &str, query: &str, case_sensitive: bool) -> Vec<std::ops::Rang
     ranges
 }
 
-/// Byte ranges of `plain` that fit `width` columns each: broken after the
-/// last space that fits, or mid-word when none does, and never before a
-/// zero-width character (a combining mark stays on its base).
 fn wrap(plain: &str, width: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let width = width.max(1);
     let mut rows = Vec::new();
@@ -2409,7 +2220,6 @@ fn wrap(plain: &str, width: usize) -> impl Iterator<Item = std::ops::Range<usize
         let cell = ch.width().unwrap_or(0);
         if cell > 0 && used + cell > width {
             if ch == ' ' {
-                // A space that would overflow ends the row and is dropped.
                 rows.push(start..at);
                 start = at + ch.len_utf8();
                 used = 0;
@@ -2432,8 +2242,6 @@ fn wrap(plain: &str, width: usize) -> impl Iterator<Item = std::ops::Range<usize
     rows.into_iter()
 }
 
-/// The runs of `line` within `row` as spans, with `hits` (search matches,
-/// in the line's byte offsets) drawn reversed.
 fn row_spans<'a>(
     line: &'a Styled,
     row: &std::ops::Range<usize>,
@@ -2566,14 +2374,12 @@ mod tests {
             rows("the quick brown fox", 10),
             vec!["the quick ", "brown fox"]
         );
-        // A space that fits stays at the row's end; one that would not is dropped.
         assert_eq!(rows("exactly10 x", 10), vec!["exactly10 ", "x"]);
         assert_eq!(rows("exactly-10 x", 10), vec!["exactly-10", "x"]);
         assert_eq!(
             rows("abcdefghijklmnop", 5),
             vec!["abcde", "fghij", "klmno", "p"]
         );
-        // Combining marks (zero width) never start a row.
         let cells = "\u{10EEEE}\u{0305}\u{0305}".repeat(4);
         assert_eq!(
             rows(&cells, 3),
@@ -2582,7 +2388,6 @@ mod tests {
                 "\u{10EEEE}\u{0305}\u{0305}".to_string()
             ]
         );
-        // Tabs were expanded at parse time, so a wrapped code line stays aligned.
         assert_eq!(parse_ansi("\tx").plain, "    x");
         assert_eq!(visual_rows("\x1b[1mone two three\x1b[0m\nfour\n", 8), 3);
     }
@@ -2593,7 +2398,6 @@ mod tests {
         let mut pager = pager(text, vec![1]);
         pager.cols = 10;
         pager.relayout();
-        // "one two three four five six" → 3 rows, rule → 2, last → 3.
         assert_eq!(pager.visual.len(), 8);
         assert_eq!(pager.line_first_row, vec![0, 3, 5]);
         press(&mut pager, KeyCode::Char(']'), 4);
@@ -2680,7 +2484,6 @@ mod tests {
         assert_eq!(pager.prompt.as_deref(), Some("Beta_"));
         press(&mut pager, KeyCode::Enter, 3);
         assert_eq!(pager.search.query, "Beta_");
-        // Uppercase in the query: case-sensitive, so only line 1 matches.
         assert_eq!(pager.search.matches, vec![1]);
         assert_eq!(pager.top, 1);
 
@@ -2720,7 +2523,6 @@ mod tests {
     #[test]
     fn crop_edit_removes_the_middle_and_keeps_both_sides() {
         let mut edit = CropEdit::new(12, &[]).unwrap();
-        // Remove #3–10, keep everything else.
         edit.select(2..10);
         assert_eq!(edit.selection(), 2..10);
         assert_eq!(edit.cut(), [] as [usize; 0]);
@@ -2742,7 +2544,6 @@ mod tests {
         assert_eq!(edit.toggle(), (true, Vec::new()));
         assert!(edit.kept[1]);
 
-        // `[` at 1, move to 3, `]`: the selection is 1..=3.
         edit.mark_start();
         edit.jump_to(3);
         edit.mark_end();
@@ -2750,7 +2551,6 @@ mod tests {
         assert_eq!(edit.keep_only(), [] as [usize; 0]);
         assert_eq!(edit.kept_spans(), vec![seam_lib::Span(1..4)]);
 
-        // `]` alone selects from the first message.
         edit.jump_to(2);
         edit.mark_end();
         assert_eq!(edit.selection(), 0..3);
@@ -2762,7 +2562,6 @@ mod tests {
 
     #[test]
     fn crop_edit_snaps_to_tool_pairs_and_reports_what_it_took_along() {
-        // 1 calls a tool, 2 answers it; 3 calls two tools answered by 4 and 5.
         let mut edit = CropEdit::new(7, &[(1, 2), (3, 4), (3, 5)]).unwrap();
         edit.jump_to(2);
         assert_eq!(edit.cut(), vec![1]);
@@ -2780,7 +2579,6 @@ mod tests {
 
         edit.jump_to(3);
         assert_eq!(edit.restore(), vec![4, 5]);
-        // Already-kept partners are not reported.
         edit.jump_to(1);
         edit.restore();
         edit.jump_to(2);
@@ -2799,7 +2597,6 @@ mod tests {
         edit.cut();
         edit.jump_to(2);
         edit.cut();
-        // Restoring a kept message changes nothing and is not history.
         edit.jump_to(0);
         edit.restore();
         assert_eq!(edit.undo.len(), 2);
@@ -2817,7 +2614,6 @@ mod tests {
             edit.kept_spans(),
             vec![seam_lib::Span(0..1), seam_lib::Span(2..3)]
         );
-        // A new edit drops the redo branch.
         edit.jump_to(0);
         edit.cut();
         assert!(edit.redo().is_none());
@@ -2857,7 +2653,6 @@ mod tests {
                 .unwrap_or_default()
                 .contains("not saved")
         );
-        // Any other key disarms the quit.
         press_crop(&mut editor, KeyCode::Down);
         press_crop(&mut editor, KeyCode::Char('q'));
         assert!(!editor.done);
@@ -2938,7 +2733,6 @@ mod tests {
         press_crop(&mut editor, KeyCode::Down);
         press_crop(&mut editor, KeyCode::Char('x'));
         assert!(editor.visual.len() < before);
-        // The removed message's rule row is still there to land on.
         let rule = editor.message_starts[1];
         assert!(editor.visual.iter().any(|row| row.line == rule));
         assert!(!editor.visual.iter().any(|row| row.line == rule + 1));
@@ -3054,7 +2848,6 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
-        // Ten messages in four rows: three per row, the longest bar wins.
         let kinds = vec![K::ToolResult; 10];
         let mut kinds_with_user = kinds.clone();
         kinds_with_user[4] = K::User;
@@ -3069,7 +2862,6 @@ mod tests {
         editor.update_viewport(80, 24);
         assert_eq!(editor.overview, Overview::Bottom);
         assert_eq!(editor.rows, 21);
-        // 120 columns of text, a 3-column gutter, and 17 to spare: bottom.
         editor.update_viewport(140, 24);
         assert_eq!(editor.overview, Overview::Bottom);
         editor.update_viewport(190, 24);
@@ -3094,17 +2886,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["█", "▃", "▁", "▅", "█"]
         );
-        // Selected, kept: yellow. Selected, removed: yellow and dim.
         assert_eq!(cells[0].style.fg, Some(Color::Yellow));
         assert_eq!(cells[1].style.fg, Some(Color::Yellow));
         assert!(cells[1].style.add_modifier.contains(Modifier::DIM));
-        // Removed, unselected: dim, no color. Cursor: reversed.
         assert!(cells[2].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(cells[2].style.fg, None);
         assert!(cells[3].style.add_modifier.contains(Modifier::REVERSED));
         assert_eq!(cells[4].style.fg, Some(Color::Cyan));
 
-        // Ten messages in a five-cell track: two per cell, the taller wins.
         let kinds = vec![
             K::ToolResult,
             K::User,
@@ -3228,7 +3017,6 @@ mod tests {
             })
         );
         assert_eq!(edit.redo(), None);
-        // A new edit after an undo drops the redo branch.
         edit.undo();
         edit.record_message(0, before.clone(), text_message("newer"));
         assert_eq!(edit.redo(), None);
@@ -3269,7 +3057,6 @@ mod tests {
         press_crop(&mut editor, KeyCode::Char('U'));
         assert!(editor.edited[1]);
 
-        // An untouched file changes nothing.
         std::fs::write(&path, &original).unwrap();
         let editing = Editing {
             index: 1,
@@ -3280,7 +3067,6 @@ mod tests {
         editor.conclude_edit(&editing, Ok(()));
         assert_eq!(editor.notice.as_deref(), Some("#2 unchanged"));
 
-        // An editor that failed leaves the message alone.
         std::fs::write(&path, "whatever").unwrap();
         editor.conclude_edit(
             &editing_at(&path, 1),
@@ -3295,8 +3081,6 @@ mod tests {
         );
         assert!(!path.exists());
 
-        // A file that no longer parses keeps the user's text around: a
-        // message with two blocks needs its headings back.
         let mut two_blocks = editor.document.message(1).unwrap().clone();
         two_blocks.content.push(seam_lib::common::Block::Text {
             text: "second".into(),

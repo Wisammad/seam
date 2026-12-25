@@ -1,37 +1,3 @@
-//! Antigravity CLI (`agy`) conversations:
-//! `~/.gemini/antigravity-cli/conversations/<id>.db`.
-//!
-//! Antigravity persists a conversation as a small `SQLite` database of
-//! protobuf-encoded trajectory steps (`gemini_coder.Step` — a step-type tag,
-//! a `CortexStepMetadata` envelope carrying timestamps / the tool call /
-//! model usage, and one payload message per step kind), plus a `brain/<id>/`
-//! working directory whose `.system_generated/logs/transcript*.jsonl` files
-//! mirror the conversation for display. The database is the resume carrier:
-//! `agy --conversation=<id>` rebuilds model context from the steps alone and
-//! silently starts a fresh session when the database is missing, while a
-//! missing `brain/<id>/` directory wedges the CLI — `save` therefore always
-//! writes the database *and* creates the brain directory.
-//!
-//! Losslessness is at the blob level: every table row round-trips byte-for-
-//! byte through [`AntigravityDb`]; only the step payloads the codec
-//! understands are interpreted, with hand-rolled protobuf read/write for the
-//! handful of field numbers involved (recovered from the descriptors embedded
-//! in the `agy` binary).
-//!
-//! Known representational losses through `Common`:
-//! - `toolAction`/`toolSummary` display strings inside typed tool arguments
-//!   (and their `CortexStepMetadata` mirrors) are dropped; `Tool::Raw`
-//!   passthrough keeps them.
-//! - Per-tool-call binary `thinking_signature` blobs are not representable
-//!   and are regenerated as absent.
-//! - Edit/Write tool results are derived data in Antigravity (diff chunks,
-//!   uris); free-form result text from other harnesses is replaced by the
-//!   canonical derived JSON (`{"file": …, "created"|"edited": true}`).
-//! - Assistant-side images have no native slot and flatten to placeholder
-//!   text; user images ride `CortexStepUserInput.images`.
-//! - Numeric model ids surface as `model-<n>` strings; foreign model names
-//!   cannot be mapped back to Antigravity's enum and are omitted on write.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -51,7 +17,6 @@ use std::fs;
 #[cfg(feature = "opencode")]
 use std::path::Path;
 
-/// The Antigravity harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Antigravity;
 
@@ -60,8 +25,6 @@ impl Harness for Antigravity {
     type Body = AntigravityDb;
 }
 
-/// Faithful in-memory representation of one `conversations/<id>.db`, plus the
-/// brain transcript sidecar logs when present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AntigravityDb {
     pub trajectory_meta: Vec<TrajectoryMetaRow>,
@@ -76,15 +39,12 @@ pub struct AntigravityDb {
     pub battle_mode_infos: Vec<IndexedBlobRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trajectory_metadata_blob: Vec<KeyedBlobRow>,
-    /// `brain/<id>/.system_generated/logs/transcript.jsonl`, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
-    /// `brain/<id>/.system_generated/logs/transcript_full.jsonl`, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_full: Option<String>,
 }
 
-/// One row of `trajectory_meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrajectoryMetaRow {
     pub trajectory_id: String,
@@ -93,8 +53,6 @@ pub struct TrajectoryMetaRow {
     pub source: i64,
 }
 
-/// One row of `steps`. Blob columns hold protobuf bytes, hex-encoded in the
-/// text form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRow {
     pub idx: i64,
@@ -118,7 +76,6 @@ pub struct StepRow {
     pub step_format: i64,
 }
 
-/// One row of `gen_metadata` (has an extra `size` column).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizedBlobRow {
     pub idx: i64,
@@ -127,7 +84,6 @@ pub struct SizedBlobRow {
     pub size: i64,
 }
 
-/// One row of `executor_metadata` / `parent_references` / `battle_mode_infos`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexedBlobRow {
     pub idx: i64,
@@ -135,15 +91,12 @@ pub struct IndexedBlobRow {
     pub data: Vec<u8>,
 }
 
-/// One row of `trajectory_metadata_blob` (`id` is `"main"` in practice).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyedBlobRow {
     pub id: String,
     #[serde(with = "serde_hex")]
     pub data: Vec<u8>,
 }
-
-// -- step-type and enum constants (gemini_coder.Step / exa.cortex_pb) -----
 
 const STEP_VIEW_FILE: i64 = 8;
 const STEP_LIST_DIRECTORY: i64 = 9;
@@ -164,7 +117,6 @@ const STATUS_DONE: i64 = 3;
 const STATUS_CANCELED: i64 = 6;
 const STATUS_ERROR: i64 = 7;
 
-// Payload field number inside `gemini_coder.Step` per step type.
 fn payload_field(step_type: i64) -> Option<u32> {
     match step_type {
         STEP_VIEW_FILE => Some(14),
@@ -212,9 +164,6 @@ impl TextCodec for Antigravity {
     }
 }
 
-// -- protobuf wire helpers -------------------------------------------------
-
-/// One decoded protobuf field value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PbValue<'a> {
     Varint(u64),
@@ -223,9 +172,6 @@ enum PbValue<'a> {
     Fixed64([u8; 8]),
 }
 
-/// Decode the fields of one message. Tolerant: on any malformed byte the
-/// fields parsed so far are returned — a corrupt blob yields a shorter view,
-/// never an error.
 fn pb_fields(buf: &[u8]) -> Vec<(u32, PbValue<'_>)> {
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -255,7 +201,6 @@ fn pb_fields(buf: &[u8]) -> Vec<(u32, PbValue<'_>)> {
                 out.push((field, value));
                 i = j;
             }
-            // A zero field number or malformed body ends the readable prefix.
             Some(_) | None => i = buf.len(),
         }
     }
@@ -277,7 +222,6 @@ fn pb_read_varint(buf: &[u8], mut i: usize) -> Option<(u64, usize)> {
     None
 }
 
-/// First occurrence of a length-delimited subfield.
 fn pb_sub<'a>(fields: &[(u32, PbValue<'a>)], field: u32) -> Option<&'a [u8]> {
     fields.iter().find_map(|(f, v)| match v {
         PbValue::Bytes(b) if *f == field => Some(*b),
@@ -285,7 +229,6 @@ fn pb_sub<'a>(fields: &[(u32, PbValue<'a>)], field: u32) -> Option<&'a [u8]> {
     })
 }
 
-/// Every occurrence of a length-delimited subfield, in order.
 fn pb_subs<'a>(fields: &[(u32, PbValue<'a>)], field: u32) -> Vec<&'a [u8]> {
     fields
         .iter()
@@ -307,7 +250,6 @@ fn pb_uint(fields: &[(u32, PbValue<'_>)], field: u32) -> Option<u64> {
     })
 }
 
-/// `google.protobuf.Timestamp {1: seconds, 2: nanos}`.
 fn pb_timestamp(buf: &[u8]) -> Option<DateTime<Utc>> {
     let fields = pb_fields(buf);
     let secs = i64::try_from(pb_uint(&fields, 1)?).ok()?;
@@ -319,7 +261,6 @@ fn pb_key(out: &mut Vec<u8>, field: u32, wire_type: u8) {
     pb_varint(out, (u64::from(field) << 3) | u64::from(wire_type));
 }
 
-// The casts take the low 7 bits by construction — varint encoding.
 #[allow(clippy::cast_possible_truncation)]
 fn pb_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -361,8 +302,6 @@ fn pb_timestamp_field(out: &mut Vec<u8>, field: u32, ts: DateTime<Utc>) {
     pb_len(out, field, &inner);
 }
 
-// -- native -> common ------------------------------------------------------
-
 fn db_to_messages(db: &AntigravityDb, meta: &Meta) -> Vec<Message> {
     let fallback_ts = meta.timestamp;
     let mut steps: Vec<&StepRow> = db.steps.iter().collect();
@@ -382,7 +321,6 @@ fn db_to_messages(db: &AntigravityDb, meta: &Meta) -> Vec<Message> {
             STEP_PLANNER_RESPONSE => {
                 messages.extend(planner_message(&payload, &meta_fields, ts));
             }
-            // Bookkeeping: summaries, context markers, injected notices.
             STEP_CHECKPOINT
             | STEP_CONVERSATION_HISTORY
             | STEP_SYSTEM_MESSAGE
@@ -395,8 +333,6 @@ fn db_to_messages(db: &AntigravityDb, meta: &Meta) -> Vec<Message> {
     messages
 }
 
-/// `CortexStepUserInput`: clean text in `user_response` (2) / `items[].text`
-/// (3.1) / `query` (1); inline images in `images` (5).
 fn user_input_message(payload: &[(u32, PbValue<'_>)], ts: DateTime<Utc>) -> Option<Message> {
     let input = pb_sub(payload, 19).map(pb_fields)?;
     let text = pb_str(&input, 2)
@@ -434,8 +370,6 @@ fn user_input_message(payload: &[(u32, PbValue<'_>)], ts: DateTime<Utc>) -> Opti
     })
 }
 
-/// `CortexStepPlannerResponse`: thinking (3, signature 4), response text (1),
-/// tool calls (7); model/usage from the step metadata envelope.
 fn planner_message(
     payload: &[(u32, PbValue<'_>)],
     meta_fields: &[(u32, PbValue<'_>)],
@@ -482,7 +416,6 @@ fn planner_message(
     })
 }
 
-/// `exa.codeium_common_pb.ChatToolCall {1: id, 2: name, 3: arguments_json}`.
 fn tool_use_block(call: &[u8]) -> Option<Block> {
     let fields = pb_fields(call);
     let id = pb_str(&fields, 1)?;
@@ -496,7 +429,6 @@ fn tool_use_block(call: &[u8]) -> Option<Block> {
     })
 }
 
-/// Any step whose metadata carries a tool call is that call's result record.
 fn tool_result_message(
     step: &StepRow,
     payload: &[(u32, PbValue<'_>)],
@@ -505,7 +437,6 @@ fn tool_result_message(
 ) -> Option<Message> {
     let call = pb_sub(meta_fields, 4).map(pb_fields)?;
     let tool_use_id = pb_str(&call, 1)?;
-    // A step still pending or running carries no result yet.
     let done = matches!(step.status, STATUS_DONE | STATUS_ERROR | STATUS_CANCELED);
     if !done {
         return None;
@@ -536,7 +467,6 @@ fn tool_result_message(
     })
 }
 
-/// `exa.cortex_pb.CortexErrorDetails`: the model-facing message wins.
 fn error_details_text(error_details: &[u8]) -> Option<String> {
     let fields = pb_fields(error_details);
     pb_str(&fields, 9)
@@ -545,8 +475,6 @@ fn error_details_text(error_details: &[u8]) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// Extract the result content of one tool step. Returns the output plus a
-/// tool-level error flag (a nonzero command exit code).
 fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput, bool) {
     let field = payload_field(step_type);
     let body = field
@@ -554,14 +482,12 @@ fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput,
         .map(pb_fields)
         .unwrap_or_default();
     match step_type {
-        // CortexStepViewFile: content (4), else raw_content (9).
         STEP_VIEW_FILE => {
             let text = pb_str(&body, 4)
                 .or_else(|| pb_str(&body, 9))
                 .unwrap_or_default();
             (ToolOutput::Text(text), false)
         }
-        // CortexStepRunCommand: combined_output.full, exit_code (6).
         STEP_RUN_COMMAND => {
             let text = pb_sub(&body, 21)
                 .and_then(|out| pb_str(&pb_fields(out), 1))
@@ -570,7 +496,6 @@ fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput,
             let exit = pb_uint(&body, 6).unwrap_or(0);
             (ToolOutput::Text(text), exit != 0)
         }
-        // CortexStepListDirectory: results (3) as a JSON listing.
         STEP_LIST_DIRECTORY => {
             let entries: Vec<Value> = pb_subs(&body, 3)
                 .into_iter()
@@ -596,7 +521,6 @@ fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput,
                 false,
             )
         }
-        // CortexStepGrepSearch: raw_output (3); grep_error (5) marks failure.
         STEP_GREP_SEARCH => {
             let error = pb_str(&body, 5).filter(|s| !s.trim().is_empty());
             match error {
@@ -607,8 +531,6 @@ fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput,
                 ),
             }
         }
-        // CortexStepCodeAction: results are derived; surface the canonical
-        // derived form.
         STEP_CODE_ACTION => {
             let spec = pb_sub(&body, 1).map(pb_fields).unwrap_or_default();
             let created = pb_sub(&spec, 2).is_some();
@@ -627,25 +549,20 @@ fn result_output(step_type: i64, payload: &[(u32, PbValue<'_>)]) -> (ToolOutput,
                 false,
             )
         }
-        // CortexStepMcpTool: result_string (3).
         STEP_MCP_TOOL => (
             ToolOutput::Text(pb_str(&body, 3).unwrap_or_default()),
             false,
         ),
-        // CortexStepGeneric: result.result (2.1).
         STEP_GENERIC => {
             let text = pb_sub(&body, 2)
                 .and_then(|result| pb_str(&pb_fields(result), 1))
                 .unwrap_or_default();
             (parse_result_text(text), false)
         }
-        // Unmodeled tool steps: the call is preserved, the payload is not
-        // interpretable — an empty result rather than a dropped record.
         _ => (ToolOutput::Text(String::new()), false),
     }
 }
 
-/// `ActionSpec.command.file.absolute_uri` / `ActionSpec.create_file.path.absolute_uri`.
 fn spec_target_uri(spec: &[(u32, PbValue<'_>)]) -> Option<String> {
     let from_path_scope = |buf: &[u8]| pb_str(&pb_fields(buf), 5);
     pb_sub(spec, 2)
@@ -658,8 +575,6 @@ fn spec_target_uri(spec: &[(u32, PbValue<'_>)]) -> Option<String> {
         })
 }
 
-/// Result strings written by `from_common` may carry structured JSON; objects
-/// and arrays parse back to [`ToolOutput::Json`], anything else stays text.
 fn parse_result_text(text: String) -> ToolOutput {
     serde_json::from_str::<Value>(&text)
         .ok()
@@ -687,7 +602,6 @@ fn model_id(name: &str) -> Option<u64> {
     name.strip_prefix("model-").and_then(|n| n.parse().ok())
 }
 
-/// `exa.codeium_common_pb.StopReason` -> canonical.
 fn stop_reason_from_native(value: u64) -> StopReason {
     match value {
         2 => StopReason::EndTurn,
@@ -710,13 +624,8 @@ fn stop_reason_to_native(reason: &StopReason) -> Option<u64> {
     }
 }
 
-// -- tool normalization ----------------------------------------------------
-
-/// Display-only argument keys mirrored from the step metadata; stripped when
-/// (and only when) the remainder maps onto a typed tool.
 const DISPLAY_KEYS: [&str; 2] = ["toolAction", "toolSummary"];
 
-// One arm per native tool name; each documents its own key mapping.
 #[allow(clippy::too_many_lines)]
 fn normalize_tool(name: &str, args: Value) -> Tool {
     let raw = || Tool::Raw {
@@ -728,7 +637,6 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
             let command = string_key(obj, "CommandLine")?;
             let workdir = string_key(obj, "Cwd");
             let mut extra = non_display_keys(obj);
-            // How long `agy` waits before backgrounding has no canonical slot.
             extra.retain(|k| !matches!(k.as_str(), "CommandLine" | "Cwd" | "WaitMsBeforeAsync"));
             let mut input = json!({ "command": command });
             if let Some(workdir) = workdir {
@@ -754,7 +662,6 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
                 (Some(s), Some(e)) if e >= s => Some(e - s + 1),
                 (None, Some(e)) => Some(e),
                 (_, None) => None,
-                // An inverted range is not representable; keep it Raw.
                 (Some(_), Some(_)) => {
                     extra.push(String::from("EndLine"));
                     None
@@ -776,8 +683,6 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
             let file_path = string_key(obj, "TargetFile")?;
             let content = string_key(obj, "CodeContent")?;
             let mut extra = non_display_keys(obj);
-            // `Description`/`Instruction` are model-authored display strings
-            // with no canonical slot; `Overwrite` is the CLI's constant.
             extra.retain(|k| {
                 !matches!(
                     k.as_str(),
@@ -850,14 +755,10 @@ fn normalize_tool(name: &str, args: Value) -> Tool {
                 .then(|| Tool::from_canonical("Edit", input))
         })
         .unwrap_or_else(raw),
-        // Canonical names arriving back from a generic carrier, and anything
-        // else (list_dir, grep_search, mcp tools, …) passes through.
         other => Tool::from_canonical(other, args),
     }
 }
 
-/// Run `f` over the args object; `None` (non-object args or a failed match)
-/// means "keep Raw".
 fn typed_args(args: &Value, f: impl FnOnce(&Map<String, Value>) -> Option<Tool>) -> Option<Tool> {
     args.as_object().and_then(f)
 }
@@ -877,8 +778,6 @@ fn non_display_keys(obj: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-/// The native tool name and argument JSON for a canonical tool. The inverse
-/// of [`normalize_tool`] over its typed range.
 fn denormalize_tool(tool: &Tool) -> (String, Value) {
     match tool {
         Tool::Bash {
@@ -928,7 +827,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
             new_string,
             replace_all,
         } => {
-            // `edit_file` has no replace-all flag; the older tool did.
             if *replace_all {
                 let args = json!({
                     "TargetFile": file_path,
@@ -946,13 +844,9 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
                 ("edit_file".to_string(), args)
             }
         }
-        // MultiEdit, Raw and user commands ride the generic carrier under
-        // canonical names.
         Tool::MultiEdit { .. } | Tool::Raw { .. } | Tool::Command { .. } => tool.to_canonical(),
     }
 }
-
-// -- common -> native ------------------------------------------------------
 
 const NS: Uuid = Uuid::from_bytes([
     0x5e, 0x1f, 0x9a, 0x27, 0xb3, 0x44, 0x4c, 0x8e, 0x92, 0x6d, 0x0a, 0x71, 0xc5, 0x3f, 0x88, 0x14,
@@ -965,12 +859,8 @@ struct PendingResult {
     timestamp: DateTime<Utc>,
 }
 
-// A linear walk over every message role/block combination; splitting it
-// would scatter the step-index bookkeeping.
 #[allow(clippy::too_many_lines)]
 fn db_from_messages(meta: &Meta, messages: &[Message]) -> AntigravityDb {
-    // Generating a fresh id for an id-less session is the sole permitted
-    // non-determinism.
     let session_id = if meta.id.is_empty() {
         Uuid::new_v4().to_string()
     } else {
@@ -995,7 +885,6 @@ fn db_from_messages(meta: &Meta, messages: &[Message]) -> AntigravityDb {
                     timestamp,
                 },
             )),
-            // Only results feed the pairing map.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1008,7 +897,6 @@ fn db_from_messages(meta: &Meta, messages: &[Message]) -> AntigravityDb {
         .flat_map(|m| m.content.iter())
         .filter_map(|block| match block {
             Block::ToolUse { id, .. } => Some(id.clone()),
-            // Only uses mint ids.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolResult { .. }
@@ -1096,7 +984,6 @@ fn user_message_text(blocks: &[Block], orphan_text: &str) -> String {
                 Some(text.trim().to_string())
             }
             Block::Artifact { artifact } => Some(artifact.display_text()),
-            // Images ride their own payload field; results ride tool steps.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1115,7 +1002,6 @@ fn user_images(blocks: &[Block]) -> Vec<&ImageSource> {
         .iter()
         .filter_map(|block| match block {
             Block::Image { source } => Some(source),
-            // Only images carry image data.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1125,8 +1011,6 @@ fn user_images(blocks: &[Block]) -> Vec<&ImageSource> {
         .collect()
 }
 
-/// Results whose calls are absent from the transcript render as user text —
-/// the same downgrade Cursor applies.
 fn orphan_result_text(blocks: &[Block], known_uses: &std::collections::HashSet<String>) -> String {
     blocks
         .iter()
@@ -1143,7 +1027,6 @@ fn orphan_result_text(blocks: &[Block], known_uses: &std::collections::HashSet<S
                     tool_output_text(content)
                 ))
             }
-            // Other blocks are not tool results.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1160,9 +1043,6 @@ fn tool_output_text(out: &ToolOutput) -> String {
         ToolOutput::Json(v) => v.to_string(),
     }
 }
-
-// Step assembly. Each helper returns a full `StepRow`: envelope fields, the
-// metadata mirror column, and the type-specific payload.
 
 struct StepParts {
     step_type: i64,
@@ -1201,7 +1081,6 @@ fn assemble_step(idx: u64, parts: StepParts) -> StepRow {
     }
 }
 
-/// `CortexStepMetadata` for one emitted step.
 #[allow(clippy::too_many_arguments)]
 fn step_metadata_proto(
     session_id: &str,
@@ -1304,8 +1183,6 @@ fn planner_step(
             Block::Text { text } if !text.trim().is_empty() => Some(text.trim().to_string()),
             Block::Image { source } => Some(format!("[image: {}]", source.media_type)),
             Block::Artifact { artifact } => Some(artifact.display_text()),
-            // Thinking and tool calls have their own slots; results ride
-            // tool steps.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1318,7 +1195,6 @@ fn planner_step(
         Block::Thinking {
             text, signature, ..
         } if !text.trim().is_empty() => Some((text.clone(), signature.clone())),
-        // Only substantive thinking has a native slot.
         Block::Text { .. }
         | Block::Thinking { .. }
         | Block::ToolUse { .. }
@@ -1365,11 +1241,8 @@ fn planner_step(
     )
 }
 
-/// `exa.codeium_common_pb.ChatToolCall` with the tool denormalized to its
-/// native name and argument keys.
 fn chat_tool_call_proto(id: &str, tool: &Tool) -> Vec<u8> {
     let (name, args) = denormalize_tool(tool);
-    // `agy` refuses to resume a conversation whose arguments are not an object.
     let args = if args.is_object() {
         args
     } else {
@@ -1419,16 +1292,9 @@ fn tool_step(
     )
 }
 
-/// The native payload for one call+result pair. Typed tools regenerate the
-/// step kind Antigravity itself writes; everything else rides
-/// `CortexStepGeneric` with the flattened result text.
-// One arm per typed tool; each writes a different observed payload shape.
 #[allow(clippy::too_many_lines)]
 fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, Vec<u8>, i64) {
     match tool {
-        // A completed read/edit/write whose result content the native step
-        // cannot carry (an error message, or free-form text where the payload
-        // has no result slot) rides the generic carrier so the text survives.
         Tool::Read { .. } if result.is_some_and(|r| r.is_error) => generic_step_payload(result),
         Tool::Write { file_path, .. }
             if result.is_some_and(|r| {
@@ -1460,8 +1326,6 @@ fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, 
             }
             pb_string(&mut body, 23, command);
             pb_string(&mut body, 25, command);
-            // A failed command is a completed step; the exit code carries
-            // the error.
             let status = if result.is_some() {
                 STATUS_DONE
             } else {
@@ -1487,7 +1351,6 @@ fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, 
                 (_, None) => {}
             }
             let status = match result {
-                // Errored reads took the generic arm above.
                 Some(r) => {
                     let text = tool_output_text(&r.content);
                     pb_string(&mut body, 4, &text);
@@ -1521,7 +1384,6 @@ fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, 
                 pb_len(&mut body, 2, &action_result);
             }
             pb_varint_field(&mut body, 4, 1);
-            // Errored and free-form results took the generic arm above.
             let status = if result.is_some() {
                 STATUS_DONE
             } else {
@@ -1563,7 +1425,6 @@ fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, 
                 pb_len(&mut body, 2, &action_result);
             }
             pb_varint_field(&mut body, 4, 1);
-            // Errored and free-form results took the generic arm above.
             let status = if result.is_some() {
                 STATUS_DONE
             } else {
@@ -1577,8 +1438,6 @@ fn tool_step_payload(tool: &Tool, result: Option<&PendingResult>) -> (i64, u32, 
     }
 }
 
-/// `CortexStepGeneric` carrying the flattened result text; the call itself
-/// rides the step metadata's `tool_call`.
 fn generic_step_payload(result: Option<&PendingResult>) -> (i64, u32, Vec<u8>, i64) {
     let mut body = Vec::new();
     let status = match result {
@@ -1597,14 +1456,10 @@ fn generic_step_payload(result: Option<&PendingResult>) -> (i64, u32, Vec<u8>, i
     (STEP_GENERIC, 140, body, status)
 }
 
-/// Whether a result is exactly the canonical derived form `to_common`
-/// produces for a native edit step — the only content `CortexStepCodeAction`
-/// can represent.
 fn is_derived_edit_result(result: &PendingResult, file_path: &str, key: &str) -> bool {
     matches!(&result.content, ToolOutput::Json(v) if *v == json!({ "file": file_path, key: true }))
 }
 
-/// `exa.cortex_pb.CortexTrajectoryMetadata` for the `main` row.
 fn trajectory_metadata_proto(meta: &Meta, session_id: &str) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(cwd) = meta.cwd.as_deref() {
@@ -1624,8 +1479,6 @@ fn trajectory_metadata_proto(meta: &Meta, session_id: &str) -> Vec<u8> {
     out
 }
 
-/// The display-log mirror of the emitted steps, one JSON object per line —
-/// best-effort historical reconstruction of what the CLI itself logs.
 fn render_transcript(steps: &[StepRow], messages: &[Message]) -> String {
     let _ = messages;
     let mut out = String::new();
@@ -1675,8 +1528,6 @@ fn render_transcript(steps: &[StepRow], messages: &[Message]) -> String {
     out
 }
 
-// -- metadata --------------------------------------------------------------
-
 fn meta_from_db(db: &AntigravityDb) -> Meta {
     let main_blob = db
         .trajectory_metadata_blob
@@ -1715,8 +1566,6 @@ fn meta_from_db(db: &AntigravityDb) -> Meta {
         })
         .unwrap_or_else(|| DateTime::from_timestamp_millis(0).unwrap_or_else(Utc::now));
 
-    // The latest checkpoint's title wins; the first user message seeds a
-    // fallback.
     let title = steps
         .iter()
         .rev()
@@ -1758,7 +1607,6 @@ fn meta_from_db(db: &AntigravityDb) -> Meta {
         title,
         cli_version: None,
         model,
-        // Antigravity's session database carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
@@ -1775,10 +1623,6 @@ fn truncate_title(text: &str) -> String {
     }
 }
 
-// -- store -----------------------------------------------------------------
-
-/// Reads and writes Antigravity conversations under a CLI data root
-/// (default `~/.gemini/antigravity-cli`).
 #[derive(Debug, Clone)]
 pub struct AntigravityStore {
     pub root: PathBuf,
@@ -1789,7 +1633,6 @@ impl AntigravityStore {
         Self { root: root.into() }
     }
 
-    /// The default data root, `~/.gemini/antigravity-cli`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         super::home_dir().map(|home| Self::new(home.join(".gemini").join("antigravity-cli")))
@@ -1812,7 +1655,6 @@ impl Store for AntigravityStore {
     type Ref = PathBuf;
 
     fn discover(&self) -> Result<Vec<Discovered<PathBuf>>> {
-        // A missing root has no sessions; unreadable entries are skipped.
         Ok(fs::read_dir(self.conversations_dir())
             .into_iter()
             .flatten()
@@ -1820,7 +1662,6 @@ impl Store for AntigravityStore {
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
             .filter_map(|path| {
-                // Pre-`.db` `.pb` files and foreign SQLite files don't parse.
                 let body = read_db(&path, &self.root).ok()?;
                 let mut meta = meta_from_db(&body);
                 backfill_meta(&mut meta, &path);
@@ -1859,8 +1700,6 @@ impl Store for AntigravityStore {
         let db_path = conversations.join(format!("{id}.db"));
         write_db(&db_path, &transcript.body)?;
 
-        // The CLI wedges on resume when `brain/<id>/` is absent; contents are
-        // optional.
         let logs_dir = self.brain_dir(&id).join(".system_generated").join("logs");
         fs::create_dir_all(&logs_dir)?;
         if let Some(text) = transcript.body.transcript.as_deref() {
@@ -1876,12 +1715,6 @@ impl Store for AntigravityStore {
         })
     }
 
-    /// The `Ref` is the conversation database; deleting removes it, its WAL
-    /// sidecars, and the session's brain directory. Guarded on shape and
-    /// containment: the database must resolve (symlinks and all) to a file
-    /// directly under `<root>/conversations`, and its stem — which names the
-    /// brain directory — must be a plain path component, so a stale or
-    /// foreign reference never removes files outside the configured root.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         let id = reference
             .file_stem()
@@ -1972,7 +1805,6 @@ fn backfill_meta(meta: &mut Meta, db_path: &Path) {
     }
 }
 
-// One straight-line SELECT per table; splitting hides the schema.
 #[allow(clippy::too_many_lines)]
 #[cfg(feature = "opencode")]
 fn read_db(db_path: &Path, root: &Path) -> Result<AntigravityDb> {
@@ -2108,13 +1940,8 @@ fn read_db(db_path: &Path, root: &Path) -> Result<AntigravityDb> {
 #[cfg(feature = "opencode")]
 fn write_db(db_path: &Path, body: &AntigravityDb) -> Result<()> {
     let mut conn = Connection::open(db_path).map_err(sqlite_err)?;
-    // One transaction around the wipe and every insert: a mid-write failure
-    // (disk full, the CLI holding the database busy) rolls back to the
-    // original store instead of leaving it truncated.
     let tx = conn.transaction().map_err(sqlite_err)?;
     tx.execute_batch(
-        // user_version 1 matches the CLI's own migration stamp; a zero
-        // version makes the CLI treat the database as uninitialized.
         "PRAGMA user_version = 1;\n\
          CREATE TABLE IF NOT EXISTS `trajectory_meta` (`trajectory_id` text,`cascade_id` text,\
          `trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`));\n\
@@ -2206,7 +2033,6 @@ fn write_db(db_path: &Path, body: &AntigravityDb) -> Result<()> {
     tx.commit().map_err(sqlite_err)
 }
 
-// Passed point-free to `map_err`, which hands over the error by value.
 #[allow(clippy::needless_pass_by_value)]
 #[cfg(feature = "opencode")]
 fn sqlite_err(e: rusqlite::Error) -> Error {
@@ -2218,7 +2044,6 @@ fn sqlite_err(e: rusqlite::Error) -> Error {
 
 #[cfg(feature = "opencode")]
 fn file_fingerprint(path: &Path) -> String {
-    // An unreadable file fingerprints as empty.
     fs::metadata(path).map_or_else(
         |_| String::new(),
         |meta| {
@@ -2231,8 +2056,6 @@ fn file_fingerprint(path: &Path) -> String {
         },
     )
 }
-
-// -- hex -------------------------------------------------------------------
 
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

@@ -1,7 +1,4 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! Adversarial path handling: transcript-supplied ids must never escape a
-//! store's root, deletes must refuse references outside it, and untrusted
-//! numeric fields must not size allocations.
 
 use std::path::{Path, PathBuf};
 
@@ -39,18 +36,14 @@ fn small_common(id: &str) -> Transcript<Common> {
     Transcript::new(meta, vec![message])
 }
 
-/// Ids that, joined into a path, would land outside the store root.
 const EVIL_IDS: &[&str] = &["../../pwned", "/tmp/abs-pwned", "a/b", "..", ""];
 
-/// Saving under a hostile id must either error or stay inside `root`.
 fn assert_save_confined<S>(store: &S, root: &Path)
 where
     S: Store<Ref = PathBuf>,
     S::H: Codec,
 {
     for evil in EVIL_IDS {
-        // A codec that refuses the id outright is just as safe as a store
-        // that does.
         let Ok(native) = <S::H as Codec>::from_common(&small_common(evil)) else {
             continue;
         };
@@ -99,8 +92,6 @@ fn hostile_ids_cannot_escape_any_file_backed_store() {
 
 #[test]
 fn traversal_id_is_rejected_before_anything_is_written() {
-    // The representative direct case: the id flows verbatim into the file
-    // name, so save must refuse it, not resolve it.
     let dir = tempfile::tempdir().unwrap();
     let store = claude_code::ClaudeStore::new(dir.path().to_path_buf());
     let native = claude_code::ClaudeCode::from_common(&small_common("../../pwned")).unwrap();
@@ -122,8 +113,6 @@ fn cursor_delete_refuses_paths_outside_the_chats_root() {
     assert!(victim.path().is_dir(), "the foreign directory must survive");
     assert!(store_db.is_file(), "the foreign file must survive");
 
-    // A path that merely *ends* in store.db but doesn't exist proves nothing
-    // about its parent being a session; refuse it too.
     let phantom = chats.path().join("w").join("id").join("store.db");
     assert!(store.delete(&phantom).is_err());
 }
@@ -132,8 +121,6 @@ fn cursor_delete_refuses_paths_outside_the_chats_root() {
 fn grok_delete_refuses_paths_outside_the_sessions_root() {
     let sessions = tempfile::tempdir().unwrap();
     let victim = tempfile::tempdir().unwrap();
-    // Give the victim a session's shape: the guard must hold even when the
-    // directory looks like a real session.
     std::fs::write(victim.path().join("updates.jsonl"), b"").unwrap();
 
     let store = grok::GrokStore::new(sessions.path().to_path_buf());
@@ -143,7 +130,6 @@ fn grok_delete_refuses_paths_outside_the_sessions_root() {
     );
     assert!(victim.path().is_dir(), "the foreign directory must survive");
 
-    // A directory with no conversation log isn't a session at all.
     let project = sessions.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
     assert!(store.delete(&project).is_err());
@@ -157,7 +143,6 @@ fn grok_delete_refuses_a_symlink_into_the_sessions_root() {
     let victim = tempfile::tempdir().unwrap();
     std::fs::write(victim.path().join("updates.jsonl"), b"").unwrap();
 
-    // Plant a link at the exact depth delete expects a session at.
     let project = sessions.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let link = project.join("linked-session");
@@ -306,9 +291,6 @@ fn cowork_delete_refuses_paths_outside_the_sessions_root() {
 fn discovery_survives_a_symlink_loop() {
     use seam_lib::harness::{claude_code, codex, pi};
 
-    // Claude Code: a project dir containing a link back to the projects
-    // root, next to one real session. Discovery must terminate and still
-    // find the real session.
     let claude_root = tempfile::tempdir().unwrap();
     let project = claude_root.path().join("-work-repo");
     std::fs::create_dir_all(&project).unwrap();
@@ -322,7 +304,6 @@ fn discovery_survives_a_symlink_loop() {
     let found = store.discover().unwrap();
     assert_eq!(found.len(), 1, "the real session is still discovered");
 
-    // Codex and pi: the same ancestor link must not hang their scanners.
     let codex_root = tempfile::tempdir().unwrap();
     let inner = codex_root.path().join("2026");
     std::fs::create_dir_all(&inner).unwrap();

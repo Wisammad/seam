@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Claude Chat's live response codec. The store's HTTP behavior is exercised
-//! by in-module mock-server tests because its production origin is fixed.
-
 use seam_lib::common;
 use seam_lib::harness::{claude_chat, claude_code};
 use seam_lib::{Codec, Common, HarnessId, TextCodec, Transcript, convert};
@@ -275,8 +272,6 @@ fn common_artifacts_materialize_into_claude_codes_native_artifact_tool() {
     }));
 }
 
-/// Like Amp, Claude Chat is server-authoritative and has no import path:
-/// continuing into it is refused even when an output root is supplied.
 #[test]
 fn continuing_into_claude_chat_is_refused() {
     let common = claude_chat::ClaudeChat::to_common(&native()).unwrap();
@@ -342,4 +337,17 @@ fn a_refused_claude_code_copy_writes_no_artifact_files() {
     };
     assert!(seam_lib::local::write_with(HarnessId::ClaudeCode, &common, opts).is_err());
     assert!(!projects.exists());
+
+    std::fs::remove_file(project.join("CLAUDE.local.md")).unwrap();
+    std::fs::create_dir_all(project.join(".claude").join("rules")).unwrap();
+    assert!(claude_code::startup_instructions(&home.path().join("config"), &project).is_err());
+
+    for _ in 0..2 {
+        let opts = seam_lib::local::WriteOpts {
+            root: Some(&projects),
+            metadata: None,
+            startup_instructions: false,
+        };
+        seam_lib::local::write_with(HarnessId::ClaudeCode, &common, opts).unwrap();
+    }
 }

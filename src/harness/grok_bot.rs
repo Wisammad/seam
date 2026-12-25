@@ -1,54 +1,3 @@
-//! Grok Bot (desktop assistant) transcripts: append-only JSONL under
-//! `agent-transcripts/<agent-uuid>/<agent-uuid>.jsonl`.
-//!
-//! Distinct from the existing [`grok`](crate::harness::grok) harness (Grok
-//! CLI / Grok Build at `~/.grok/sessions`). Discovery unions
-//! `agents/<uuid>/profile.json` (title = profile `name`) with
-//! `agent-transcripts` JSONL dirs (including `sand-subagent-*`). Load prefers
-//! JSONL, then non-empty `store.db` `transcript_entries`, then the local
-//! gateway `openAgent` when reachable. Grok Bot writes one JSON object
-//! per line with no session header:
-//!
-//! ```json
-//! {"role":"user"|"assistant"|"tool","message":{"content":[…blocks…]}}
-//! ```
-//!
-//! Content blocks are Anthropic-shaped (`text`, `tool_use`, `tool_result`).
-//! Tool results ride on native `role: "tool"` records and project onto
-//! [`Role::User`](crate::common::Role::User) in [`Common`](crate::Common).
-//! User prompts are often tagged with a message-address prefix such as
-//! `[t0u]\n`; that prefix is stripped when projecting text into Common and
-//! is not regenerated on `from_common`.
-//!
-//! `send_message` frequently duplicates the preceding assistant text. Both
-//! the readable text block and the `send_message` tool call are kept in
-//! Common — no deliberate dedupe — so a same-harness round trip can rebuild
-//! the native shape.
-//!
-//! Tool names `shell` / `read` normalize to Claude-canonical `Bash` / `Read`
-//! (with `timeout`→`timeout_ms`, `path`→`file_path`); denormalize is the
-//! inverse. Other tools (`send_message`, `web_search`, `web_fetch`, …) pass
-//! through as [`Tool::Raw`](crate::common::Tool::Raw). A `toolCallId` inside
-//! tool input becomes the Common tool-use id and is re-inserted on write.
-//!
-//! Continue-into mints a new box-harness agent through the live local gateway
-//! (`POST /api/createAgent` with `harness: "box"`), seeds `store.db`
-//! `transcript_entries` from Common, writes agent-transcripts JSONL, and
-//! `openAgent`s so the UI shows history. If seeding fails after `createAgent`,
-//! mint best-effort rolls back via `POST /api/deleteAgent` so half-created
-//! bots are not left in the sidebar. A root override to `local::write` still
-//! writes JSONL only (tests / offline). Cloning an existing agent with full
-//! blob history is the separate `duplicateAgent` + DB-restore path documented
-//! in `docs/formats/grok-bot.md`.
-//!
-//! Known representational losses through Common:
-//! - address prefixes (`[t0u]`) on user text;
-//! - per-record timestamps, model, usage, and stop reasons (absent natively);
-//! - shell bookkeeping keys that survive only while the call stays `Tool::Raw`
-//!   (`parsingResult`, `simpleCommands`, sandbox flags, …);
-//! - thinking / image / artifact blocks (no observed native slots);
-//! - the optional `.journal-mode` sidecar (ignored; not part of the body).
-
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,10 +16,8 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// Fixed namespace for deterministic synthetic tool-use ids.
 const TOOL_ID_NAMESPACE: Uuid = Uuid::from_u128(0xb07_a9e7_4c2d_5f18_9a3b_6e1c_8d4f_2a70);
 
-/// The Grok Bot harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrokBot;
 
@@ -79,14 +26,10 @@ impl Harness for GrokBot {
     type Body = Body;
 }
 
-/// Native body: the JSONL records as raw JSON values so unknown keys and
-/// unmodeled roles survive same-format round trips.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Body {
     pub records: Vec<Value>,
 }
-
-// ── TextCodec ──────────────────────────────────────────────────────────
 
 impl TextCodec for GrokBot {
     fn from_text(text: &str) -> Result<Transcript<Self>> {
@@ -99,8 +42,6 @@ impl TextCodec for GrokBot {
         jsonl::render(&transcript.body.records)
     }
 }
-
-// ── Codec ──────────────────────────────────────────────────────────────
 
 impl Codec for GrokBot {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
@@ -178,7 +119,6 @@ fn records_to_messages(records: &[Value], meta: &Meta) -> Vec<Message> {
                     });
                 }
             }
-            // Unmodeled roles stay in the native body only.
             _ => {}
         }
     }
@@ -275,10 +215,7 @@ fn tool_use_block(
 
 fn tool_result_block(b: &Value, pending: &mut VecDeque<(String, String)>) -> Block {
     let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
-    let tool_use_id = take_pending(pending, name).unwrap_or_else(|| {
-        // Orphan result: deterministic-looking placeholder.
-        format!("orphan:{name}")
-    });
+    let tool_use_id = take_pending(pending, name).unwrap_or_else(|| format!("orphan:{name}"));
     let result = b.get("result").cloned().unwrap_or(Value::Null);
     let is_error = result.get("failure").is_some();
     let content = result_to_output(&result, is_error);
@@ -344,7 +281,6 @@ fn messages_to_records(_meta: &Meta, messages: &[Message]) -> Vec<Value> {
                         }
                         Block::Image { .. } | Block::Artifact { .. } | Block::Thinking { .. } => {}
                         Block::ToolUse { id, tool } => {
-                            // Rare on user turns (e.g. slash commands); emit as assistant-shaped.
                             let (native_name, input) = denormalize_tool_use(id, tool);
                             tool_names.insert(id.clone(), native_name.clone());
                             records.push(json!({
@@ -437,8 +373,6 @@ fn output_to_result(content: &ToolOutput, is_error: bool) -> Value {
     }
 }
 
-// ── tool normalization ─────────────────────────────────────────────────
-
 fn normalize_tool(name: &str, input: Value) -> (String, Value) {
     match name {
         "shell" => (
@@ -491,7 +425,6 @@ fn synthetic_tool_id(session: &str, msg_idx: usize, block_idx: usize, name: &str
     Uuid::new_v5(&TOOL_ID_NAMESPACE, key.as_bytes()).to_string()
 }
 
-/// Strip a leading `[t0u]`-style address tag from user text.
 fn strip_address_prefix(text: &str) -> &str {
     let bytes = text.as_bytes();
     if bytes.first() != Some(&b'[') {
@@ -501,7 +434,6 @@ fn strip_address_prefix(text: &str) -> &str {
         return text;
     };
     let tag = &text[1..end];
-    // Observed shape: t<digits><optional letter>, e.g. t0u / t1u / t12a.
     let mut chars = tag.chars();
     if chars.next() != Some('t') {
         return text;
@@ -511,7 +443,6 @@ fn strip_address_prefix(text: &str) -> &str {
         if c.is_ascii_digit() {
             saw_digit = true;
         } else if c.is_ascii_alphabetic() && saw_digit {
-            // trailing letter ok; must be end
             if chars.next().is_some() {
                 return text;
             }
@@ -559,52 +490,37 @@ fn meta_from_records(records: &[Value]) -> Meta {
         }
     }
     Meta {
-        id: String::new(), // Store fills from directory name
+        id: String::new(),
         timestamp: Utc::now(),
         cwd: None,
         git_branch: None,
         title,
         cli_version: None,
         model: None,
-        // grok_bot's transcript entries carry no parent/fork/spawn signal.
         lineage: None,
     }
 }
 
-// ── Store ──────────────────────────────────────────────────────────────
-
-/// File-backed access to Grok Bot transcripts and agent profiles.
-///
-/// `root` is the `agent-transcripts` directory. Optional `agents` points at
-/// `agents/` (profile.json + store.db). Discovery unions both; load prefers
-/// JSONL, then `store.db` `transcript_entries`, then gateway `openAgent`.
 #[derive(Debug, Clone)]
 pub struct GrokBotStore {
     pub root: PathBuf,
-    /// Live agents directory (`SEAM_GROK_BOT_AGENTS` / `~/agent-data/agents`).
     pub agents: Option<PathBuf>,
 }
 
 impl GrokBotStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        // Transcripts-only; attach agents via [`Self::with_agents`] or
-        // [`Self::default_root`] so temp-dir tests do not scan the live box.
         Self {
             root: root.into(),
             agents: None,
         }
     }
 
-    /// Override the agents directory (tests / fixtures).
     #[must_use]
     pub fn with_agents(mut self, agents: impl Into<PathBuf>) -> Self {
         self.agents = Some(agents.into());
         self
     }
 
-    /// Resolve `SEAM_GROK_BOT_ROOT` / `GROK_BOT_TRANSCRIPTS`, then
-    /// `$HOME/agent-data/agent-transcripts`. Agents root is resolved from
-    /// `SEAM_GROK_BOT_AGENTS` / `$HOME/agent-data/agents` when present.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("SEAM_GROK_BOT_ROOT")
@@ -652,7 +568,6 @@ impl GrokBotStore {
         agent_dir.join("store.db")
     }
 
-    /// Read display name from `agents/<id>/profile.json` when present.
     fn profile_name(agent_dir: &Path) -> Option<String> {
         let raw = fs::read_to_string(Self::profile_path(agent_dir)).ok()?;
         let v: Value = serde_json::from_str(&raw).ok()?;
@@ -709,8 +624,6 @@ impl GrokBotStore {
                         model: None,
                         lineage: None,
                     },
-                    // Prefer the agent directory as the list locator so mtime
-                    // reflects the live bot; load still resolves JSONL by id.
                     reference: dir,
                 },
             );
@@ -748,12 +661,10 @@ impl GrokBotStore {
             }
             match out.get_mut(&id) {
                 Some(existing) => {
-                    // Keep profile title when present; refresh mtime from JSONL.
                     if existing.meta.title.is_none() {
                         existing.meta.title = meta.title.take();
                     }
                     existing.meta.timestamp = meta.timestamp;
-                    // Prefer transcripts path when JSONL exists (safe delete).
                     existing.reference = dir;
                 }
                 None => {
@@ -788,8 +699,6 @@ impl GrokBotStore {
         Ok(Some(transcript))
     }
 
-    // Under `--no-default-features` only the stub body is compiled, which
-    // trips unused_self / unnecessary_wraps; the featured path uses both.
     #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
     fn load_from_store_db(&self, id: &str) -> Result<Option<Transcript<GrokBot>>> {
         #[cfg(any(feature = "opencode", feature = "hermes"))]
@@ -916,7 +825,6 @@ impl Store for GrokBotStore {
     }
 
     fn delete(&self, reference: &PathBuf) -> Result<()> {
-        // Never wipe live `agents/<id>` trees — only remove JSONL transcripts.
         if let Some(id) = Self::session_id(reference) {
             let transcript_dir = self.root.join(&id);
             if transcript_dir.is_dir() {
@@ -925,10 +833,8 @@ impl Store for GrokBotStore {
             if let Some(agents) = &self.agents
                 && reference.starts_with(agents)
             {
-                // Profile-only agent with no JSONL: nothing safe to delete.
                 return Ok(());
             }
-            // Fall through so a missing transcript dir errors like before.
             if reference == &transcript_dir || reference.starts_with(&self.root) {
                 return Ok(fs::remove_dir_all(transcript_dir)?);
             }
@@ -963,7 +869,6 @@ impl Store for GrokBotStore {
     }
 }
 
-/// First non-empty line must be a Grok Bot envelope (`role` + `message`).
 fn sniff_grok_bot(text: &str) -> bool {
     let line = text.lines().find(|l| !l.trim().is_empty());
     let Some(line) = line else {
@@ -990,11 +895,6 @@ fn file_fingerprint(path: &Path) -> String {
     }
 }
 
-/// Project UI ledger entries (`store.db` / gateway `openAgent`) into Common.
-///
-/// Recognizes `kind: "message"` (user/assistant text) and
-/// `kind: "send-message"` with `message.type == "text"`. Widgets, attachments,
-/// spend events, and other kinds are skipped.
 #[must_use]
 pub fn ui_entries_to_common(
     id: &str,
@@ -1098,19 +998,6 @@ fn ui_entry_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
-// ── Continue-into / gateway mint ───────────────────────────────────────
-
-/// Mint a new Grok Bot agent whose UI transcript matches `common`.
-///
-/// Requires a reachable local gateway (`$HOME/agent-data/gateway.json` or
-/// `SEAM_GROK_BOT_GATEWAY` / `SEAM_GROK_BOT_TOKEN`) and `SQLite` support
-/// (the `opencode` or `hermes` feature). Seeds `agents/<id>/store.db`
-/// `transcript_entries`, writes agent-transcripts JSONL, then `openAgent`.
-///
-/// `metadata` is an optional JSON object from `seam continue --metadata`.
-/// Recognized keys today: `name`, `description` (agent profile). Unknown keys
-/// are ignored.
-///
 /// # Errors
 /// When the live `agents` / `agent-transcripts` dirs are missing, the gateway
 /// is unreachable, `SQLite` support is missing, or agent creation / seeding
@@ -1135,8 +1022,6 @@ pub fn mint_with_history(
     }
 }
 
-/// Open an existing agent in the Grok Bot UI (no CLI resume binary).
-///
 /// # Errors
 /// When the local gateway cannot be reached or rejects the request.
 pub fn open_in_ui(id: &str) -> Result<()> {
@@ -1185,8 +1070,6 @@ fn mint_with_history_inner(
     let (name, description) = agent_profile_from(common, metadata);
 
     let id = gateway.create_agent(&name, &description)?;
-    // Anything after createAgent must roll back on failure so the sidebar does
-    // not keep a half-minted bot (e.g. UNIQUE failures while seeding).
     with_mint_rollback(
         &id,
         || seed_created_agent(&gateway, &agents_root, &transcripts, common, &id),
@@ -1194,7 +1077,6 @@ fn mint_with_history_inner(
     )
 }
 
-/// Post-`createAgent` mint steps (id check → unlock → seed → JSONL → open).
 #[cfg(any(feature = "opencode", feature = "hermes"))]
 fn seed_created_agent(
     gateway: &Gateway,
@@ -1214,8 +1096,6 @@ fn seed_created_agent(
         });
     }
 
-    // createAgent leaves the new agent active and locks store.db. Open a
-    // different agent (if any) so we can seed transcript_entries.
     gateway.unlock_agent_db(id)?;
 
     let entries = common_to_transcript_entries(common);
@@ -1225,7 +1105,6 @@ fn seed_created_agent(
     id.clone_into(&mut native.meta.id);
     let saved = transcripts.save(&native)?;
 
-    // Load UI history for the minted agent.
     let _ = gateway.open_agent(id)?;
 
     Ok(Saved {
@@ -1234,10 +1113,6 @@ fn seed_created_agent(
     })
 }
 
-/// Run post-create mint work; on `Err`, invoke `cleanup` with the minted id.
-///
-/// Success must not clean up. Used so unit tests can assert the failure path
-/// without a live gateway.
 #[cfg(any(feature = "opencode", feature = "hermes"))]
 fn with_mint_rollback<T>(
     id: &str,
@@ -1253,8 +1128,6 @@ fn with_mint_rollback<T>(
     }
 }
 
-/// Best-effort `deleteAgent` after a failed mint. Delete errors are logged and
-/// ignored so the original mint error remains the returned failure.
 #[cfg(any(feature = "opencode", feature = "hermes"))]
 fn cleanup_minted_agent(gateway: &Gateway, id: &str) {
     if let Err(err) = gateway.delete_agent(id) {
@@ -1264,7 +1137,6 @@ fn cleanup_minted_agent(gateway: &Gateway, id: &str) {
     }
 }
 
-/// Resolve createAgent name/description from `--metadata` and transcript meta.
 #[must_use]
 pub fn agent_profile_from(
     common: &Transcript<Common>,
@@ -1296,8 +1168,6 @@ fn metadata_string(metadata: Option<&Value>, key: &str) -> Option<String> {
     }
 }
 
-/// Ensure the live Grok Bot layout exists and is writable before minting.
-///
 /// # Errors
 /// When either directory is missing or not writable.
 pub fn preflight_live_roots(agents: &Path, transcripts: &Path) -> Result<()> {
@@ -1333,15 +1203,11 @@ pub fn preflight_live_roots(agents: &Path, transcripts: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Project Common messages into the UI ledger shape used by `store.db`.
 #[must_use]
 pub fn common_to_transcript_entries(common: &Transcript<Common>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut user_i = 0u32;
     let mut asst_turn = 0u32;
-    // Part counter is per assistant *turn* (reset on each emitted user entry),
-    // not per assistant *message* — consecutive assistant messages after tools
-    // must not reuse `tNa0` or SQLite UNIQUE on transcript_entries.id fails.
     let mut part = 0u32;
     for message in &common.body {
         let ts = u64::try_from(message.timestamp.timestamp_millis().max(0)).unwrap_or(0);
@@ -1441,7 +1307,6 @@ fn write_transcript_entries(store_db: &Path, entries: &[Value]) -> Result<()> {
                 detail: format!("insert transcript entry: {e}"),
             })?;
     }
-    // Bump unread so the sidebar notices.
     if let Some(last) = entries.last() {
         let ts = last.get("timestampMs").and_then(Value::as_u64).unwrap_or(0);
         let unread = json!({
@@ -1471,7 +1336,6 @@ fn read_transcript_entries(store_db: &Path) -> Result<Vec<Value>> {
     let mut stmt = match conn.prepare("SELECT entry FROM transcript_entries ORDER BY seq ASC") {
         Ok(s) => s,
         Err(e) => {
-            // Missing table => treat as empty ledger.
             let msg = e.to_string();
             if msg.contains("no such table") {
                 return Ok(Vec::new());
@@ -1501,7 +1365,6 @@ fn read_transcript_entries(store_db: &Path) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Resolve `SEAM_GROK_BOT_AGENTS`, then `$HOME/agent-data/agents`.
 #[must_use]
 pub fn agents_root() -> Option<PathBuf> {
     std::env::var_os("SEAM_GROK_BOT_AGENTS")
@@ -1710,7 +1573,6 @@ mod mint_cleanup_tests {
                 .expect("lock")
                 .push(String::from_utf8_lossy(&buf).into_owned());
         }
-        // Keep status/header bytes on one line so rustfmt cannot turn `\r\n` into bare LFs.
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -1805,7 +1667,6 @@ mod mint_cleanup_tests {
             port: address.port(),
             token: "test-token".into(),
         };
-        // Must not panic; delete errors are best-effort.
         cleanup_minted_agent(&gateway, "fake-id-does-not-exist");
         server.join().expect("server");
     }

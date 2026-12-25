@@ -1,10 +1,3 @@
-//! Cursor agent sessions: `~/.cursor/chats/<md5(workspace)>/<id>/store.db`.
-//!
-//! Cursor's resumable store is a small `SQLite` database with content-addressed
-//! blobs. JSON message blobs carry the conversation; non-JSON/protobuf blobs
-//! carry Cursor's internal graph state. This harness preserves every blob byte
-//! for native load/save, while converting JSON message blobs through `Common`.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +15,6 @@ use rusqlite::{Connection, OpenFlags, params};
 #[cfg(feature = "opencode")]
 use std::fs;
 
-/// The Cursor harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor;
 
@@ -31,7 +23,6 @@ impl Harness for Cursor {
     type Body = CursorDb;
 }
 
-/// Faithful in-memory representation of `store.db`, plus sibling `meta.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CursorDb {
     pub blobs: Vec<CursorBlob>,
@@ -41,7 +32,6 @@ pub struct CursorDb {
     pub session_meta: Option<Value>,
 }
 
-/// One row in Cursor's `blobs` table. `id` is SHA-256 of `data`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CursorBlob {
     pub id: String,
@@ -49,7 +39,6 @@ pub struct CursorBlob {
     pub data: Vec<u8>,
 }
 
-/// One row in Cursor's `meta` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorMetaEntry {
     pub key: String,
@@ -84,8 +73,6 @@ impl TextCodec for Cursor {
     }
 }
 
-/// Reads and writes Cursor chat stores under a chats root
-/// (default `~/.cursor/chats`).
 #[derive(Debug, Clone)]
 pub struct CursorStore {
     pub chats_dir: PathBuf,
@@ -98,7 +85,6 @@ impl CursorStore {
         }
     }
 
-    /// The default Cursor chats root, `~/.cursor/chats`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         dirs_home().map(|h| Self::new(h.join(".cursor").join("chats")))
@@ -106,17 +92,14 @@ impl CursorStore {
 
     #[cfg(feature = "opencode")]
     fn collect_sessions(&self) -> Vec<PathBuf> {
-        // Unreadable directories and entries yield no sessions.
         fs::read_dir(&self.chats_dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|workspace| workspace.path())
-            // Stray files at the workspace level are not session directories.
             .filter(|workspace_dir| workspace_dir.is_dir())
             .flat_map(|workspace_dir| fs::read_dir(workspace_dir).into_iter().flatten().flatten())
             .map(|session| session.path().join("store.db"))
-            // A session directory without a store.db has no transcript.
             .filter(|db| db.is_file())
             .collect()
     }
@@ -144,7 +127,6 @@ impl Store for CursorStore {
         Ok(self
             .collect_sessions()
             .into_iter()
-            // A store.db that fails to open or parse is not a session.
             .filter_map(|db_path| {
                 let body = read_db(&db_path).ok()?;
                 let mut meta = meta_from_db(&body, Some(&db_path));
@@ -201,11 +183,6 @@ impl Store for CursorStore {
         })
     }
 
-    /// The `Ref` is the session's `store.db`; deleting removes its parent
-    /// directory. Guarded on shape and containment: the store file must
-    /// exist and its session directory must resolve (symlinks and all) to
-    /// `<chats_dir>/<workspace>/<id>`, so a stale or foreign reference never
-    /// removes an unrelated tree.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         let session_dir = reference
             .parent()
@@ -263,8 +240,6 @@ impl Store for CursorStore {
     }
 }
 
-// -- sqlite store --------------------------------------------------------
-
 #[cfg(feature = "opencode")]
 fn read_db(db_path: &Path) -> Result<CursorDb> {
     let conn = Connection::open_with_flags(
@@ -316,9 +291,6 @@ fn read_db(db_path: &Path) -> Result<CursorDb> {
 #[cfg(feature = "opencode")]
 fn write_db(db_path: &Path, body: &CursorDb) -> Result<()> {
     let mut conn = Connection::open(db_path).map_err(sqlite_err)?;
-    // One transaction around the wipe and every insert: a mid-write failure
-    // (disk full, the CLI holding the database busy) rolls back to the
-    // original store instead of leaving it truncated.
     let tx = conn.transaction().map_err(sqlite_err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, data BLOB);
@@ -344,7 +316,6 @@ fn write_db(db_path: &Path, body: &CursorDb) -> Result<()> {
     tx.commit().map_err(sqlite_err)
 }
 
-// Passed point-free to `map_err`, which hands over the error by value.
 #[allow(clippy::needless_pass_by_value)]
 #[cfg(feature = "opencode")]
 fn sqlite_err(e: rusqlite::Error) -> Error {
@@ -362,28 +333,22 @@ fn sqlite_unavailable() -> Error {
     }
 }
 
-// -- db <-> common -------------------------------------------------------
-
 fn db_to_messages(db: &CursorDb, meta: &Meta) -> Vec<Message> {
     let fallback_ts = meta.timestamp;
     db.blobs.iter().fold(Vec::new(), |mut messages, blob| {
-        // `messages.len()` numbers the message, minting deterministic ids.
         messages.extend(blob_message(blob, meta, fallback_ts, messages.len()));
         messages
     })
 }
 
-/// The conversational turn one blob carries, if any.
 fn blob_message(
     blob: &CursorBlob,
     meta: &Meta,
     fallback_ts: DateTime<Utc>,
     message_idx: usize,
 ) -> Option<Message> {
-    // Non-JSON blobs carry Cursor's internal graph state, not messages.
     let obj = serde_json::from_slice::<Value>(&blob.data).ok()?;
     let (role, content, model) = match obj.get("role").and_then(Value::as_str) {
-        // Editor-injected context is not the user's turn.
         Some("user") if is_context_injection(&obj) => None,
         Some("user") => Some((Role::User, parse_user_content(&obj), None)),
         Some("assistant") => Some((
@@ -391,13 +356,9 @@ fn blob_message(
             parse_assistant_content(&obj, &meta.id, message_idx),
             cursor_model(&obj).or_else(|| meta.model.clone()),
         )),
-        // Tool results ride along as user-role messages in `Common`.
         Some("tool") => Some((Role::User, parse_tool_content(&obj), None)),
-        // The system prompt and unknown roles carry no conversational turn;
-        // a blob without a string `role` is not a message.
         Some(_) | None => None,
     }?;
-    // A message whose content parses to nothing carries no turn either.
     (!content.is_empty()).then(|| Message {
         role,
         content,
@@ -540,7 +501,6 @@ fn cursor_state_blobs(
                 CursorStateStep::Thinking(text) => cursor_thinking_step_proto(text),
                 CursorStateStep::Tool(call) => cursor_tool_step_proto(meta, call),
             })
-            // A step that encodes to nothing has no blob in the turn graph.
             .filter(|data| !data.is_empty())
             .map(cursor_blob)
             .collect();
@@ -626,7 +586,6 @@ fn cursor_tool_results(messages: &[Message]) -> HashMap<String, CursorStateToolR
                     is_error: *is_error,
                 },
             )),
-            // Only results carry tool output.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -642,7 +601,6 @@ fn cursor_tool_use_ids(messages: &[Message]) -> HashSet<String> {
         .flat_map(|message| message.content.iter())
         .filter_map(|block| match block {
             Block::ToolUse { id, .. } => Some(id.clone()),
-            // Only tool uses mint ids.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolResult { .. }
@@ -662,7 +620,6 @@ fn user_state_text(blocks: &[Block]) -> String {
             Block::Thinking { text, .. } if !text.trim().is_empty() => {
                 Some(text.trim().to_string())
             }
-            // Empty thinking, tool uses, and results have no user-side text.
             Block::Thinking { .. } | Block::ToolUse { .. } | Block::ToolResult { .. } => None,
         })
         .filter(|s| !s.is_empty())
@@ -695,7 +652,6 @@ fn assistant_state_steps(
             Block::Artifact { artifact } => {
                 Some(CursorStateStep::Assistant(artifact.display_text()))
             }
-            // Empty text/thinking is no step; results render with their calls.
             Block::Text { .. } | Block::Thinking { .. } | Block::ToolResult { .. } => None,
         })
         .collect()
@@ -711,7 +667,6 @@ fn orphan_tool_result_state_text(blocks: &[Block], known_tool_uses: &HashSet<Str
     blocks
         .iter()
         .filter_map(|block| match block {
-            // A result whose call is in the transcript renders with the call.
             Block::ToolResult { tool_use_id, .. } if known_tool_uses.contains(tool_use_id) => None,
             Block::ToolResult {
                 tool_use_id,
@@ -724,7 +679,6 @@ fn orphan_tool_result_state_text(blocks: &[Block], known_tool_uses: &HashSet<Str
                     tool_output_text(content)
                 ))
             }
-            // Other blocks are not tool results.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -771,7 +725,6 @@ fn cursor_tool_step_proto(meta: &Meta, call: &CursorStateToolCall) -> Vec<u8> {
             pb_len(&mut step, 2, &tool_call);
             step
         }
-        // A tool with no Cursor-native encoding falls back to plain text.
         None => cursor_assistant_step_proto(&tool_use_state_text(&call.id, &call.tool)),
     }
 }
@@ -834,7 +787,6 @@ fn cursor_tool_call_proto(meta: &Meta, call: &CursorStateToolCall) -> Option<Vec
                 cursor_edit_tool_call_proto(file_path, &payload, call.result.as_ref()),
             ))
         }
-        // Raw tools and user commands have no Cursor-native proto shape.
         Tool::Raw { .. } | Tool::Command { .. } => None,
     }?;
 
@@ -1156,7 +1108,6 @@ fn diff_range(lines: u64) -> String {
 }
 
 fn append_diff_lines(out: &mut String, prefix: char, text: &str) {
-    // `lines()` on empty text yields nothing, so nothing is appended.
     for line in text.lines() {
         out.push(prefix);
         out.push_str(line);
@@ -1232,7 +1183,6 @@ fn pb_key(out: &mut Vec<u8>, field: u32, wire_type: u8) {
     pb_varint(out, (u64::from(field) << 3) | u64::from(wire_type));
 }
 
-// The casts take the low 7 bits by construction — varint encoding.
 #[allow(clippy::cast_possible_truncation)]
 fn pb_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -1246,7 +1196,6 @@ fn parse_user_content(obj: &Value) -> Vec<Block> {
     match obj.get("content") {
         Some(Value::String(s)) => text_blocks_from_str(s, true),
         Some(Value::Array(arr)) => arr.iter().filter_map(parse_user_block).collect(),
-        // Missing content or any other JSON shape carries no blocks.
         None | Some(_) => Vec::new(),
     }
 }
@@ -1259,7 +1208,6 @@ fn parse_user_block(v: &Value) -> Option<Block> {
             (!text.is_empty()).then_some(Block::Text { text })
         }
         "image" => parse_image(v),
-        // Unknown block types carry nothing representable.
         _ => None,
     }
 }
@@ -1271,7 +1219,6 @@ fn parse_assistant_content(obj: &Value, session_id: &str, message_idx: usize) ->
             .enumerate()
             .filter_map(|(i, v)| parse_assistant_block(v, session_id, message_idx, i))
             .collect(),
-        // Missing content or any non-array shape carries no blocks.
         None | Some(_) => Vec::new(),
     }
 }
@@ -1315,7 +1262,6 @@ fn parse_assistant_block(
             })
         }
         "image" => parse_image(v),
-        // Unknown block types carry nothing representable.
         _ => None,
     }
 }
@@ -1324,7 +1270,6 @@ fn parse_tool_content(obj: &Value) -> Vec<Block> {
     match obj.get("content") {
         Some(Value::Array(arr)) => arr
             .iter()
-            // Only tool-result entries carry output.
             .filter(|v| v.get("type").and_then(Value::as_str) == Some("tool-result"))
             .filter_map(|v| {
                 let tool_use_id = v.get("toolCallId")?.as_str()?.to_string();
@@ -1345,7 +1290,6 @@ fn parse_tool_content(obj: &Value) -> Vec<Block> {
                 })
             })
             .collect(),
-        // Missing content or any non-array shape carries no blocks.
         None | Some(_) => Vec::new(),
     }
 }
@@ -1402,7 +1346,6 @@ fn serialize_assistant_block(
         Block::Artifact { artifact } => {
             Some(json!({"type": "text", "text": artifact.display_text()}))
         }
-        // Cursor carries results in tool-role messages, not assistant blocks.
         Block::ToolResult { .. } => None,
     }
 }
@@ -1432,8 +1375,6 @@ fn serialize_image(source: &ImageSource) -> Value {
         },
     })
 }
-
-// -- metadata ------------------------------------------------------------
 
 fn meta_from_db(db: &CursorDb, db_path: Option<&Path>) -> Meta {
     let db_meta = cursor_meta_value(db);
@@ -1474,7 +1415,6 @@ fn meta_from_db(db: &CursorDb, db_path: Option<&Path>) -> Meta {
         .map(String::from);
     let mut first_user_text = None;
 
-    // Non-JSON blobs carry Cursor's internal graph state, not messages.
     let json_blobs = db
         .blobs
         .iter()
@@ -1494,7 +1434,6 @@ fn meta_from_db(db: &CursorDb, db_path: Option<&Path>) -> Meta {
                 .into_iter()
                 .find_map(|block| match block {
                     Block::Text { text } if !text.is_empty() => Some(text),
-                    // Only non-empty text can seed a title.
                     Block::Text { .. }
                     | Block::Thinking { .. }
                     | Block::ToolUse { .. }
@@ -1527,7 +1466,6 @@ fn meta_from_db(db: &CursorDb, db_path: Option<&Path>) -> Meta {
         title,
         cli_version: None,
         model,
-        // Cursor's chat database carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
@@ -1614,7 +1552,6 @@ fn write_session_files(session_dir: &Path, body: &CursorDb, meta: &Meta, _id: &s
         .flat_map(|message| message.content)
         .filter_map(|block| match block {
             Block::Text { text } if !text.is_empty() => Some(text),
-            // Only non-empty text blocks are prompts.
             Block::Text { .. }
             | Block::Thinking { .. }
             | Block::ToolUse { .. }
@@ -1632,7 +1569,6 @@ fn write_session_files(session_dir: &Path, body: &CursorDb, meta: &Meta, _id: &s
 
 fn cursor_meta_value(db: &CursorDb) -> Option<Value> {
     let raw = &db.meta.iter().find(|entry| entry.key == "0")?.value;
-    // The value is stored either as plain JSON or as hex-encoded JSON.
     serde_json::from_str(raw)
         .ok()
         .or_else(|| serde_json::from_slice(&hex_decode(raw).ok()?).ok())
@@ -1685,13 +1621,10 @@ fn content_strings(content: Option<&Value>) -> impl Iterator<Item = &str> {
                     .or_else(|| block.get("result").and_then(Value::as_str))
             })
             .collect(),
-        // Missing content or any other JSON shape has no text to scan.
         None | Some(_) => Vec::new(),
     };
     strings.into_iter()
 }
-
-// -- tool normalization --------------------------------------------------
 
 fn cursor_tool(name: &str, args: Value) -> Tool {
     let canonical = match name {
@@ -1712,7 +1645,6 @@ fn normalize_cursor_args(tool: &str, args: Value) -> Value {
                         ("Bash", "cwd") => "workdir",
                         ("Edit", "oldString") => "old_string",
                         ("Edit", "newString") => "new_string",
-                        // Keys the formats agree on pass through unchanged.
                         _ => k.as_str(),
                     }
                     .to_string();
@@ -1720,7 +1652,6 @@ fn normalize_cursor_args(tool: &str, args: Value) -> Value {
                 })
                 .collect(),
         ),
-        // Non-object args have no keys to rename.
         other => other,
     }
 }
@@ -1746,7 +1677,6 @@ fn denormalize_cursor_args(tool: &str, input: Value) -> Value {
                         ("Bash", "workdir") => "cwd",
                         ("Edit", "old_string") => "oldString",
                         ("Edit", "new_string") => "newString",
-                        // Keys the formats agree on pass through unchanged.
                         _ => k.as_str(),
                     }
                     .to_string();
@@ -1754,12 +1684,9 @@ fn denormalize_cursor_args(tool: &str, input: Value) -> Value {
                 })
                 .collect(),
         ),
-        // Non-object args have no keys to rename.
         other => other,
     }
 }
-
-// -- text helpers --------------------------------------------------------
 
 fn text_blocks_from_str(s: &str, strip_query: bool) -> Vec<Block> {
     let text = if strip_query {
@@ -1840,7 +1767,6 @@ fn tool_use_id(session_id: &str, message_idx: usize, block_idx: usize, name: &st
 
 #[cfg(feature = "opencode")]
 fn file_fingerprint(path: &Path) -> String {
-    // An unreadable file fingerprints as empty.
     fs::metadata(path).map_or_else(
         |_| String::new(),
         |meta| {
@@ -1858,9 +1784,6 @@ fn dirs_home() -> Option<PathBuf> {
     super::home_dir()
 }
 
-// -- hashes and hex ------------------------------------------------------
-
-// MD5 implementation follows RFC 1321 naming and table generation.
 #[allow(
     clippy::many_single_char_names,
     clippy::cast_possible_truncation,
@@ -1939,7 +1862,6 @@ fn sha256_hex(data: &[u8]) -> String {
     hex_encode(&sha256(data))
 }
 
-// FIPS 180-4's own variable naming; the constant tables dominate the length.
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [

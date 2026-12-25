@@ -131,7 +131,8 @@ Writing lineage back into a rollout is not implemented yet — `from_common` nev
   when that is exact: a sequence of `text(await tools.X(literal))` statements, or one
   `text(await Promise.allSettled([tools.exec_command(literal), …]))`, whose printed array is in
   call order. Any other script (variables, loops, template strings, chunks the script prints
-  itself) stays one raw `exec` call, its output items joined into one text
+  itself, a command still running, which reports a `session_id` and no
+  `exit_code`) stays one raw `exec` call, its output items joined into one text
   (`src/harness/codex_exec.rs`). A split `exec_command` keeps only `cmd` and `workdir`, as a
   top-level one does: canonical `Bash` has no place for `max_output_tokens` or
   `yield_time_ms`, so they are dropped (keeping such scripts whole would leave about half the
@@ -151,7 +152,8 @@ Writing lineage back into a rollout is not implemented yet — `from_common` nev
   anchor, stay a raw `ApplyPatch` with the touched paths listed. The envelope is parsed once
   (`parse_patch`, `src/common.rs`) as Codex parses it: a blank line is an empty context line,
   the first hunk may omit `@@`, and any other line rejects the patch.
-- **Resume is picky.** `from_common` must emit `model_provider: "openai"` in `session_meta` —
+- **Resume is picky.** `from_common` writes both logs, `response_item` and `event_msg`, so Codex
+  can resume and replay the session. It must emit `model_provider: "openai"` in `session_meta` —
   current Codex resolves a null provider to the empty name and fails resume with
   ``Model provider `` not found``. `base_instructions` may be null (defaults substitute). Foreign
   tool names are normalized to OpenAI's `[A-Za-z0-9_-]+` requirement when written: unsupported

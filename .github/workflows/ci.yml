@@ -1,9 +1,5 @@
 name: ci
 
-# The quality gate: every push and PR runs the same checks the publish tags
-# assume. Formatting, the full clippy deny set, tests across all features,
-# the wasm32 build, the declared MSRV, and the packaging steps the release
-# performs: crate dry-run, npm bundle, and a release build of the CLI.
 on:
   push:
     branches: [main]
@@ -71,8 +67,6 @@ jobs:
           cache-on-failure: true
       - run: cargo check --workspace --all-features
 
-  # Publish readiness. Every merged head must be releasable as-is, so the
-  # packaging steps the release runs are proven here, on the PR.
   crate-package:
     name: crates.io package (dry-run)
     runs-on: ubuntu-latest

@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Cowork harness tests: Store round trip, metadata discovery, Common
-//! extraction, codec fixpoints, and format-specific behavior.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common::{
     Block, ImageSource, Message, Meta, Role, StopReason, Tool, ToolOutput, Usage,
@@ -33,8 +30,6 @@ fn png_image_block() -> Block {
     }
 }
 
-/// The app's session record, shaped like a real `local_*.json` (the
-/// conversation never lives here — only settings and bookkeeping).
 fn header_json() -> String {
     json!({
         "sessionId": SESSION_ID,
@@ -61,11 +56,6 @@ fn header_json() -> String {
     .to_string()
 }
 
-/// The Claude Code transcript Cowork keeps under its per-task config dir,
-/// mirroring the real sample's record kinds: queue/prompt bookkeeping, the
-/// `<uploaded_files>` prompt with an image, thinking + a Read call, the
-/// tool result, the `isMeta` page images, deferred-tool attachments, and
-/// an `ai-title` line — every non-message kind must survive untouched.
 fn transcript_jsonl() -> String {
     let env = |uuid: &str, parent: Option<&str>, at: &str| {
         json!({
@@ -137,8 +127,6 @@ fn transcript_jsonl() -> String {
     .concat()
 }
 
-/// A slice of the Agent SDK stream the app appends to `audit.jsonl`, with
-/// its HMAC chain fields; opaque to seam, carried verbatim.
 fn audit_jsonl() -> String {
     [
         json!({"type": "system", "subtype": "init", "cwd": CWD, "session_id": CLI_ID,
@@ -151,8 +139,6 @@ fn audit_jsonl() -> String {
     .collect()
 }
 
-/// Lay the fixture out exactly as the app does under `<root>/<org>/<account>/`
-/// and return the session record path (the Store's reference).
 fn write_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let account = root.join(ORG).join(ACCOUNT);
     let dir = account.join(SESSION_ID);
@@ -162,7 +148,6 @@ fn write_fixture(root: &std::path::Path) -> std::path::PathBuf {
     std::fs::create_dir_all(dir.join("uploads")).unwrap();
     std::fs::write(dir.join("uploads/terms.pdf"), b"%PDF-test\0\xff").unwrap();
     std::fs::write(project.join(format!("{CLI_ID}.jsonl")), transcript_jsonl()).unwrap();
-    // A subagent transcript sits beside the main one and is not a session.
     let sub = project.join(CLI_ID).join("subagents");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(sub.join("agent-1.jsonl"), "{\"type\":\"user\"}\n").unwrap();
@@ -180,7 +165,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let store = CoworkStore::new(src.path());
     let first = store.load(&record).unwrap();
 
-    // Cowork-only and bookkeeping records are carried, untouched.
     let other = |kind: &str| {
         first.body.transcript.iter().any(|r| {
             matches!(
@@ -199,17 +183,12 @@ fn store_round_trip_is_lossless_on_disk() {
         Some(&json!("skip_all_permission_checks"))
     );
 
-    // A fresh root with an (empty) account tree, as on a machine where the
-    // app has run but holds no sessions yet.
     let dst = TempDir::new().unwrap();
     let other_account = dst.path().join(ORG).join(ACCOUNT);
     std::fs::create_dir_all(&other_account).unwrap();
     let dst_store = CoworkStore::new(dst.path());
     let saved = dst_store.save(&first).unwrap();
 
-    // The app's layout: record beside a same-named directory holding the
-    // per-task Claude Code config dir with the transcript under the
-    // Claude-encoded cwd.
     assert_eq!(saved.id, SESSION_ID);
     assert_eq!(
         saved.reference,
@@ -244,13 +223,10 @@ fn discover_extracts_metadata() {
     assert_eq!(meta.cwd.as_deref(), Some(CWD));
     assert_eq!(meta.title.as_deref(), Some("Security deposit refund terms"));
     assert_eq!(meta.model.as_deref(), Some("claude-opus-4-8"));
-    // Start time is the app's createdAt, not the first transcript line.
     assert_eq!(meta.timestamp, ts("2026-07-06T21:10:01.477Z"));
-    // CLI version and branch only exist in the transcript.
     assert_eq!(meta.cli_version.as_deref(), Some("2.1.177"));
     assert_eq!(meta.git_branch.as_deref(), Some("HEAD"));
 
-    // Discovery and load agree on every field.
     assert_eq!(store.load(&record).unwrap().meta, *meta);
 }
 
@@ -262,11 +238,8 @@ fn to_common_extracts_the_claude_code_conversation() {
     let common = Cowork::to_common(&store.load(&record).unwrap()).unwrap();
     let msgs = &common.body;
 
-    // queue-operation, attachment, last-prompt and ai-title carry no turn.
     assert_eq!(msgs.len(), 6);
 
-    // The prompt keeps Cowork's <uploaded_files> manifest: it is what the
-    // model saw and names the attachment, not boilerplate.
     assert_eq!(msgs[0].role, Role::User);
     assert_eq!(msgs[0].content.len(), 3);
     assert!(
@@ -300,7 +273,6 @@ fn to_common_extracts_the_claude_code_conversation() {
     );
     assert_eq!(msgs[2].model.as_deref(), Some("claude-opus-4-8"));
 
-    // Claude's block-array result stays structured.
     assert_eq!(
         msgs[3].content,
         vec![Block::ToolResult {
@@ -312,7 +284,6 @@ fn to_common_extracts_the_claude_code_conversation() {
         }]
     );
 
-    // The rendered PDF pages (an isMeta user line) are model context.
     assert_eq!(msgs[4].role, Role::User);
     assert_eq!(msgs[4].content, vec![png_image_block(), png_image_block()]);
 
@@ -328,8 +299,6 @@ fn to_common_extracts_the_claude_code_conversation() {
     );
 }
 
-/// A Common transcript at Cowork's native granularity — Claude Code's, with
-/// a `local_` session id and a millisecond start time.
 #[allow(clippy::too_many_lines)]
 fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
@@ -463,8 +432,6 @@ fn from_common_regenerates_the_app_record_and_the_cli_transcript() {
     let native = Cowork::from_common(&representable_common()).unwrap();
     let header = &native.body.header;
 
-    // Every field the app's record validator requires, plus the ones it
-    // shows in its session list.
     assert_eq!(header.session_id.as_deref(), Some(SESSION_ID));
     assert!(
         header
@@ -502,8 +469,6 @@ fn from_common_regenerates_the_app_record_and_the_cli_transcript() {
         ))
     );
 
-    // The transcript is Claude Code's, stamped with the CLI session id the
-    // app resumes by — a UUID derived from the Cowork id.
     let cli = header.cli_session_id.clone().unwrap();
     assert!(uuid::Uuid::parse_str(&cli).is_ok());
     assert_ne!(cli, SESSION_ID);
@@ -513,14 +478,12 @@ fn from_common_regenerates_the_app_record_and_the_cli_transcript() {
         .iter()
         .filter_map(|r| match r {
             Record::User(e) | Record::Assistant(e) => Some(e.session_id.as_deref()),
-            // Summary and other lines carry no sessionId.
             Record::Summary(_) | Record::Other(_) => None,
         })
         .collect();
     assert_eq!(stamped.len(), 6);
     assert!(stamped.iter().all(|id| *id == Some(cli.as_str())));
 
-    // The audit log is the app's own tamper-evident record; never forged.
     assert_eq!(native.body.audit, [] as [Value; 0]);
 }
 
@@ -534,7 +497,6 @@ fn from_common_prefixes_foreign_ids_with_local() {
         native.body.header.session_id.as_deref(),
         Some("local_11111111-1111-4111-8111-111111111111")
     );
-    // Everything but the id survives the prefixing.
     let back = Cowork::to_common(&native).unwrap();
     assert_eq!(back.body, common.body);
 }
@@ -556,7 +518,6 @@ fn discovery_skips_non_account_trees_and_invalid_records() {
     write_fixture(root.path());
     let account = root.path().join(ORG).join(ACCOUNT);
 
-    // The app's other state at the same levels.
     std::fs::create_dir_all(root.path().join("skills-plugin").join(ACCOUNT).join(ORG)).unwrap();
     std::fs::write(
         root.path()
@@ -569,7 +530,6 @@ fn discovery_skips_non_account_trees_and_invalid_records() {
     .unwrap();
     std::fs::write(account.join("cowork_settings.json"), "{}").unwrap();
     std::fs::write(account.join("remote-session-spaces.json"), "{}").unwrap();
-    // A record the app would reject (no sessionId) and one that isn't JSON.
     std::fs::write(account.join("local_broken.json"), "{\"cwd\": \"/x\"}").unwrap();
     std::fs::write(account.join("local_junk.json"), "not json").unwrap();
 
@@ -620,7 +580,6 @@ fn save_picks_the_most_recently_active_account() {
     std::fs::create_dir_all(&active).unwrap();
     std::fs::write(stale.join("local_old.json"), header_json()).unwrap();
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-    // Write access: Windows refuses to touch the mtime of a read-only handle.
     std::fs::OpenOptions::new()
         .write(true)
         .open(stale.join("local_old.json"))
@@ -635,7 +594,6 @@ fn save_picks_the_most_recently_active_account() {
         .unwrap();
     assert_eq!(saved.reference, active.join(format!("{SESSION_ID}.json")));
 
-    // Without any account tree there is nowhere the app would look.
     let empty = TempDir::new().unwrap();
     assert!(
         CoworkStore::new(empty.path())
@@ -655,7 +613,6 @@ fn delete_removes_record_and_storage_dir_inside_the_root_only() {
     assert!(!record.exists());
     assert!(!dir.exists());
 
-    // A look-alike outside the root is refused, and left alone.
     let elsewhere = TempDir::new().unwrap();
     let foreign = write_fixture(elsewhere.path());
     assert!(store.delete(&foreign).is_err());
@@ -731,7 +688,6 @@ fn files_survive_simple_and_continuation_to_cowork_and_codex() {
     let expected = base64::engine::general_purpose::STANDARD
         .decode(data)
         .unwrap();
-    // Prove continuation uses carried contents after the source has disappeared.
     drop(root);
     for target in [HarnessId::Cowork, HarnessId::Codex, HarnessId::ClaudeCode] {
         let dst = TempDir::new().unwrap();

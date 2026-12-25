@@ -1,55 +1,3 @@
-//! CLI over the `seam` crate: list, search, and continue local AI coding
-//! sessions across supported harnesses.
-//!
-//! ```text
-//! seam list                             # all local sessions, every harness
-//!     [--from <harness>]                    #   only this harness's sessions
-//!     [--cwd <dir>]                         #   only sessions recorded under <dir>
-//!     [-n <N>]                              #   at most N sessions
-//!     [--since <when>] [--until <when>]     #   bound the session start time
-//! seam continue <id>[#range]            # continue <id>, then launch the harness
-//!     [--with <harness>]                    #   ...continuing in <harness> instead
-//!     [--from <harness>]                    #   scope the id lookup to one harness
-//!     [--out <dir>]                         #   write under <dir>; implies --no-resume
-//!     [--no-resume]                         #   write the session but don't launch
-//!     [--metadata <spec>]                   #   harness mint options (repeatable;
-//!                                           #   key=value or JSON object; grok_bot
-//!                                           #   uses name/description, opencode
-//!                                           #   model {id, providerID, variant})
-//! seam continue <file|->[#range]        # continue a Simple document (file, or stdin
-//!     --with <harness> [...]                #   for `-`) into <harness>; see
-//!                                           #   docs/formats/simple.md
-//!                                           #   --with grok_bot never launches a CLI
-//! seam crop <id>[#range]                # interactively cut messages and save a copy
-//!     [--with <harness>]                    #   optionally convert the cropped copy
-//!     [--from <harness>]                    #   scope the source lookup
-//! seam view <id>[#range]                # view a session; compact text when piped
-//!     [--from <harness>]                    #   scope the id lookup to one harness
-//!     [--no-pager]                          #   print the terminal view directly
-//! seam query '<pattern>'                # one-shot literal search, ranked hits
-//! seam query                            # interactive picker; Enter continues
-//!     [--from <harness>]                    #   search only <harness> (default: all)
-//!     [--with <harness>]                    #   continue the pick in <harness>
-//!     [--cwd <dir>]                         #   only sessions recorded in <dir>
-//! seam mcp                              # serve MCP over stdio
-//! seam completion <shell>               # print a completion script
-//! ```
-//!
-//! By default `continue` launches the harness from the recorded working
-//! directory when it still exists. Resume commands are overridable per harness
-//! via `TRANSCRIPT_<HARNESS>_RESUME_CMD` (a `{id}` template).
-//!
-//! `#range` is a 1-based, inclusive message range (`#7`, `#5-12`, `#5-`,
-//! `#-10`); `view` prints the matching ordinals, so what you see is what you
-//! reference. See `fragment.rs`.
-//!
-//! Anywhere a session id is accepted, any unambiguous prefix of it works too;
-//! an ambiguous prefix errors with the candidates. Exact ids and titles win
-//! over prefix interpretation.
-//!
-//! Session discovery/conversion lives in [`seam_lib::local`]; ranking lives in
-//! [`seam_lib::search`].
-
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,7 +22,6 @@ mod view;
 pub const HARNESSES: &str = "harnesses: claude_code, claude_chat, chatgpt, codex, opencode, pi, campfire, cursor, cursor_desktop, grok, fx, hermes, \
      amp, antigravity, simple, cowork, cowork_remote";
 
-/// The `seam` binary's command line.
 #[derive(Parser)]
 #[command(
     name = "seam",
@@ -98,7 +45,6 @@ pub struct Cli {
     pub cache: Option<PathBuf>,
 }
 
-/// Every `seam` subcommand: the session commands plus the binary's own.
 #[derive(Subcommand)]
 pub enum Command {
     #[command(flatten)]
@@ -113,9 +59,6 @@ pub enum Command {
     },
 }
 
-/// The session commands — `list`, `continue`, `view`, `export`, `query` — as one clap
-/// [`Subcommand`]. Usable on its own, or flattened into a larger command
-/// enum with `#[command(flatten)]` and dispatched through [`run_session`].
 #[derive(Subcommand)]
 pub enum SessionCommand {
     /// List local sessions across every harness, newest first
@@ -163,7 +106,6 @@ pub enum SessionCommand {
         /// Simple document (a file path, `-` for stdin). Takes an optional
         /// `#range` of 1-based inclusive message numbers (`abc#5-12`, `#7`,
         /// `#5-`, `#-10`)
-        // Other: without a hint, generated completions fall back to filenames.
         #[arg(value_hint = clap::ValueHint::Other)]
         id: String,
         /// Continue in this harness instead of the session's own
@@ -222,7 +164,6 @@ pub enum SessionCommand {
         /// Session id (any unambiguous prefix) or its exact title, with an
         /// optional `#range` of 1-based inclusive message numbers
         /// (`abc#5-12`, `#7`, `#5-`, `#-10`)
-        // Other: without a hint, generated completions fall back to filenames.
         #[arg(value_hint = clap::ValueHint::Other)]
         source: String,
         /// Only look for the session in this harness
@@ -293,7 +234,6 @@ pub enum SessionCommand {
     /// cancels.
     Query {
         /// Text to find, matched literally; omit to pick interactively
-        // Other: without a hint, generated completions fall back to filenames.
         #[arg(value_hint = clap::ValueHint::Other)]
         pattern: Option<String>,
         /// Also search tool output: command output, file contents read, and
@@ -326,21 +266,14 @@ pub enum SessionCommand {
     },
 }
 
-/// Settings for [`run_session`]. `Default` is the `seam` binary's own
-/// behavior: hints name `seam`, and nothing is cached between runs.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// The program name used in hints, as in "try `<program> list`".
     pub program: Option<String>,
-    /// A persistent search cache (see [`cache`]). `None` keeps `query`
-    /// stateless: every run parses every session.
     pub cache: Option<PathBuf>,
 }
 
 static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// The program name for hints — whatever [`run_session`] was told, else
-/// `seam`.
 pub(crate) fn program() -> &'static str {
     PROGRAM.get().map_or("seam", String::as_str)
 }
@@ -349,9 +282,6 @@ fn harness(s: &str) -> Result<HarnessId, seam_lib::Error> {
     s.parse()
 }
 
-/// [`harness`] as a clap parser that also advertises the canonical names, so
-/// help and shell completion offer them. Parsing stays [`harness`]'s (its
-/// friendly aliases included): `possible_values` informs, it doesn't restrict.
 #[derive(Clone)]
 struct HarnessParser;
 
@@ -378,8 +308,7 @@ impl clap::builder::TypedValueParser for HarnessParser {
     }
 }
 
-/// Run a parsed `seam` command line to completion, reporting errors on
-/// stderr. This is the whole of the `seam` binary.
+#[must_use = "return this from main, or the exit status is lost"]
 pub fn run(cli: Cli) -> ExitCode {
     let options = Options {
         program: None,
@@ -394,9 +323,6 @@ pub fn run(cli: Cli) -> ExitCode {
             .map_err(|e| format!("starting the async runtime: {e}"))
             .and_then(|runtime| runtime.block_on(mcp::serve(options.cache))),
         Command::Completion { shell } => {
-            // Render to a buffer first: a failed stdout write means the
-            // reader is gone (`… | head`), which should end quietly, not
-            // panic inside clap_complete.
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "seam", &mut script);
             let _ = std::io::Write::write_all(&mut std::io::stdout(), &script);
@@ -409,8 +335,7 @@ pub fn run(cli: Cli) -> ExitCode {
     })
 }
 
-/// `seam` with no arguments: the interactive picker, which hands the
-/// terminal to the chosen agent and does not return on Unix.
+#[must_use = "return this from main, or the exit status is lost"]
 pub fn pick() -> ExitCode {
     picker::run().unwrap_or_else(|e| {
         eprintln!("error: {e}");
@@ -418,16 +343,11 @@ pub fn pick() -> ExitCode {
     })
 }
 
-/// Run one session command. `continue` and the `query` picker hand the
-/// terminal to the launched harness and do not return on Unix; everything
-/// else returns the exit code to finish with.
-///
 /// # Errors
 /// A message for the user when the command fails: no such session, an
 /// ambiguous prefix, a harness that can't be written or launched.
 pub fn run_session(command: SessionCommand, options: &Options) -> Result<ExitCode, String> {
     if let Some(program) = &options.program {
-        // First caller wins; the name can't meaningfully change mid-process.
         let _ = PROGRAM.set(program.clone());
     }
     let cache = options.cache.as_deref();
@@ -494,20 +414,16 @@ pub fn run_session(command: SessionCommand, options: &Options) -> Result<ExitCod
     }
 }
 
-/// Strip the Windows verbatim-device prefix (`\\?\`, including `\\?\UNC\`)
-/// that `canonicalize` adds, so vanished paths still match canonicalized
-/// parents. Wide-char math keeps non-UTF8 paths intact.
 #[cfg(windows)]
-const VERBATIM_PREFIX: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C]; // `\\?\`
+const VERBATIM_PREFIX: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C];
 #[cfg(windows)]
-const UNC_PREFIX: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C, 0x55, 0x4E, 0x43, 0x5C]; // `\\?\UNC\`
+const UNC_PREFIX: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C, 0x55, 0x4E, 0x43, 0x5C];
 
 #[cfg(windows)]
 fn strip_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if let Some(rest) = wide.strip_prefix(UNC_PREFIX) {
-        // `\\?\UNC\server\share` ⟺ `\\server\share`.
         let mut full = vec![0x5C, 0x5C];
         full.extend_from_slice(rest);
         std::ffi::OsString::from_wide(&full).into()
@@ -523,9 +439,6 @@ fn strip_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-/// Component-wise `starts_with` that folds case on Windows, where `C:\Users`
-/// and `c:\users` are the same directory. Non-Windows keeps the exact
-/// `Path::starts_with`.
 fn path_starts_with(child: &std::path::Path, parent: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
@@ -536,8 +449,6 @@ fn path_starts_with(child: &std::path::Path, parent: &std::path::Path) -> bool {
                 (None, _) => return true,
                 (Some(_), None) => return false,
                 (Some(p), Some(c)) => {
-                    // Unicode lowercase approximates the filesystem's own
-                    // case folding; ASCII-only would miss e.g. `é` vs `É`.
                     if p.as_os_str().to_string_lossy().to_lowercase()
                         != c.as_os_str().to_string_lossy().to_lowercase()
                     {
@@ -553,9 +464,6 @@ fn path_starts_with(child: &std::path::Path, parent: &std::path::Path) -> bool {
     }
 }
 
-/// Canonicalize the longest existing prefix of `path`, re-appending the
-/// vanished tail verbatim, so the parent still resolves symlinks, junctions,
-/// or 8.3 short names the raw spelling would mismatch.
 fn canonicalize_lenient(path: &std::path::Path) -> std::path::PathBuf {
     use std::path::Component;
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -570,7 +478,6 @@ fn canonicalize_lenient(path: &std::path::Path) -> std::path::PathBuf {
         }
         let mut components = current.components();
         match components.next_back() {
-            // Empty path, or only a prefix/root remains: nothing resolvable.
             None | Some(Component::Prefix(_) | Component::RootDir) => {
                 return strip_verbatim_prefix(path);
             }
@@ -582,13 +489,6 @@ fn canonicalize_lenient(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// True when a session's recorded `cwd` is `dir` or anywhere under it, so a
-/// monorepo session started in `repo/packages/foo` shows up when listing
-/// `repo`. The check is component-wise (`/foo/barbaz` is not under
-/// `/foo/bar`). Both sides are canonicalized so different spellings of one
-/// directory still match (`/tmp` vs `/private/tmp`, `$PWD` through a
-/// symlink); a path that no longer exists keeps its raw spelling, so
-/// vanished directories compare as plain components.
 #[must_use]
 pub fn under_dir(session_cwd: &str, dir: &std::path::Path) -> bool {
     path_starts_with(
@@ -597,9 +497,6 @@ pub fn under_dir(session_cwd: &str, dir: &std::path::Path) -> bool {
     )
 }
 
-/// The `--from`/`--cwd` session filters shared by `list` and `query`.
-/// A `--cwd` filter excludes sessions with no recorded cwd — they don't
-/// pertain to any folder.
 fn selected(
     session: &local::Session,
     from: Option<HarnessId>,
@@ -618,9 +515,6 @@ fn matches_filters(
         && cwd.is_none_or(|dir| session_cwd.is_some_and(|recorded| under_dir(recorded, dir)))
 }
 
-/// The first session matching `needle` exactly — by id or title — scoped to
-/// `from` when given. Discovery order is newest-first, so copies sharing an
-/// id resolve to the newest.
 #[must_use]
 pub fn find_exact<'a>(
     sessions: &'a [local::Session],
@@ -633,9 +527,6 @@ pub fn find_exact<'a>(
     })
 }
 
-/// Resolve `needle` to a session: exact id or exact title first, then an
-/// unambiguous id prefix. `Ok(None)` when nothing matches.
-///
 /// # Errors
 /// When several distinct ids share the prefix; the message lists them.
 pub fn find_session<'a>(
@@ -666,10 +557,6 @@ pub fn find_session<'a>(
 
 type LoadedSession = Result<(Transcript<Common>, Option<fragment::SpanReq>), String>;
 
-/// An exact Claude Chat UUID can be loaded from Claude Desktop's active
-/// organization without enumerating conversations first. Titles and id
-/// prefixes still require discovery and therefore fall through to the normal
-/// resolver.
 pub(crate) fn load_direct_claude_chat(
     source: &str,
     from: Option<HarnessId>,
@@ -690,8 +577,6 @@ pub(crate) fn load_direct_claude_chat(
     })())
 }
 
-/// An exact `ChatGPT` conversation UUID can be loaded without enumerating the
-/// account. Titles and id prefixes still require explicit live discovery.
 pub(crate) fn load_direct_chatgpt(source: &str, from: Option<HarnessId>) -> Option<LoadedSession> {
     if from != Some(HarnessId::ChatGpt) {
         return None;
@@ -709,7 +594,6 @@ pub(crate) fn load_direct_chatgpt(source: &str, from: Option<HarnessId>) -> Opti
     })())
 }
 
-/// A full cloud Cowork id bypasses listing, like Claude Chat UUID reads.
 pub(crate) fn load_direct_cowork_remote(
     source: &str,
     from: Option<HarnessId>,
@@ -719,7 +603,6 @@ pub(crate) fn load_direct_cowork_remote(
     }
     let (id, request) = fragment::parse_ref(source);
     let normalized = cowork_remote::normalize_id(id);
-    // A mistyped link/id must not turn into an account-wide title search.
     if normalized.is_err()
         && !id.contains("://")
         && !id.starts_with("cse_")
@@ -742,7 +625,6 @@ pub(crate) fn load_direct_cowork_remote(
     })())
 }
 
-/// Dispatch only an explicitly selected live source with a full provider id.
 pub(crate) fn load_direct_remote(
     source: &str,
     from: Option<HarnessId>,
@@ -757,10 +639,6 @@ pub(crate) fn load_direct_remote(
     Some((harness, loaded))
 }
 
-/// Positions of the first occurrence of each distinct id starting with
-/// `prefix`. Claude Code writes a session resumed from another cwd under the
-/// same id in a second store; those copies collapse to the first (newest —
-/// discovery order) rather than reading as an ambiguity.
 fn distinct_prefix_matches<'a>(ids: impl Iterator<Item = &'a str>, prefix: &str) -> Vec<usize> {
     let mut seen: Vec<&str> = Vec::new();
     let mut hits = Vec::new();
@@ -795,16 +673,12 @@ fn ambiguous_message(needle: &str, candidates: &[&local::Session]) -> String {
     msg
 }
 
-/// `--since`: a bare `YYYY-MM-DD` means that local midnight.
-///
 /// # Errors
 /// When `s` is neither RFC3339 nor a bare date.
 pub fn parse_since(s: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
     parse_when(s, false)
 }
 
-/// `--until`: a bare `YYYY-MM-DD` means the end of that local day.
-///
 /// # Errors
 /// When `s` is neither RFC3339 nor a bare date.
 pub fn parse_until(s: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
@@ -824,8 +698,6 @@ fn parse_when(s: &str, end_of_day: bool) -> Result<chrono::DateTime<chrono::Utc>
     } else {
         chrono::NaiveTime::MIN
     };
-    // Bare dates read as the user's local calendar. A time made ambiguous or
-    // skipped by a DST edge takes the earlier mapping; UTC is the fallback.
     Ok(
         match chrono::Local.from_local_datetime(&date.and_time(time)) {
             chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => {
@@ -836,15 +708,12 @@ fn parse_when(s: &str, end_of_day: bool) -> Result<chrono::DateTime<chrono::Utc>
     )
 }
 
-/// Compact age for the listing's WHEN column: relative inside a week, the
-/// local date past it. Widths stay within 10 characters.
 fn format_when(ts: chrono::DateTime<chrono::Utc>) -> String {
     format_when_at(ts, chrono::Utc::now())
 }
 
 fn format_when_at(ts: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
     let delta = now.signed_duration_since(ts);
-    // Small clock skew (a session stamped just ahead of us) reads as now.
     match delta {
         d if d.num_seconds() < 60 => "just now".to_string(),
         d if d.num_minutes() < 60 => format!("{}m ago", d.num_minutes()),
@@ -904,14 +773,12 @@ mod filter_tests {
             None,
             Some(repo)
         ));
-        // A sibling sharing the prefix as a string is not under the filter.
         assert!(!matches_filters(
             HarnessId::Codex,
             Some("/some/repo2"),
             None,
             Some(repo)
         ));
-        // The subtree runs downward only: a parent isn't "under" its child.
         assert!(!matches_filters(
             HarnessId::Codex,
             Some("/some"),
@@ -939,8 +806,6 @@ mod filter_tests {
         );
     }
 
-    // Drive-letter paths only parse where `\` separates components.
-    // The tempdir case is the reported scenario: live `dir`, vanished child.
     #[cfg(windows)]
     #[test]
     fn cwd_filter_matches_vanished_child_of_live_dir() {
@@ -984,8 +849,6 @@ mod resolve_tests {
     #[test]
     fn prefixes_match_first_copy_of_each_distinct_id() {
         let ids = ["abc123", "abcdef", "abc123", "zzz"];
-        // Two distinct ids share `abc`; the duplicate collapses to its first
-        // (newest) copy.
         assert_eq!(distinct_prefix_matches(ids.into_iter(), "abc"), [0, 1]);
         assert_eq!(distinct_prefix_matches(ids.into_iter(), "abc1"), [0]);
         assert_eq!(
@@ -1007,9 +870,7 @@ mod when_tests {
         assert_eq!(at("2026-08-18T11:15:00Z"), "45m ago");
         assert_eq!(at("2026-08-18T02:00:00Z"), "10h ago");
         assert_eq!(at("2026-08-15T12:00:00Z"), "3d ago");
-        // Past a week: an absolute local date, exactly 10 chars.
         assert_eq!(at("2026-01-01T00:00:00Z").len(), 10);
-        // A session stamped slightly ahead of our clock reads as now.
         assert_eq!(at("2026-08-18T12:00:20Z"), "just now");
     }
 
@@ -1017,7 +878,6 @@ mod when_tests {
     fn bounds_accept_rfc3339_and_bare_dates() {
         let expected: chrono::DateTime<chrono::Utc> = "2026-08-18T10:00:00Z".parse().unwrap();
         assert_eq!(parse_since("2026-08-18T10:00:00Z").unwrap(), expected);
-        // A bare date spans its whole local day: until lands after since.
         let since = parse_since("2026-08-18").unwrap();
         let until = parse_until("2026-08-18").unwrap();
         assert!(until > since);
@@ -1034,19 +894,12 @@ mod stamp_tests {
     fn unavailable_cwds_rehome_to_the_current_directory_except_for_exports() {
         let current = std::env::current_dir().unwrap();
 
-        // Claude Chat and other remote/document sources have no local cwd.
-        // A live Claude Code import must still land under a project shard,
-        // rather than directly in `~/.claude/projects`, where `--resume`
-        // cannot find it.
         for cwd in [None, Some(String::new())] {
             let mut copy = super::identity_tests::transcript();
             copy.meta.cwd = cwd;
             stamp_live_cwd(&mut copy, None);
             assert_eq!(copy.meta.cwd.as_deref(), current.to_str());
 
-            // Exercise the actual Claude Code writer: the session must be a
-            // child of an encoded project directory, never a JSONL file at
-            // the projects root like the broken live import was.
             let root = tempfile::tempdir().unwrap();
             let written =
                 seam_lib::local::write(HarnessId::ClaudeCode, &copy, Some(root.path())).unwrap();
@@ -1063,13 +916,11 @@ mod stamp_tests {
         stamp_live_cwd(&mut copy, None);
         assert_eq!(copy.meta.cwd.as_deref(), current.to_str());
 
-        // A cwd that still exists is kept.
         let mut copy = super::identity_tests::transcript();
         copy.meta.cwd = current.to_str().map(String::from);
         stamp_live_cwd(&mut copy, None);
         assert_eq!(copy.meta.cwd.as_deref(), current.to_str());
 
-        // `--out` exports stay faithful to the source, dead cwd or not.
         let mut copy = super::identity_tests::transcript();
         copy.meta.cwd = Some("/no/such/dir/seam-test".into());
         stamp_live_cwd(&mut copy, Some(std::path::Path::new("/tmp/x")));
@@ -1088,14 +939,13 @@ mod scrub_tests {
 
     #[test]
     fn control_characters_become_spaces_one_for_one() {
-        // ANSI SGR, an OSC-52 clipboard write, a forged row via newline, and
-        // a bell: all neutralized, and the char count is unchanged so column
-        // math and highlight spans stay aligned.
         let hostile = "a\x1b[31mred\x1b]52;c;evil\x07b\nrow\ttab";
         let cleaned = scrub(hostile);
         assert!(!cleaned.chars().any(char::is_control));
         assert_eq!(cleaned.chars().count(), hostile.chars().count());
         assert_eq!(scrub("plain text stays"), "plain text stays");
+        let line = super::query::highlight("a\x1bb\x07", &[], 80, false);
+        assert_eq!(line, "a b ");
     }
 }
 
@@ -1179,10 +1029,8 @@ mod identity_tests {
         let mut copy = transcript();
         let (id, ts) = (copy.meta.id.clone(), copy.meta.timestamp);
         fresh_identity(&mut copy, HarnessId::ClaudeCode, None);
-        // Writing under the source id would land on the source's own file.
         assert_ne!(copy.meta.id, id);
         assert!(copy.meta.timestamp > ts, "the copy is filed under today");
-        // v4 for everything but codex: version nibble, then the variant bits.
         assert_eq!(&copy.meta.id[14..15], "4");
         assert!(matches!(&copy.meta.id[19..20], "8" | "9" | "a" | "b"));
     }
@@ -1282,8 +1130,6 @@ fn cmd_list(
     } else {
         use std::io::Write;
         let color = style::enabled();
-        // A failed write means the reader is gone (`seam list | head`):
-        // stop quietly instead of panicking the way `println!` would.
         let mut out = std::io::stdout().lock();
         let header = format!(
             "{:<12}  {:<10}  {:<38}  TITLE / FIRST MESSAGE",
@@ -1316,10 +1162,6 @@ fn cmd_list(
     Ok(())
 }
 
-/// ANSI styling for the printing commands: colors reach a terminal, plain
-/// text reaches a pipe or redirect (and everywhere when `NO_COLOR` is set).
-/// Padding happens before coloring — escape bytes would otherwise count
-/// against the column width.
 mod style {
     use std::io::IsTerminal;
 
@@ -1329,7 +1171,6 @@ mod style {
         std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
     }
 
-    /// [`enabled`], but for output on stderr (the status lines).
     pub fn enabled_err() -> bool {
         std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal()
     }
@@ -1342,20 +1183,12 @@ mod style {
         }
     }
 
-    /// Neutralize control characters in transcript-derived text (ids, titles,
-    /// matched lines, recorded paths) before it reaches the terminal: a
-    /// session file could otherwise drive the terminal itself — ANSI/OSC
-    /// state, clipboard writes, forged rows. One space per control character
-    /// keeps char counts, and with them column padding and highlight spans,
-    /// unchanged.
     pub fn scrub(s: &str) -> String {
         s.chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect()
     }
 
-    /// The harness name padded to `pad`, in its color when `on`. Each harness
-    /// keeps a stable color so a mixed listing reads at a glance.
     pub fn harness(h: HarnessId, pad: usize, on: bool) -> String {
         let name = format!("{:<pad$}", h.as_str());
         if on {
@@ -1367,23 +1200,23 @@ mod style {
 
     const fn color(h: HarnessId) -> &'static str {
         match h {
-            HarnessId::ClaudeCode => "\x1b[33m", // yellow
-            HarnessId::CoworkRemote | HarnessId::ClaudeChat => "\x1b[38;5;214m", // amber
-            HarnessId::ChatGpt => "\x1b[38;5;71m", // OpenAI green
-            HarnessId::Codex => "\x1b[36m",      // cyan
-            HarnessId::OpenCode => "\x1b[32m",   // green
-            HarnessId::Pi => "\x1b[35m",         // magenta
-            HarnessId::Campfire => "\x1b[91m",   // bright red
-            HarnessId::Cursor => "\x1b[34m",     // blue
-            HarnessId::CursorDesktop => "\x1b[96m", // bright cyan
-            HarnessId::Grok => "\x1b[37m",       // white
-            HarnessId::GrokBot => "\x1b[97m",    // bright white
-            HarnessId::Fx => "\x1b[38;5;39m",    // azure
-            HarnessId::Hermes => "\x1b[93m",     // bright yellow
-            HarnessId::Amp => "\x1b[95m",        // bright magenta
-            HarnessId::Antigravity => "\x1b[94m", // bright blue
-            HarnessId::Simple => "\x1b[92m",     // bright green
-            HarnessId::Cowork => "\x1b[38;5;208m", // orange
+            HarnessId::ClaudeCode => "\x1b[33m",
+            HarnessId::CoworkRemote | HarnessId::ClaudeChat => "\x1b[38;5;214m",
+            HarnessId::ChatGpt => "\x1b[38;5;71m",
+            HarnessId::Codex => "\x1b[36m",
+            HarnessId::OpenCode => "\x1b[32m",
+            HarnessId::Pi => "\x1b[35m",
+            HarnessId::Campfire => "\x1b[91m",
+            HarnessId::Cursor => "\x1b[34m",
+            HarnessId::CursorDesktop => "\x1b[96m",
+            HarnessId::Grok => "\x1b[37m",
+            HarnessId::GrokBot => "\x1b[97m",
+            HarnessId::Fx => "\x1b[38;5;39m",
+            HarnessId::Hermes => "\x1b[93m",
+            HarnessId::Amp => "\x1b[95m",
+            HarnessId::Antigravity => "\x1b[94m",
+            HarnessId::Simple => "\x1b[92m",
+            HarnessId::Cowork => "\x1b[38;5;208m",
         }
     }
 }
@@ -1497,9 +1330,6 @@ fn cmd_continue(
         (!metadata.as_object().is_some_and(serde_json::Map::is_empty)).then_some(metadata);
     let metadata = metadata.as_ref();
 
-    // A Simple interchange document (stdin, or an existing file) rather than
-    // a local session id. Checked before discovery: the document names its
-    // input directly, so no session can shadow it.
     if let Some((input, request)) = document_source(id) {
         if from.is_some() {
             return Err(
@@ -1542,17 +1372,12 @@ fn cmd_continue(
         );
     }
     let sessions = discover_with_spinner(from)?;
-    // A whole-input match (a title that itself contains `#12`) beats the
-    // fragment interpretation.
     let (src, request) = match fragment::parse_ref(id) {
         (_, Some(_)) if find_exact(&sessions, from, id).is_some() => (id, None),
         parsed => parsed,
     };
     let found = find_session(&sessions, from, src)?;
 
-    // Resuming an `--out` copy can't work — the harness reads its live root, not
-    // our redirect — so a redirect implies "write only". `grok_bot` never
-    // launches a CLI either.
     match found {
         Some(found) => {
             let target = with.unwrap_or(found.harness);
@@ -1565,9 +1390,6 @@ fn cmd_continue(
                 metadata,
             )
         }
-        // Modern Amp CLIs are server-authoritative and write no local thread
-        // files; an Amp-shaped id that isn't on disk may still exist on
-        // ampcode.com, reachable through Amp's own exporter.
         None if matches!(from, None | Some(HarnessId::Amp)) && is_amp_thread_id(src) => {
             let target = with.unwrap_or(HarnessId::Amp);
             continue_amp_server_thread(
@@ -1581,8 +1403,6 @@ fn cmd_continue(
         }
         None => Err(match from {
             Some(h) => format!("no {h} session matches `{src}` (try `{} list`)", program()),
-            // A path-looking argument that named no file falls through to the
-            // session lookup; say so, or the "no session" alone misleads.
             None if src.contains(['/', '\\']) => format!(
                 "no local session matches `{src}`, and no such file exists \
                  (a Simple document must be an existing file, or `-` for stdin)"
@@ -1595,17 +1415,10 @@ fn cmd_continue(
     }
 }
 
-/// Whether continue should exec a harness resume after writing.
-///
-/// `grok_bot` is always write/mint only — there is no CLI to launch.
 fn wants_resume(target: HarnessId, has_out: bool, no_resume: bool) -> bool {
     target != HarnessId::GrokBot && !has_out && !no_resume
 }
 
-/// Merge `--metadata` specs into one JSON object.
-///
-/// Each spec is either `key=value` or a JSON object. Objects are shallow-merged
-/// left-to-right; later keys win. Non-object JSON is refused.
 fn parse_metadata_specs(specs: &[String]) -> Result<serde_json::Value, String> {
     let mut map = serde_json::Map::new();
     for spec in specs {
@@ -1642,18 +1455,11 @@ fn parse_metadata_specs(specs: &[String]) -> Result<serde_json::Value, String> {
     Ok(serde_json::Value::Object(map))
 }
 
-/// What `continue` received when it wasn't a session id: a Simple document
-/// on stdin or in a file.
 enum DocInput {
     Stdin,
     File(PathBuf),
 }
 
-/// Recognize a document argument. `-` is stdin; an argument (or its part
-/// before a `#range` suffix) naming an existing readable path is that
-/// document. A whole argument that names one wins over the range
-/// interpretation, so a filename containing `#` still opens. Everything
-/// else is a session reference for the discovery path.
 fn document_source(input: &str) -> Option<(DocInput, Option<fragment::SpanReq>)> {
     if input == "-" {
         return Some((DocInput::Stdin, None));
@@ -1671,16 +1477,10 @@ fn document_source(input: &str) -> Option<(DocInput, Option<fragment::SpanReq>)>
     None
 }
 
-/// Anything openable that isn't a directory: regular files, and the pipes
-/// behind process substitution (`<(my-agent --dump)` arrives as
-/// `/dev/fd/N`, a FIFO — `is_file()` alone would refuse it).
 fn readable_document(path: &str) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_dir())
 }
 
-/// Continue a Simple document into `--with`: parse, convert, write into the
-/// target's store, launch. The document is read once and never modified;
-/// from here on the conversation lives in the target harness.
 fn continue_document(
     input: &DocInput,
     span_req: Option<&fragment::SpanReq>,
@@ -1705,8 +1505,6 @@ fn continue_document(
             std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?
         }
     };
-    // Only a real file's stem is a meaningful identity; a process
-    // substitution's `/dev/fd/N` would leak "N" as the session id.
     let origin = match input {
         DocInput::Stdin => None,
         DocInput::File(path) => Some(path.as_path()).filter(|p| p.is_file()),
@@ -1719,17 +1517,10 @@ fn continue_document(
     };
     fresh_identity(&mut copy, target, out);
     if copy.meta.id.is_empty() {
-        // An `--out` export keeps the source identity — which stdin may not
-        // carry at all. The target store still needs a file name.
         copy.meta.id = uuid::Uuid::new_v4().to_string();
     }
-    // A document without a usable recorded cwd continues *here*: the target
-    // stores shard by cwd, and "the directory the user ran seam in" is the
-    // only sensible home for a transcript that never had one.
     stamp_live_cwd(&mut copy, out);
     let resume_id = write_and_report(HarnessId::Simple, target, &copy, out, metadata)?;
-    // Stdin was consumed by the document; hand the launched harness the
-    // terminal instead, or an interactive resume would read EOF.
     let stdin_tty = matches!(input, DocInput::Stdin);
     launch_via(
         target,
@@ -1741,8 +1532,6 @@ fn continue_document(
     )
 }
 
-/// Parse a Simple document into the canonical model, backfilling an empty id
-/// from the file stem (the same fallback the file-backed stores use).
 fn document_to_common(
     text: &str,
     origin: Option<&std::path::Path>,
@@ -1773,8 +1562,6 @@ mod document_tests {
         ));
         assert!(document_source("a57bc87d").is_none());
         assert!(document_source("Fix the parser").is_none());
-        // A path spelling that names no file is not a document either; the
-        // session lookup owns the error message.
         assert!(document_source("./no/such/file.json").is_none());
     }
 
@@ -1783,7 +1570,6 @@ mod document_tests {
         let dir = tempfile::tempdir().unwrap();
         let hashed = dir.path().join("notes#5.json");
         std::fs::write(&hashed, "{}").unwrap();
-        // The whole argument names a real file: no range is split off.
         assert!(matches!(
             document_source(hashed.to_str().unwrap()),
             Some((DocInput::File(p), None)) if p == hashed
@@ -1812,7 +1598,6 @@ mod document_tests {
             document_source(fifo.to_str().unwrap()),
             Some((DocInput::File(p), None)) if p == fifo
         ));
-        // A directory is never a document.
         assert!(document_source(dir.path().to_str().unwrap()).is_none());
     }
 
@@ -1825,12 +1610,10 @@ mod document_tests {
         )
         .unwrap();
         assert_eq!(from_file.meta.id, "dropped-here");
-        // Stdin has no name to borrow; the id stays empty for the caller.
         assert_eq!(document_to_common(text, None).unwrap().meta.id, "");
     }
 }
 
-/// The id shape Amp mints and validates: `T-` then 8+ `[A-Za-z0-9-]`.
 fn is_amp_thread_id(id: &str) -> bool {
     id.strip_prefix("T-").is_some_and(|rest| {
         rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -1857,9 +1640,6 @@ fn load_amp_server_thread(id: &str) -> Result<Transcript<Common>, String> {
     amp::Amp::to_common(&native).map_err(|e| e.to_string())
 }
 
-/// Fetch a server-side Amp thread via `amp threads export` and continue it:
-/// same-harness resumes by id (the thread already lives where Amp reads it);
-/// any other target gets the usual convert-and-write.
 fn continue_amp_server_thread(
     id: &str,
     with: Option<HarnessId>,
@@ -1872,7 +1652,6 @@ fn continue_amp_server_thread(
 
     let target = with.unwrap_or(HarnessId::Amp);
     let resume_id = match (span_req, target == HarnessId::Amp && out.is_none()) {
-        // The thread already lives server-side, exactly where Amp resumes from.
         (None, true) => id.to_string(),
         (None, false) => {
             let mut copy = common.clone();
@@ -1880,8 +1659,6 @@ fn continue_amp_server_thread(
             stamp_live_cwd(&mut copy, out);
             write_and_report(HarnessId::Amp, target, &copy, out, metadata)?
         }
-        // A sliced continue always rewrites — the server thread can't resume
-        // a subset of itself in place.
         (Some(req), _) => {
             let mut copy = fragment::sliced(&common, req)?;
             fresh_identity(&mut copy, target, out);
@@ -1892,10 +1669,6 @@ fn continue_amp_server_thread(
     launch(target, &resume_id, common.meta.cwd.as_deref(), resume)
 }
 
-/// Continue `found` in `with` (default: its own harness): same-harness resumes
-/// in place, cross-harness re-synthesizes; then exec the harness if `resume`.
-/// A `span_req` restricts the continue to that message range (always as a
-/// rewritten copy — the original can't resume a subset of itself in place).
 fn continue_session(
     found: &local::Session,
     with: Option<HarnessId>,
@@ -1909,8 +1682,6 @@ fn continue_session(
     launch(target, &resume_id, found.meta.cwd.as_deref(), resume)
 }
 
-/// The id to resume `found` by in `with`: its own for a same-harness resume
-/// in place, else that of the copy written for it.
 fn prepared_resume_id(
     found: &local::Session,
     with: Option<HarnessId>,
@@ -1923,7 +1694,6 @@ fn prepared_resume_id(
     let in_place = span_req.is_none() && target == found.harness && out.is_none();
 
     Ok(match (span_req, in_place) {
-        // Same-harness live sessions can resume by id without rewriting.
         (None, true) => found.meta.id.clone(),
         (None, false) => {
             let mut common = found.read().map_err(|e| e.to_string())?;
@@ -1997,17 +1767,6 @@ fn ensure_resumable_source(source: HarnessId, target: HarnessId) -> Result<(), S
     }
 }
 
-/// Give a to-be-written copy its own identity.
-///
-/// The stores key their files by `meta.id` and date-shard by `meta.timestamp`,
-/// so a copy written under the source's identity lands exactly where the
-/// source lives: a `#range` continue would overwrite the very session it
-/// sliced, silently discarding every message outside the range, and a
-/// cross-harness copy would be filed under the original's date instead of
-/// today's.
-///
-/// `--out` is exempt: it redirects to a scratch root rather than a live store,
-/// where preserving the source identity makes the write a faithful export.
 fn fresh_identity(
     common: &mut Transcript<Common>,
     target: HarnessId,
@@ -2016,10 +1775,6 @@ fn fresh_identity(
     if out.is_some() {
         return;
     }
-    // Codex stamps its rollouts with v7 UUIDs; matching the shape keeps the
-    // copy out of any version-aware code path. v4 everywhere else. Harnesses
-    // that need a different spelling (opencode's `ses_` prefix) re-shape this
-    // themselves in `from_common`.
     common.meta.id = match target {
         HarnessId::Codex => uuid::Uuid::now_v7().to_string(),
         _ => uuid::Uuid::new_v4().to_string(),
@@ -2027,11 +1782,6 @@ fn fresh_identity(
     common.meta.timestamp = chrono::Utc::now();
 }
 
-/// Give a live-store copy a usable cwd, re-homing one that is missing, empty,
-/// or no longer exists. The stores shard by `meta.cwd`, so a copy filed under
-/// the store root or a dead directory would be invisible to a harness launched
-/// from the current project. `--out` exports keep the recorded cwd — they're
-/// faithful exports, and no harness reads them in place.
 fn stamp_live_cwd(common: &mut Transcript<Common>, out: Option<&std::path::Path>) {
     if out.is_some() {
         return;
@@ -2046,8 +1796,6 @@ fn stamp_live_cwd(common: &mut Transcript<Common>, out: Option<&std::path::Path>
     }
 }
 
-/// Write `common` as `target`'s native format, print the conversion line,
-/// and return the id to resume with.
 fn write_and_report(
     source: HarnessId,
     target: HarnessId,
@@ -2055,9 +1803,6 @@ fn write_and_report(
     out: Option<&std::path::Path>,
     metadata: Option<&serde_json::Value>,
 ) -> Result<String, String> {
-    // A copy into another of the agents seam makes native-looking carries
-    // nothing only the source can vouch for, and names the version of the
-    // target CLI that will resume it.
     let foreign;
     let native_copy = source != target
         && matches!(
@@ -2099,18 +1844,11 @@ fn write_and_report(
         "{} → {}  {}",
         style::harness(source, 0, on),
         style::harness(target, 0, on),
-        // `location` is Debug-rendered by the lib (its Ref is generic);
-        // shed the quotes it puts around paths.
         style::dim(written.location.trim_matches('"'), on)
     );
     Ok(written.id)
 }
 
-/// The installed version of the CLI that resumes `target`, for the
-/// harnesses whose sessions record it (`claude --version` prints `2.1.351
-/// (Claude Code)`, `codex --version` `codex-cli 0.172.0`). Asks the binary
-/// the launch runs, `TRANSCRIPT_<HARNESS>_RESUME_CMD`'s included, and fails
-/// unless it answers in that shape: a wrapper such as `env` prints its own.
 fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
     if !matches!(target, HarnessId::ClaudeCode | HarnessId::Codex) {
         return Ok(None);
@@ -2132,7 +1870,6 @@ fn installed_version(target: HarnessId) -> Result<Option<String>, String> {
         .ok_or_else(|| format!("`{bin} --version` printed `{line}`, not `{shape}`"))
 }
 
-/// Run `bin args` and return its stdout, or why it failed.
 pub(crate) fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, String> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let shown = format!("{bin} {}", args.join(" "));
@@ -2153,7 +1890,6 @@ pub(crate) fn output<S: AsRef<str>>(bin: &str, args: &[S]) -> Result<String, Str
     String::from_utf8(out.stdout).map_err(|e| format!("`{shown}` printed invalid UTF-8: {e}"))
 }
 
-/// Exec (or print) the harness resume command for `resume_id`.
 fn launch(
     target: HarnessId,
     resume_id: &str,
@@ -2163,10 +1899,6 @@ fn launch(
     launch_via(target, resume_id, cwd, resume, false, &[])
 }
 
-/// [`launch`], optionally reattaching the controlling terminal as the
-/// harness's stdin — needed when the session document was itself read from
-/// stdin, which an interactive resume would otherwise find at EOF — and
-/// passing `extra` arguments after the resume command's own.
 fn launch_via(
     target: HarnessId,
     resume_id: &str,
@@ -2175,7 +1907,6 @@ fn launch_via(
     stdin_tty: bool,
     extra: &[String],
 ) -> Result<ExitCode, String> {
-    // Grok Bot has no CLI resume: mint/openAgent already surfaced the agent.
     if target == HarnessId::GrokBot {
         let _ = seam_lib::harness::grok_bot::open_in_ui(resume_id);
         return Ok(ExitCode::SUCCESS);
@@ -2185,10 +1916,6 @@ fn launch_via(
     if !resume {
         return print_resume_command(&bin, &args);
     }
-    // The session document consumed stdin; the harness needs the controlling
-    // terminal instead — the same reclaim less and fzf do at the end of a
-    // pipeline. Without one (truly headless), exec'ing an interactive
-    // harness onto the spent pipe would just hang it: print the command.
     let stdin = if stdin_tty {
         let Some(tty) = tty_stdin() else {
             eprintln!("stdin carried the session document and no terminal is available");
@@ -2196,17 +1923,11 @@ fn launch_via(
         };
         Some(tty)
     } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        // Shell widgets run the picker with `< /dev/tty`, and that alias is
-        // dead input for kqueue-based TUIs on macOS (see [`tty_stdin`]).
-        // Re-point stdin at the real device; inherit when it can't be found.
         real_tty()
     } else {
         None
     };
-    // Hand the terminal to the harness — replaces this process on Unix.
     let workdir = resume_workdir(cwd);
-    // The id inside the command came from a session file; scrub it for
-    // display (the exec below still gets the exact argv).
     let shown = style::scrub(
         &std::iter::once(&bin)
             .chain(&args)
@@ -2221,14 +1942,12 @@ fn launch_via(
         ),
         None => eprintln!("resuming: {shown}"),
     }
-    // Brief pause so users can read or cancel before exec.
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         std::thread::sleep(std::time::Duration::from_millis(600));
     }
     handoff(&bin, &args, workdir.as_deref(), stdin)
 }
 
-// Result-shaped to slot into `launch_via`'s return paths.
 #[allow(clippy::unnecessary_wraps)]
 fn print_resume_command(bin: &str, args: &[String]) -> Result<ExitCode, String> {
     println!(
@@ -2238,8 +1957,6 @@ fn print_resume_command(bin: &str, args: &[String]) -> Result<ExitCode, String> 
     Ok(ExitCode::SUCCESS)
 }
 
-/// Return the recorded cwd if it exists; otherwise warn and use the current
-/// directory.
 fn resume_workdir(cwd: Option<&str>) -> Option<PathBuf> {
     cwd.filter(|c| !c.is_empty()).and_then(|c| {
         let dir = PathBuf::from(c);
@@ -2273,8 +1990,6 @@ fn discover_with_spinner(from: Option<HarnessId>) -> Result<Vec<local::Session>,
     Ok(sessions)
 }
 
-/// Replace this process with the harness from `workdir` when given. On
-/// non-Unix, spawn and wait, then report the child's code.
 #[cfg(unix)]
 fn handoff(
     bin: &str,
@@ -2291,28 +2006,15 @@ fn handoff(
     if let Some(stdin) = stdin {
         cmd.stdin(stdin);
     }
-    // `exec` only returns if it failed to launch.
     let e = cmd.exec();
     Err(format!("failed to launch `{bin}`: {e} (is it on PATH?)"))
 }
 
-/// The controlling terminal, opened the way a shell hands it to an
-/// interactive program: read *and* write, and — crucially — by its *real*
-/// device path, not the `/dev/tty` alias. On macOS, kqueue cannot monitor
-/// the alias device: a TUI handed `/dev/tty` as stdin renders but never
-/// receives keys (Node's libuv has a `select()` workaround; Bun-compiled
-/// TUIs like Claude Code do not). The real device is found the way fzf's
-/// `ttyname()` does: stderr usually still points at the terminal in a
-/// pipeline, so match its device id against `/dev`. `None` when the
-/// process has no controlling terminal.
 #[cfg(unix)]
 fn tty_stdin() -> Option<std::fs::File> {
     real_tty().or_else(|| open_tty_rw(std::path::Path::new("/dev/tty")))
 }
 
-/// The controlling terminal by its real device path (see [`tty_stdin`]),
-/// or `None` when it can't be resolved — callers that already hold some
-/// terminal on stdin keep it in that case.
 #[cfg(unix)]
 fn real_tty() -> Option<std::fs::File> {
     resolved_tty_path().as_deref().and_then(open_tty_rw)
@@ -2336,16 +2038,11 @@ fn tty_stdin() -> Option<std::fs::File> {
         .ok()
 }
 
-/// Windows consoles have no alias-device problem; inherit stdin as is.
 #[cfg(windows)]
 fn real_tty() -> Option<std::fs::File> {
     None
 }
 
-/// The real device path of the terminal on stderr (or stdout): fstat the
-/// stream, then scan `/dev/pts/` (Linux) and `/dev/` for the character
-/// device with the same device id. `None` when neither stream is a
-/// terminal or nothing in `/dev` matches.
 #[cfg(unix)]
 fn resolved_tty_path() -> Option<PathBuf> {
     use std::io::IsTerminal;
@@ -2384,8 +2081,6 @@ fn handoff(
     workdir: Option<&std::path::Path>,
     stdin: Option<std::fs::File>,
 ) -> Result<ExitCode, String> {
-    // The `.cmd` retry needs its own handle; take it before the first spawn
-    // consumes `stdin`.
     let retry_stdin = stdin.as_ref().and_then(|f| f.try_clone().ok());
     let mut stdins = [stdin, retry_stdin].into_iter();
     let status = seam_lib::harness::with_cmd_shim(bin, |program| {
@@ -2401,11 +2096,7 @@ fn handoff(
     })
     .map_err(|e| format!("failed to launch `{bin}`: {e} (is it on PATH?)"))?;
     Ok(match status.code() {
-        // `ExitCode` is u8-wide; a child code outside 0..=255 still reports
-        // failure, just not the exact value.
         Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-        // No code (killed by a signal-equivalent): treated as success, as the
-        // previous `exit(code.unwrap_or(0))` did.
         None => ExitCode::SUCCESS,
     })
 }
@@ -2420,8 +2111,6 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// A tiny background spinner on stderr, so a slow scan shows it's alive.
-/// No-op when stderr isn't a terminal (piped or redirected output stays clean).
 mod spin {
     use std::io::{IsTerminal, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2472,7 +2161,6 @@ mod spin {
             }
         }
 
-        /// Stop the spinner and clear its line.
         pub fn finish(self) {
             self.running.store(false, Ordering::Relaxed);
             if let Some(h) = self.handle {
@@ -2487,8 +2175,6 @@ mod spin {
     }
 }
 
-// ── query: one-shot search and the fzf-style picker ─────────────────────
-
 pub use query::{Sessions, build_index, doc_key};
 
 mod query {
@@ -2502,13 +2188,8 @@ mod query {
 
     use super::cache::Cache;
 
-    /// The sessions behind an index, keyed by the full [`DocKey`] — source
-    /// included — so two sessions sharing a (harness, id), as Claude Code
-    /// writes when one session is resumed from another cwd, both stay
-    /// reachable instead of one overwriting the other.
     pub type Sessions = HashMap<DocKey, local::Session>;
 
-    /// The index key for a discovered session.
     #[must_use]
     pub fn doc_key(session: &local::Session) -> DocKey {
         DocKey {
@@ -2518,8 +2199,6 @@ mod query {
         }
     }
 
-    /// Which sessions a query reads: the CLI's `--from` and `--cwd`, and
-    /// the metadata filters.
     pub(super) struct Scope<'a> {
         pub from: Option<HarnessId>,
         pub cwd: Option<&'a Path>,
@@ -2562,36 +2241,22 @@ mod query {
         }
     }
 
-    /// One read of the sessions in a scope: with which cache, on how many
-    /// threads, and until when.
     pub(super) struct Job<'a> {
         pub scope: Scope<'a>,
-        /// The persistent search cache; `None` parses every session.
         pub cache: Option<&'a Path>,
         pub workers: usize,
-        /// Asked between sessions: once true, no further session is read.
         pub cancelled: &'a (dyn Fn() -> bool + Sync),
     }
 
-    /// Every core: for a person waiting on a terminal.
     pub(super) fn every_core() -> usize {
         std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
     }
 
-    /// Half the cores: for a search an agent starts while its person works
-    /// on the same machine, which must not take the machine from them.
     #[cfg(feature = "mcp")]
     pub(super) fn half_the_cores() -> usize {
         (every_core() / 2).max(1)
     }
 
-    /// The query behind `seam query` and the MCP search tool: the pattern
-    /// is one literal needle, spaces included, matched case-insensitively.
-    /// Fuzzy scoring matches any line whose characters contain the pattern in
-    /// order, which turns up lines that only look like matches.
-    ///
-    /// Tool output is indexed either way but searched only when `tool_output`
-    /// is set: [`Origin::DEFAULT`] leaves it out, [`Origin::ALL`] puts it in.
     pub(super) fn user_query(pattern: &str, tool_output: bool) -> Query {
         let mut q = Query::substring(pattern);
         q.case = Case::Insensitive;
@@ -2601,8 +2266,6 @@ mod query {
         q
     }
 
-    /// [`user_query`] with the bounds of a one-shot answer, at a terminal or
-    /// to an agent: the best twenty sessions, three lines of each.
     pub(super) fn one_shot_query(pattern: &str, tool_output: bool) -> Query {
         let mut q = user_query(pattern, tool_output);
         q.limit = Some(20);
@@ -2646,7 +2309,6 @@ mod query {
         }
         let (index, sessions) = build_index(from, cwd, git_branch, model, since, until, cache)?;
         match tui::pick(&index, tool_output)? {
-            // Cancelled; terminal already restored, nothing to continue.
             None => Ok(std::process::ExitCode::SUCCESS),
             Some(key) => {
                 let session = sessions
@@ -2665,21 +2327,6 @@ mod query {
         }
     }
 
-    /// Build the search index and session lookup over every local session
-    /// passing the `from`/`cwd` filters, and applying the optional
-    /// `git_branch`, `model`, `since`, and `until` metadata filters so that
-    /// only matching sessions are indexed and returned.
-    ///
-    /// The whole index is held in memory, which is what a picker querying it
-    /// per keystroke needs; one query is answered without it (see `find`).
-    /// Sessions are read on every core, as `read_sessions` describes.
-    ///
-    /// With a `cache` path, sessions whose change cursor (see
-    /// [`local::fingerprints`]) matches the cached one are thawed from the
-    /// cache instead of parsed, and the cache is brought up to date as they
-    /// are read. A cache that can't be opened is reported on stderr and
-    /// skipped: the index is built the stateless way.
-    ///
     /// # Errors
     /// Returns an error when an explicitly selected live store cannot be
     /// discovered or read.
@@ -2714,15 +2361,11 @@ mod query {
             |(), doc| doc,
             |n, doc| arrived.push((n, doc)),
         )?;
-        // Insert in discovery order, not arrival order: document order
-        // breaks full score-and-timestamp ties in query results, and it
-        // should not vary run to run.
         arrived.sort_unstable_by_key(|&(n, _)| n);
         let mut read: Vec<Option<local::Session>> = read.into_iter().map(Some).collect();
         let mut index = Index::new();
         let mut sessions = Sessions::new();
         for (n, doc) in arrived {
-            // Only sessions that parsed are in the lookup, as in the index.
             if let Some(session) = read[n].take() {
                 sessions.insert(doc_key(&session), session);
             }
@@ -2731,14 +2374,6 @@ mod query {
         Ok((index, sessions))
     }
 
-    /// The documents [`Index::query`] would return for `query` over every
-    /// session in the job's scope, found without building the index: each
-    /// session is searched as it is read and then dropped, so memory follows
-    /// the largest sessions, not how many there are.
-    ///
-    /// # Errors
-    /// When an explicitly selected live store cannot be discovered or read,
-    /// or the job was cancelled before every session was searched.
     pub(super) fn find(job: &Job<'_>, query: &Query) -> Result<Vec<Found>, String> {
         let mut best = Best::new(query.limit);
         read_sessions(
@@ -2755,10 +2390,8 @@ mod query {
         Ok(best.finish())
     }
 
-    /// The best documents a search has found so far.
     struct Best {
         limit: Option<usize>,
-        /// Each with its session's place in discovery order.
         found: Vec<(usize, Found)>,
     }
 
@@ -2772,9 +2405,6 @@ mod query {
 
         fn push(&mut self, n: usize, found: Found) {
             self.found.push((n, found));
-            // Ranked and cut whenever twice the limit is held, so a pattern
-            // that matches every session keeps a few dozen results in
-            // memory, not one for each.
             if let Some(limit) = self.limit
                 && self.found.len() >= limit.saturating_mul(2).max(16)
             {
@@ -2782,9 +2412,6 @@ mod query {
             }
         }
 
-        /// Order as [`Index::query`] does, best score first and ties newest
-        /// first, then by discovery order, which is the order an index is
-        /// filled in: results do not vary run to run. Cut to the limit.
         fn rank(&mut self) {
             self.found.sort_unstable_by(|(a_at, a), (b_at, b)| {
                 b.score
@@ -2803,21 +2430,6 @@ mod query {
         }
     }
 
-    /// Read every session in the job's scope, handing each one's extraction
-    /// to `each` on the thread that read it and what `each` makes of it to
-    /// `arrive` on this one, with the session's place in the returned list.
-    /// `state` makes what `each` keeps between sessions, once per thread.
-    ///
-    /// Sessions are read as [`Pass::run`] describes. With a cache, the ones
-    /// whose change cursor (see [`local::fingerprints`]) matches the cached
-    /// one are thawed instead of parsed, and the cache is brought up to
-    /// date: parsed sessions are written as they arrive, and rows for
-    /// sessions that are gone are dropped at the end. A cache that can't be
-    /// opened is reported on stderr and skipped.
-    ///
-    /// # Errors
-    /// When an explicitly selected live store cannot be discovered or read,
-    /// or the job was cancelled before every session was read.
     fn read_sessions<S, T: Send>(
         job: &Job<'_>,
         label: &str,
@@ -2834,8 +2446,6 @@ mod query {
                 None
             }
         });
-        // Every session on disk, filtered or not: the cache is pruned against
-        // this set, never against one command's filtered view of it.
         let live: HashSet<DocKey> = if cache.is_some() {
             found.iter().map(doc_key).collect()
         } else {
@@ -2847,8 +2457,6 @@ mod query {
             .collect();
         let total = sessions.len();
         let keys: Vec<DocKey> = sessions.iter().map(doc_key).collect();
-        // Cursors for the cache check. Empty cursors never hit, so a session
-        // whose store can't say whether it changed is parsed every time.
         let cursors = cache
             .as_ref()
             .map(|_| local::fingerprints(&sessions))
@@ -2858,7 +2466,6 @@ mod query {
         Pass {
             keys: &keys,
             cursors: &cursors,
-            // Unreadable sessions are skipped, matching discover.
             read: &|n| sessions[n].read().ok(),
             cache: cache.as_ref(),
             workers: job.workers,
@@ -2884,20 +2491,12 @@ mod query {
         Ok(sessions)
     }
 
-    /// Rows of the cache written in one transaction: this many, or this
-    /// many bytes of them, whichever is reached first. What a first run
-    /// over a large history holds waiting to be written.
     const BATCH_ROWS: usize = 64;
     const BATCH_BYTES: usize = 32 * 1024 * 1024;
 
-    /// One pass over sessions: what there is to read, with what, and until
-    /// when.
     struct Pass<'a> {
-        /// The key each session's extraction is cached under, by position.
         keys: &'a [DocKey],
-        /// Each session's change cursor, by position; empty without a cache.
         cursors: &'a [String],
-        /// Parse the session at a position. `None` when it can't be read.
         read: &'a (dyn Fn(usize) -> Option<Transcript<Common>> + Sync),
         cache: Option<&'a Mutex<Cache>>,
         workers: usize,
@@ -2905,16 +2504,6 @@ mod query {
     }
 
     impl Pass<'_> {
-        /// Extract every session and hand each extraction to `each` on the
-        /// thread that made it, and what `each` returns to `arrive` on this
-        /// one, in the order they finish.
-        ///
-        /// Workers pull the next unread session, thaw or parse it, run
-        /// `each`, and send the result over a bounded channel, so at most a
-        /// few extractions are in memory at once unless `each` hands the
-        /// extraction itself back. A session that can't be read is skipped,
-        /// and nothing arrives for it. Once `cancelled` says so, no worker
-        /// starts another session.
         fn run<S, T: Send>(
             &self,
             state: impl Fn() -> S + Sync,
@@ -2937,19 +2526,13 @@ mod query {
                             let Some((doc, row)) = self.extract(n) else {
                                 continue;
                             };
-                            // A send only fails when the receiver is gone,
-                            // and this thread's scope outlives it.
                             let _ = tx.send((n, row, each(&mut state, doc)));
                         }
                     });
                 }
-                // Workers hold the remaining clones; the receive loop below
-                // ends when the last of them finishes.
                 drop(tx);
                 let mut rows: Vec<(usize, Vec<u8>)> = Vec::new();
                 let mut bytes = 0;
-                // Best-effort: a cache write failure costs the next run a
-                // re-parse, not this run its results. Said once.
                 let mut caching = true;
                 for (n, row, out) in rx {
                     if let Some(row) = row.filter(|_| caching) {
@@ -2966,17 +2549,11 @@ mod query {
             });
         }
 
-        /// The extraction of the session at `n`, and the row to cache it
-        /// under when it had to be parsed: serialized here, on the worker,
-        /// so writing it is all the receiving thread does. `None` when the
-        /// session can't be read.
         fn extract(&self, n: usize) -> Option<(Extracted, Option<Vec<u8>>)> {
             let key = &self.keys[n];
             let cached = self
                 .cache
                 .and_then(|cache| lock(cache).get_raw(key, self.cursor(n)));
-            // A row that no longer deserializes (a hand-edited or truncated
-            // cache) is re-parsed and rewritten.
             if let Some(doc) = cached.and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
                 return Some((doc, None));
             }
@@ -2989,8 +2566,6 @@ mod query {
             self.cursors.get(n).map_or("", String::as_str)
         }
 
-        /// Write the waiting rows to the cache and forget them. Whether the
-        /// cache took them.
         fn store(&self, rows: &mut Vec<(usize, Vec<u8>)>) -> bool {
             let Some(cache) = self.cache.filter(|_| !rows.is_empty()) else {
                 return true;
@@ -3010,21 +2585,16 @@ mod query {
         }
     }
 
-    /// The cache, whatever became of the thread that last held it: a
-    /// transaction it left open was rolled back as it unwound.
     fn lock(cache: &Mutex<Cache>) -> MutexGuard<'_, Cache> {
         cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Print ranked hits for a pattern, colorized when stdout is a terminal.
     fn one_shot(matches: &[Found], pattern: &str) {
         use std::io::{IsTerminal, Write};
         if matches.is_empty() {
             println!("no matches for `{pattern}`");
         } else {
             let color = std::io::stdout().is_terminal();
-            // A failed write means the reader is gone (`… | head`): stop
-            // quietly instead of panicking the way `println!` would.
             let mut out = std::io::stdout().lock();
             for m in matches {
                 if writeln!(out, "{}", doc_line(m, color)).is_err() {
@@ -3044,7 +2614,6 @@ mod query {
         }
     }
 
-    /// Label used in query result columns.
     pub(super) fn origin_label(origin: Origin) -> &'static str {
         match origin {
             Origin::User => "user",
@@ -3079,7 +2648,6 @@ mod query {
             .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
     }
 
-    /// Render `line` truncated to `width` chars, match spans emphasized.
     pub(super) fn highlight(
         line: &str,
         spans: &[std::ops::Range<u32>],
@@ -3095,9 +2663,6 @@ mod query {
                 out.push_str(if now { "\x1b[1;31m" } else { "\x1b[0m" });
                 in_span = now;
             }
-            // Matched lines are transcript content: a control character here
-            // could drive the terminal. Same one-for-one swap as
-            // `style::scrub`, inline to keep the span indexes aligned.
             out.push(if ch.is_control() { ' ' } else { ch });
         }
         if color && in_span {
@@ -3109,8 +2674,6 @@ mod query {
         out
     }
 
-    // ── the picker ───────────────────────────────────────────────────────
-
     #[cfg(unix)]
     mod tui {
         use std::collections::VecDeque;
@@ -3120,7 +2683,6 @@ mod query {
         use seam_lib::search::{DocKey, DocMatch, Hit, Index};
         use terminal_size::{Height, Width};
 
-        /// RAII guard for raw mode and the alternate screen.
         struct Term {
             saved: String,
         }
@@ -3128,8 +2690,6 @@ mod query {
         impl Term {
             fn enter() -> Result<Term, String> {
                 let saved = stty(&["-g"])?.trim().to_string();
-                // min 0 time 1: reads poll at 100ms so a lone ESC is
-                // distinguishable from an escape sequence.
                 stty(&["raw", "-echo", "min", "0", "time", "1"])?;
                 print!("\x1b[?1049h\x1b[?25l");
                 let _ = std::io::stdout().flush();
@@ -3180,13 +2740,8 @@ mod query {
             None,
         }
 
-        /// Interactive picker over the index. Returns the chosen doc, or
-        /// `None` on cancel. The terminal is fully restored either way.
-        /// `tool_output` widens every keystroke's search as in
-        /// [`super::user_query`].
         pub(super) fn pick(index: &Index, tool_output: bool) -> Result<Option<DocKey>, String> {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                // Raw mode and the alternate screen need real terminal stdio.
                 Err("interactive query needs a terminal (pass a pattern instead)".into())
             } else {
                 let term = Term::enter()?;
@@ -3201,18 +2756,11 @@ mod query {
                 let picked = 'ui: loop {
                     let key = pending.take().map_or_else(|| read_key(&mut stdin), Ok)?;
                     match key {
-                        // A poll timeout: nothing pressed, keep waiting.
                         Key::None => {}
                         Key::Char(_) | Key::Backspace | Key::Clear => {
                             apply_edit(&mut input, key);
-                            // A burst of typing arrives faster than a search
-                            // completes. Apply the whole burst, then search
-                            // once for what was actually typed.
                             pending = drain_edits(&mut stdin, &mut input)?;
                             selected = 0;
-                            // Echo before searching: the prompt line is what
-                            // the typist is watching, and it must not wait on
-                            // results to appear.
                             render_input(&input);
                             (rows, cols) = term_size();
                             results = query(index, &input, rows, tool_output);
@@ -3220,9 +2768,6 @@ mod query {
                         }
                         Key::Up | Key::Down => {
                             move_selection(&mut selected, key, results.len());
-                            // A held arrow can put several complete key
-                            // sequences in one terminal read. Apply all of
-                            // them, then render the final row once.
                             pending = drain_navigation(&mut stdin, &mut selected, results.len())?;
 
                             let (new_rows, new_cols) = term_size();
@@ -3233,7 +2778,6 @@ mod query {
                             (rows, cols) = (new_rows, new_cols);
                             render(&input, &results, selected, index.len(), rows, cols);
                         }
-                        // Enter with no match under the cursor: keep waiting.
                         Key::Enter => {
                             if let Some(key) = results.key(selected) {
                                 break 'ui Some(key.clone());
@@ -3303,9 +2847,6 @@ mod query {
             };
 
             if searching {
-                // Search rows are occurrences, ranked independently. A
-                // session can therefore occupy several rows when it contains
-                // several strong matches.
                 result_rows.sort_by(|a, b| {
                     let a_score = a.hit.map_or(0, |hit| docs[a.doc].hits[hit].score);
                     let b_score = b.hit.map_or(0, |hit| docs[b.doc].hits[hit].score);
@@ -3334,9 +2875,6 @@ mod query {
             }
         }
 
-        /// Apply navigation keys already captured by the current terminal
-        /// read. The first non-navigation key is preserved for the next loop.
-        /// Apply one editing keystroke to the query text.
         fn apply_edit(input: &mut String, key: Key) {
             match key {
                 Key::Char(c) => input.push(c),
@@ -3344,14 +2882,10 @@ mod query {
                     input.pop();
                 }
                 Key::Clear => input.clear(),
-                // Not an edit; the caller only passes edit keys.
                 _ => {}
             }
         }
 
-        /// Apply every editing keystroke already buffered, so one search
-        /// covers a whole burst of typing. Returns the first non-edit key,
-        /// unapplied, for the caller to handle next.
         fn drain_edits(
             stdin: &mut Input<impl Read>,
             input: &mut String,
@@ -3367,8 +2901,6 @@ mod query {
             Ok(None)
         }
 
-        /// Repaint the prompt line alone, leaving the result rows as they
-        /// are. Cheap enough to run on every keystroke.
         fn render_input(input: &str) {
             use std::io::Write;
             let mut out = std::io::stdout().lock();
@@ -3401,7 +2933,6 @@ mod query {
             cols: usize,
         ) {
             use std::fmt::Write as _;
-            // The match count is post-limit: a full page means "at least".
             let count = if results.len() >= rows.saturating_sub(2) {
                 format!("{}+", results.len())
             } else {
@@ -3417,18 +2948,12 @@ mod query {
                 frame,
                 "\x1b[1m>\x1b[0m {input}\x1b[7m \x1b[0m\r\n\x1b[2m  {summary}\x1b[0m"
             );
-            // Lines are *prefixed* with \r\n: a trailing newline on the last
-            // row would scroll the prompt off the top of the screen.
             for i in 0..results.len().min(rows.saturating_sub(2)) {
                 let Some((doc, hit)) = results.get(i) else {
                     continue;
                 };
                 let line = row(doc, hit, cols.saturating_sub(2));
                 if i == selected {
-                    // The row's internal styling ends in resets that would
-                    // kill the selection underline mid-line: re-assert it
-                    // after each, and pad to the row edge so the underline
-                    // runs the full width.
                     let pad =
                         " ".repeat(cols.saturating_sub(2).saturating_sub(visible_width(&line)));
                     let line = line.replace("\x1b[0m", "\x1b[0m\x1b[4m");
@@ -3442,9 +2967,6 @@ mod query {
             let _ = out.flush();
         }
 
-        /// One list row: harness, date, label, then this row's hit line
-        /// prefixed by what kind of content it matched in. Empty-query rows
-        /// have no hit and represent the session itself.
         fn row(m: &DocMatch<'_>, hit: Option<&Hit>, cols: usize) -> String {
             let label = m
                 .meta
@@ -3459,21 +2981,17 @@ mod query {
                 truncate_chars(&crate::style::scrub(&m.key.id), 8),
                 truncate_chars(&crate::style::scrub(&label), 24),
             );
-            // 11 + 1 + 11 + 1 + 8 + 1 + 24 + 1 visible chars so far.
             let room = cols.saturating_sub(58);
             let preview = hit.map_or_else(String::new, |hit| {
                 format!(
                     "\x1b[2m{:>11}\x1b[0m {}",
                     super::origin_label(hit.origin),
-                    // 11 + 1 for the origin column.
                     super::highlight(&hit.line, &hit.highlights, room.saturating_sub(12), true)
                 )
             });
             format!("{head}{preview}")
         }
 
-        /// Character width of `s` with its ANSI escape sequences stripped —
-        /// what the terminal will actually render.
         fn visible_width(s: &str) -> usize {
             let mut in_escape = false;
             s.chars()
@@ -3483,7 +3001,6 @@ mod query {
                         false
                     }
                     (false, _) => true,
-                    // `m` closes every sequence this UI emits (SGR only).
                     (true, 'm') => {
                         in_escape = false;
                         false
@@ -3503,49 +3020,38 @@ mod query {
             }
         }
 
-        /// Read one key, decoding UTF-8 and the arrow escape sequences. With
-        /// `min 0 time 1`, a read can legitimately return nothing.
-        // Separate arms distinguish timeout from ignored input.
         #[allow(clippy::match_same_arms)]
         fn read_key(stdin: &mut Input<impl Read>) -> Result<Key, String> {
             let key = match stdin.read_byte()? {
-                // A poll timeout: nothing was pressed.
                 None => Key::None,
-                Some(0x03) => Key::Cancel, // ctrl-c
+                Some(0x03) => Key::Cancel,
                 Some(0x0a | 0x0d) => Key::Enter,
                 Some(0x7f | 0x08) => Key::Backspace,
-                Some(0x15) => Key::Clear, // ctrl-u
-                Some(0x0e) => Key::Down,  // ctrl-n
-                Some(0x10) => Key::Up,    // ctrl-p
+                Some(0x15) => Key::Clear,
+                Some(0x0e) => Key::Down,
+                Some(0x10) => Key::Up,
                 Some(0x1b) => match stdin.read_byte()? {
                     Some(b'[') => match stdin.read_byte()? {
                         Some(b'A') => Key::Up,
                         Some(b'B') => Key::Down,
-                        // Any other (or truncated) CSI sequence: not a
-                        // picker key.
                         Some(_) | None => Key::None,
                     },
-                    None => Key::Cancel, // a lone ESC
-                    // Other escape sequences (alt-chords): not picker keys.
+                    None => Key::Cancel,
                     Some(_) => Key::None,
                 },
                 Some(b) if (0x20..0x7f).contains(&b) => Key::Char(b as char),
                 Some(b) if b >= 0xc2 => utf8_tail(stdin, b)?,
-                // Unmapped control bytes and stray UTF-8 continuation bytes.
                 Some(_) => Key::None,
             };
             Ok(key)
         }
 
-        /// Finish a UTF-8 multibyte sequence whose lead byte was `lead`.
         fn utf8_tail(stdin: &mut Input<impl Read>, lead: u8) -> Result<Key, String> {
             let len = match lead {
                 0xc2..=0xdf => 2,
                 0xe0..=0xef => 3,
-                _ => 4, // 0xf0 and above (the caller guarantees lead >= 0xc2)
+                _ => 4,
             };
-            // `None` folds the whole tail to `None`: a poll timeout
-            // mid-sequence means a truncated character, not a key.
             let tail: Option<Vec<u8>> = (1..len)
                 .map(|_| stdin.read_byte())
                 .collect::<Result<_, _>>()?;
@@ -3556,9 +3062,6 @@ mod query {
                 .map_or(Key::None, Key::Char))
         }
 
-        /// Buffered terminal input. Reading a chunk instead of one byte at a
-        /// time exposes already-queued repeat events so navigation can batch
-        /// them without a nonblocking syscall or another thread.
         struct Input<R> {
             inner: R,
             buffered: VecDeque<u8>,
@@ -3623,7 +3126,6 @@ mod query {
 
                 let pending = drain_edits(&mut input, &mut typed).unwrap();
 
-                // The whole burst landed before the caller searches once.
                 assert_eq!(typed, "needle");
                 assert!(pending.is_none());
             }
@@ -3638,7 +3140,6 @@ mod query {
 
                 let pending = drain_edits(&mut input, &mut typed).unwrap();
 
-                // Backspace applied inside the burst; Enter handed back.
                 assert_eq!(typed, "a");
                 assert!(matches!(pending, Some(Key::Enter)));
             }
@@ -3687,7 +3188,6 @@ mod query {
                 let q = user_query("Cargo build", tool_output);
                 assert_eq!(q.mode, Mode::Substring);
                 assert_eq!(q.case, Case::Insensitive);
-                // One needle, spaces included: the space is not an atom separator.
                 assert_eq!(q.pattern, "Cargo build");
             }
         }
@@ -3696,15 +3196,11 @@ mod query {
         fn tool_output_flag_only_widens_the_origins() {
             assert_eq!(user_query("x", false).origins, Origin::DEFAULT.to_vec());
             assert_eq!(user_query("x", true).origins, Origin::ALL.to_vec());
-            // Everything else about the query is the same either way.
             let (mut narrow, wide) = (user_query("x", false), user_query("x", true));
             narrow.origins = wide.origins.clone();
             assert_eq!(narrow, wide);
         }
 
-        /// Text a tool printed, and nothing else in the session, is what the
-        /// flag exists to reach: `query`, its picker, and the MCP search tool
-        /// all build their query with `user_query`.
         #[test]
         fn text_only_in_tool_output_is_found_with_the_flag() {
             let at = chrono::DateTime::UNIX_EPOCH;
@@ -3763,10 +3259,6 @@ mod query {
             assert_eq!(found[0].hits[0].line, "error: Linker_Fault in libfoo.a");
         }
 
-        /// More sessions than one cache transaction holds. Most say
-        /// "needle", placed so their scores differ, and they start at one of
-        /// seven times, so the ranking has score-and-time ties for discovery
-        /// order to settle.
         fn corpus() -> Vec<(DocKey, Transcript<Common>)> {
             const SAID: [&str; 5] = [
                 "needle",
@@ -3811,8 +3303,6 @@ mod query {
                 .collect()
         }
 
-        /// What `find` does with the sessions in hand: search each as it is
-        /// read and keep the best, as `(key, score, hits)`.
         fn found(pass: &Pass<'_>, query: &Query) -> Vec<(DocKey, u32, Vec<Hit>)> {
             let mut best = Best::new(query.limit);
             pass.run(

@@ -1,22 +1,3 @@
-//! Codex: `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl`.
-//!
-//! A rollout is two interleaved logs sharing the `{timestamp, type, payload}`
-//! envelope: `response_item` (the protocol log the model sees) and `event_msg`
-//! (the display log the TUI replays). `to_common` runs the same stateful
-//! aggregation the CLI provider does — turn/model/usage backfill, web-search
-//! call/result pairing, and dedup of the duplicate `function_call_output` that
-//! shadows a canonical `exec_command_end`/`custom_tool_call_output`. Tool names
-//! are normalized to canonical (`exec_command`/`shell` → Bash, `apply_patch` →
-//! Edit/Write/ApplyPatch).
-//!
-//! `from_common` emits both `response_item` and `event_msg` logs so Codex can
-//! resume and replay the session. It also emits `turn_context`, `token_count`,
-//! and `task_complete` records for model and usage metadata.
-//!
-//! Codex compresses a rollout it hasn't written to for a week, in place, to
-//! `rollout-<ts>-<id>.jsonl.zst`, and expands it again when the session is
-//! resumed. The store reads both; it always writes the plain form.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -34,7 +15,6 @@ use crate::error::{Error, Result};
 use crate::harness::{codex_exec, jsonl};
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Codex harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Codex;
 
@@ -43,8 +23,6 @@ impl Harness for Codex {
     type Body = Vec<Line>;
 }
 
-/// One rollout line. Every codex line shares this envelope; the `payload`
-/// is kept as faithful JSON so native ↔ disk round-trips losslessly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,8 +34,6 @@ pub struct Line {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
-// ── codec: to_common ───────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct Queued {
@@ -98,9 +74,6 @@ impl TextCodec for Codex {
     }
 }
 
-// One stateful pass mirroring the CLI provider's aggregation: turn context,
-// usage backfill, web-search pairing, and result dedup all share the same
-// running state, so splitting the match arms would scatter it.
 #[allow(clippy::too_many_lines)]
 fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message> {
     let mut queued: Vec<Queued> = Vec::new();
@@ -112,8 +85,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
     let mut call_occurrences = HashMap::new();
     let mut pending_web_search_ids: HashMap<String, Vec<String>> = HashMap::new();
     let mut unresolved_web_search_indices: HashMap<String, Vec<usize>> = HashMap::new();
-    // Code-mode `exec` calls awaiting their output: the queued call's index
-    // and its script, so the output can split it into the calls it made.
     let mut exec_calls: HashMap<String, (usize, String)> = HashMap::new();
     let typed = typed_prompts(lines);
 
@@ -128,8 +99,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
             .and_then(parse_ts)
             .unwrap_or(fallback_ts);
         let payload = &line.payload;
-        // Function/custom IDs may be reused after a call completes. Scope
-        // mirror suppression to the latest occurrence, not the entire log.
         if line.kind == "response_item"
             && matches!(
                 payload.get("type").and_then(Value::as_str),
@@ -187,8 +156,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "exec_command_end" => {
-                        // A result without a call_id cannot pair with its
-                        // call.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -208,8 +175,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "web_search_end" => {
-                        // A result without a call_id cannot pair with its
-                        // call.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -241,8 +206,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                             ));
                         }
                     }
-                    // Remaining display events mirror response_item data or
-                    // carry no conversational content.
                     _ => {}
                 }
             }
@@ -251,22 +214,17 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                 match ptype {
                     "message" => {
                         let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
-                        // A message without content carries no turn.
                         if let Some(content) = payload.get("content") {
                             match role {
-                                // Setup preludes (<environment_context> etc.)
-                                // are harness scaffolding, not conversation.
                                 "user" if is_setup_message(content) && !typed.contains(&index) => {}
                                 "user" => {
                                     let blocks = parse_content_blocks(content);
-                                    // An empty parse carries no turn.
                                     if !blocks.is_empty() {
                                         queued.push(plain(Role::User, blocks, ts, None));
                                     }
                                 }
                                 "assistant" => {
                                     let blocks = parse_content_blocks(content);
-                                    // An empty parse carries no turn.
                                     if !blocks.is_empty() {
                                         queued.push(plain(
                                             Role::Assistant,
@@ -280,15 +238,11 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                         }
                                     }
                                 }
-                                // Other roles (system/developer) are not
-                                // conversational turns.
                                 _ => {}
                             }
                         }
                     }
                     "reasoning" => {
-                        // A reasoning item without summary text renders
-                        // nothing.
                         if let Some(thinking) = parse_reasoning_summary(payload) {
                             queued.push(plain(
                                 Role::Assistant,
@@ -303,8 +257,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "function_call" => {
-                        // A call without a call_id cannot pair with its
-                        // result.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -329,8 +281,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "function_call_output" => {
-                        // A result without a call_id cannot pair with its
-                        // call.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -351,8 +301,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "custom_tool_call" => {
-                        // A call without a call_id cannot pair with its
-                        // result.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -364,8 +312,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 .unwrap_or("custom_tool")
                                 .to_string();
                             let raw_input = match payload.get("input") {
-                                // JavaScript and the patch grammar are source
-                                // text, not JSON.
                                 Some(Value::String(raw))
                                     if matches!(raw_name.as_str(), "exec" | "apply_patch") =>
                                 {
@@ -391,8 +337,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                         }
                     }
                     "custom_tool_call_output" => {
-                        // A result without a call_id cannot pair with its
-                        // call.
                         if let Some(call_id) = payload
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -416,10 +360,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 queued.push(result);
                                 continue;
                             }
-                            // Code mode (`exec`) writes the output as an
-                            // array of `input_text` content items rather
-                            // than a string; reading only strings dropped
-                            // the whole result.
                             let (content, is_error) = match payload.get("output") {
                                 Some(Value::String(raw)) => parse_custom_tool_output(raw),
                                 Some(Value::Array(items)) => parse_content_items_output(items),
@@ -463,16 +403,13 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
                                 .push(queued.len() - 1);
                         }
                     }
-                    // Other protocol items have no Common representation.
                     _ => {}
                 }
             }
-            // Other envelope kinds carry no conversational content.
             _ => {}
         }
     }
 
-    // Drop a fallback only when this call occurrence has a canonical result.
     queued
         .into_iter()
         .filter(|q| {
@@ -492,8 +429,6 @@ fn lines_to_messages(lines: &[Line], fallback_ts: DateTime<Utc>) -> Vec<Message>
         .collect()
 }
 
-/// The canonical calls and results of one split `exec` call. A lone nested
-/// call keeps the `exec` call's id; several get `<id>_<n>`.
 fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Block>, Vec<Block>) {
     let many = decoded.len() > 1;
     decoded
@@ -513,8 +448,6 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
             let (content, is_error) = match call.outcome {
                 codex_exec::Outcome::Exited { code: 0, output }
                 | codex_exec::Outcome::Text(output) => (output, false),
-                // Claude's convention, which Common follows: a failed
-                // command's result leads with its exit code.
                 codex_exec::Outcome::Exited { code, output } => {
                     (format!("Exit code {code}\n{output}"), true)
                 }
@@ -537,12 +470,6 @@ fn split_exec_call(call_id: &str, decoded: Vec<codex_exec::Decoded>) -> (Vec<Blo
 
 const APPROVAL_REFUSAL: &str = "This command requires approval";
 
-/// The reason a code-mode script failed, without the wrappers Codex puts
-/// around it: `Script error:\n`, and for a command it did not start,
-/// `exec_command failed: CreateProcess { message: "Rejected(\"…\")" }`
-/// (two levels of Rust debug quoting). A command its policy refused
-/// (`` `cmd` rejected: reason ``) never ran: canonically, that is the
-/// refusal Claude Code reports for a command it was not allowed to run.
 fn failure_reason(error: &str) -> String {
     let error = error.strip_prefix("Script error:\n").unwrap_or(error);
     let rejected = error
@@ -559,7 +486,6 @@ fn failure_reason(error: &str) -> String {
     }
 }
 
-/// The text of a Rust `{:?}`-quoted string, or `None` if `quoted` is not one.
 fn debug_unquote(quoted: &str) -> Option<String> {
     let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
@@ -636,12 +562,6 @@ fn tool_result(
     }
 }
 
-// ── codec: from_common ─────────────────────────────────────────────────
-
-/// Render a canonical conversation as a Codex 0.17x rollout: one turn
-/// (`task_started`, `turn_context`, …, `task_complete`) per user prompt, and
-/// every tool call as the code-mode `exec` call Codex itself makes, its
-/// result as the list output `exec` returns (see [`codex_exec`]).
 fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
     let mut writer = Writer {
         meta,
@@ -657,7 +577,6 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
     for (i, (msg, is_final)) in messages.iter().zip(finals).enumerate() {
         if is_prompt(msg) || writer.turn.is_none() {
             writer.end_turn(&msg.timestamp);
-            // The reader gives a turn's model to its last reply.
             let model = messages[i..]
                 .iter()
                 .enumerate()
@@ -674,8 +593,6 @@ fn messages_to_lines(meta: &Meta, messages: &[Message]) -> Vec<Line> {
     writer.lines
 }
 
-/// The messages without what Codex never records: a call on a user turn (a
-/// slash command the user ran) and a result there that answers no model call.
 fn without_user_calls(messages: &[Message]) -> Vec<Message> {
     let model_calls: HashSet<&str> = messages
         .iter()
@@ -706,8 +623,6 @@ fn is_prompt(msg: &Message) -> bool {
             .any(|b| !matches!(b, Block::ToolResult { .. }))
 }
 
-/// Whether each message's text is the turn's final answer: an assistant
-/// message with no tool call after it before the next prompt.
 fn final_answers(messages: &[Message]) -> Vec<bool> {
     let mut out = vec![false; messages.len()];
     let mut tool_after = false;
@@ -734,37 +649,26 @@ fn final_answers(messages: &[Message]) -> Vec<bool> {
 struct Writer<'a> {
     meta: &'a Meta,
     lines: Vec<Line>,
-    /// Calls awaiting their result, by canonical tool id.
     calls: HashMap<String, Pending>,
     turn: Option<String>,
     turns: usize,
     last_agent_message: Option<String>,
 }
 
-/// An `exec` call written, waiting for the result to render.
 struct Pending {
     call_id: String,
     kind: Nested,
-    /// The shell command an `exec_command` call runs.
     cmd: Option<String>,
     at: DateTime<Utc>,
 }
 
-/// How a nested call's result renders in the `exec` output.
 #[derive(Clone, Copy)]
 enum Nested {
-    /// `exec_command`: an exit-code chunk.
     Shell,
-    /// `exec_command` running `nl -ba`: Claude's `N\tline` re-numbered.
     Read { limit: Option<u64> },
-    /// `exec_command` running `rg`: Claude's `Found N files` header, which
-    /// only a Grep file list has, dropped.
     Search { file_list: bool },
-    /// `apply_patch`: `{}` on success.
     Patch,
-    /// Any other nested tool: its text.
     Plain,
-    /// An `exec` script kept whole: its own output items.
     Script,
 }
 
@@ -780,11 +684,6 @@ impl Writer<'_> {
         self.lines.push(meta_line(ts, kind, payload));
     }
 
-    /// `session_meta`. Codex requires `model_provider` to name a real
-    /// provider, or resume fails with an empty "Model provider not found";
-    /// `base_instructions` may be null (Codex substitutes its own). The
-    /// account-bound keys native rollouts carry (`creator_*`,
-    /// `account_scoped`) are not written: they are not ours to claim.
     fn session_meta(&mut self) {
         let meta = self.meta;
         let cwd = meta.cwd.clone().unwrap_or_default();
@@ -906,8 +805,6 @@ impl Writer<'_> {
         }
     }
 
-    /// Codex's TUI redraws a resumed session from the events it logs beside
-    /// each message item, in its order.
     fn flush(&mut self, msg: &Message, content: &mut Vec<Value>, is_final: bool) {
         if content.is_empty() {
             return;
@@ -975,7 +872,6 @@ impl Writer<'_> {
     fn call(&mut self, ts: &DateTime<Utc>, id: &str, tool: &Tool) {
         let call_id = self.call_id(id);
         let Some((name, args, kind)) = nested_call(tool) else {
-            // A command on an assistant turn, which no reader produces.
             let (name, input) = tool.to_canonical();
             self.push(
                 ts,
@@ -1046,8 +942,6 @@ impl Writer<'_> {
         );
     }
 
-    /// Codex's call id shape, `call_<32 hex>`; a foreign id maps to one
-    /// derived from it, so the same session converts to the same ids.
     fn call_id(&self, id: &str) -> String {
         let native = id.strip_prefix("call_").is_some_and(|hex| {
             hex.len() == 32 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
@@ -1068,8 +962,6 @@ fn text_item(role: Role, text: &str) -> Value {
     json!({ "type": kind, "text": text })
 }
 
-/// The nested tool a canonical call is made with in code mode, its
-/// argument, and how its result renders. `None` for a user's slash command.
 fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
     let shell = |cmd: String, kind| Some(("exec_command".to_string(), json!({ "cmd": cmd }), kind));
     let patch = |patch: String| {
@@ -1084,8 +976,6 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
         Tool::Bash {
             command, workdir, ..
         } => {
-            // `exec_command` takes `cmd`/`workdir`; Bash's timeout,
-            // description and background flag have no slot there.
             let mut args = Map::new();
             args.insert("cmd".into(), Value::String(command.clone()));
             if let Some(dir) = workdir {
@@ -1124,8 +1014,6 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
                 Some(text) => text.to_string(),
                 None => match input {
                     Value::String(text) => text.clone(),
-                    // Even a malformed historical call must satisfy Codex's
-                    // string input type. The reader decodes JSON strings.
                     other => other.to_string(),
                 },
             }),
@@ -1147,9 +1035,6 @@ fn nested_call(tool: &Tool) -> Option<(String, Value, Nested)> {
     }
 }
 
-/// A foreign tool's name as a property of the script's `tools` object:
-/// [`openai_tool_name`] keeps `-` and leading digits, which `tools.<name>`
-/// cannot spell.
 fn script_tool_name(name: &str) -> String {
     let name = openai_tool_name(name).replace('-', "_");
     if name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1159,8 +1044,6 @@ fn script_tool_name(name: &str) -> String {
     }
 }
 
-/// `nl -ba` prints a file the way Claude's Read shows it: every line
-/// numbered.
 fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
     let path = super::shell_path(path);
     match (offset, limit) {
@@ -1191,7 +1074,6 @@ fn glob_command(input: &Value) -> Option<String> {
     })
 }
 
-/// Claude's Grep is ripgrep underneath: its arguments are rg's flags.
 fn grep_command(input: &Value) -> Option<String> {
     let obj = input.as_object()?;
     let mut cmd = vec!["rg".to_string()];
@@ -1220,7 +1102,6 @@ fn grep_command(input: &Value) -> Option<String> {
         }
     }
     let pattern = obj.get("pattern")?.as_str()?;
-    // rg would read a leading `-` as an option.
     if pattern.starts_with('-') {
         cmd.push("-e".into());
     }
@@ -1235,7 +1116,6 @@ fn grep_command(input: &Value) -> Option<String> {
     })
 }
 
-/// The `exec` output list for one nested call's result.
 fn exec_output(
     kind: Nested,
     cmd: Option<&str>,
@@ -1248,8 +1128,6 @@ fn exec_output(
     match kind {
         Nested::Script => match output {
             ToolOutput::Json(Value::Array(items)) => items.clone(),
-            // The reader joined the status header to the output; Codex reads
-            // a failure from the header standing alone as the first item.
             _ => match script_header_end(&text) {
                 Some(end) if end < text.len() => vec![
                     codex_exec::text_item(&text[..end]),
@@ -1261,8 +1139,6 @@ fn exec_output(
         Nested::Shell | Nested::Read { .. } | Nested::Search { .. } => {
             let (code, out) = exit_and_output(&text, is_error);
             match code {
-                // A failure with no exit code never ran: the script raised,
-                // for a refused command in Codex's own refusal shape.
                 None => vec![
                     codex_exec::header(true, wall),
                     codex_exec::text_item(&format!(
@@ -1307,8 +1183,6 @@ fn exec_output(
     }
 }
 
-/// How Codex reports a command it refused to start: the reason inside two
-/// levels of Rust debug quoting, after the command as `bash -lc` ran it.
 fn refusal(cmd: &str, reason: &str) -> String {
     let quoted = format!("'{}'", cmd.replace('\'', "'\"'\"'"));
     let rejected = format!(
@@ -1318,9 +1192,6 @@ fn refusal(cmd: &str, reason: &str) -> String {
     format!("exec_command failed: CreateProcess {{ message: {rejected:?} }}")
 }
 
-/// The exit code and output of a canonical shell result: Claude's
-/// `Exit code N\n` lead on a failure, 0 on success, and none for a failure
-/// that carries no code (the command was refused or never ran).
 fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
     if !is_error {
         return (Some(0), text.to_string());
@@ -1331,10 +1202,6 @@ fn exit_and_output(text: &str, is_error: bool) -> (Option<i64>, String) {
     }
 }
 
-/// Claude's Read text (`N\tline`) as `nl -ba` prints it. The empty line
-/// Claude numbers after a file's last newline is not a line to `nl`; a page
-/// that filled its limit ended before the file did, so its blank last line is
-/// real.
 fn numbered_lines(text: &str, limit: Option<u64>) -> Option<String> {
     let mut lines: Vec<(u64, &str)> = text
         .split('\n')
@@ -1353,8 +1220,6 @@ fn numbered_lines(text: &str, limit: Option<u64>) -> Option<String> {
     }))
 }
 
-/// Claude's Grep/Glob text as rg prints it: no `Found N files` lead, and
-/// nothing at all for no match.
 fn search_output(text: &str, file_list: bool) -> String {
     if matches!(text.trim(), "No files found" | "No matches found") {
         return String::new();
@@ -1379,9 +1244,6 @@ fn search_output(text: &str, file_list: bool) -> String {
     }
 }
 
-/// The `*** Update File` envelope the inbound parser folds back into Edit
-/// (one hunk) or keeps as `ApplyPatch` (several). `replace_all` has no
-/// envelope equivalent; each hunk applies once.
 fn apply_patch_update(file_path: &str, hunks: &[(&str, &str)]) -> String {
     let mut patch = vec![
         "*** Begin Patch".to_string(),
@@ -1396,7 +1258,6 @@ fn apply_patch_update(file_path: &str, hunks: &[(&str, &str)]) -> String {
     patch.join("\n")
 }
 
-/// Rebuild the `*** Add File` envelope the inbound parser folds into `Write`.
 fn apply_patch_add(file_path: &str, content: &str) -> String {
     let mut patch = vec![
         "*** Begin Patch".to_string(),
@@ -1407,9 +1268,6 @@ fn apply_patch_add(file_path: &str, content: &str) -> String {
     patch.join("\n")
 }
 
-/// The `OpenAI` API validates replayed function-call names with `[A-Za-z0-9_-]+`.
-/// Foreign harnesses permit broader names, so replace unsupported characters
-/// at the Codex boundary and give an empty historical name a stable fallback.
 fn openai_tool_name(name: &str) -> String {
     let safe: String = name
         .chars()
@@ -1445,17 +1303,9 @@ fn meta_line_str(ts: &str, kind: &str, payload: Value) -> Line {
     }
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes Codex rollouts under a sessions root (default
-/// `~/.codex/sessions`).
 #[derive(Debug, Clone)]
 pub struct CodexStore {
     pub sessions_dir: PathBuf,
-    /// Codex's own `/archive` (TUI) and `codex archive`/`codex unarchive`
-    /// (CLI) move a rollout out of the dated `sessions_dir` tree into this
-    /// flat sibling directory, `archived_sessions`. `None` when unknown, as
-    /// for a `sessions_dir` built by hand that isn't under a Codex home.
     pub archived_sessions_dir: Option<PathBuf>,
 }
 
@@ -1467,18 +1317,12 @@ impl CodexStore {
         }
     }
 
-    /// Also discover and delete rollouts Codex has archived into `dir`.
-    /// New sessions are always written to `sessions_dir`.
     #[must_use]
     pub fn with_archived_sessions_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.archived_sessions_dir = Some(dir.into());
         self
     }
 
-    /// The default sessions root: `$CODEX_HOME/sessions` when set (Codex
-    /// honors that override before its home lookup), else `~/.codex/sessions`.
-    /// `archived_sessions_dir` is set to the matching sibling
-    /// `archived_sessions` directory.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("CODEX_HOME")
@@ -1501,21 +1345,12 @@ impl Store for CodexStore {
         if self.sessions_dir.is_dir() {
             collect_rollouts(&self.sessions_dir, &mut files);
         }
-        // A missing sessions root or archived directory means no sessions
-        // there, not an error; `files` is simply left short.
         if let Some(archived) = self.archived_sessions_dir.as_deref()
             && archived.is_dir()
         {
             collect_rollouts(archived, &mut files);
         }
         Ok(super::filter_map_parallel(&files, |path| {
-            // A rollout that fails to read, or lacks a session_meta with
-            // an id, is not a resumable session. Only session_meta lines
-            // are parsed — message payloads are skipped whole — and the
-            // read stops at the first session_meta carrying the id, which
-            // is line one of a well-formed rollout. Reading the rest would
-            // mean pulling every byte of every rollout on the machine
-            // through a JSON probe to learn nothing more.
             let has_id = |l: &Line| l.payload.get("id").and_then(Value::as_str).is_some();
             let rollout = open_rollout(path).ok()?;
             let mut first: Option<Line> = None;
@@ -1576,10 +1411,6 @@ impl Store for CodexStore {
         })
     }
 
-    /// Removes a Codex rollout log. Guarded on shape and containment:
-    /// the reference must be a `.jsonl` or `.jsonl.zst` file resolving within
-    /// `sessions_dir` or the configured `archived_sessions_dir`. Neither root
-    /// itself is deletable.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if reference.extension().is_none_or(|ext| ext != "jsonl") && !is_compressed(reference) {
             return Err(Error::Malformed {
@@ -1588,9 +1419,6 @@ impl Store for CodexStore {
             });
         }
         let canon = reference.canonicalize()?;
-        // Either directory can be absent, including the active tree when
-        // every session has been archived. Only an existing, resolved root
-        // can authorize deletion; symlink escapes fail this same check.
         let contained = std::iter::once(&self.sessions_dir)
             .chain(self.archived_sessions_dir.iter())
             .any(|root| {
@@ -1617,9 +1445,6 @@ impl Store for CodexStore {
     }
 }
 
-/// The `type` tag alone — the cheapest classification of a line. `kind` is
-/// required, as on [`Line`], so a line the full parse would skip fails the
-/// probe too.
 #[derive(Deserialize)]
 struct KindProbe {
     #[serde(rename = "type")]
@@ -1641,7 +1466,6 @@ fn meta_from_lines(lines: &[Line]) -> Meta {
         model: None,
         lineage: None,
     };
-    // Only the first session_meta names the session.
     if let Some(p) = lines
         .iter()
         .find(|l| l.kind == "session_meta")
@@ -1679,21 +1503,6 @@ fn meta_from_lines(lines: &[Line]) -> Meta {
     meta
 }
 
-/// Codex's `session_meta.payload` names its parent two ways, per
-/// `codex-rs/protocol.rs`'s `SessionMeta`/`SubAgentSource`:
-///
-/// - `source.subagent` present → this thread was spawned. The parent lives
-///   in `source.subagent.thread_spawn.parent_thread_id` when that shape is
-///   present; the guardian-review shape (`source.subagent.other == "guardian"`,
-///   often paired with `thread_source == "guardian_review"`) and any other
-///   subagent shape instead carry it in the top-level `parent_thread_id`.
-/// - No `source.subagent`, but a top-level `parent_thread_id` → also a spawn
-///   (reserved for a shape this file hasn't seen yet on this machine).
-/// - Otherwise, `forked_from_id` → a fork (`/fork`, resume-from-point).
-///
-/// Spawn wins when both `source.subagent` and `forked_from_id` are present:
-/// a subagent thread forked from the parent's history at spawn time carries
-/// both, and the relationship that matters is that it was spawned.
 fn lineage_from_session_meta(payload: &Value) -> Option<Lineage> {
     let top_level_parent = || {
         payload
@@ -1729,13 +1538,9 @@ fn lineage_from_session_meta(payload: &Value) -> Option<Lineage> {
 }
 
 fn collect_rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
-    // An unreadable directory contributes no rollouts.
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            // `file_type` doesn't follow symlinks: a link pointing back at an
-            // ancestor would otherwise recurse forever. Symlinked directories
-            // are skipped; symlinked rollout files still list.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 collect_rollouts(&path, out);
             } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -1753,8 +1558,6 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-/// Whether `path` names a rollout Codex has compressed: `….jsonl.zst`, per
-/// upstream `codex-rs/rollout/src/compression.rs`.
 fn is_compressed(path: &Path) -> bool {
     has_extension(path, "zst")
         && path
@@ -1762,16 +1565,10 @@ fn is_compressed(path: &Path) -> bool {
             .is_some_and(|stem| has_extension(Path::new(stem), "jsonl"))
 }
 
-/// Whether discovery lists a compressed rollout. Codex reads the plain file
-/// when both forms are on disk, which they are for a moment while it
-/// compresses or expands one, so only that one lists and the session doesn't
-/// appear twice. Without the feature nothing could read it, so it isn't a
-/// session.
 fn lists_compressed(path: &Path) -> bool {
     cfg!(feature = "codex_zstd") && is_compressed(path) && !path.with_extension("").exists()
 }
 
-/// A rollout's lines, decoded as they're read when Codex has compressed it.
 fn open_rollout(path: &Path) -> io::Result<Box<dyn BufRead>> {
     let file = fs::File::open(path)?;
     if is_compressed(path) {
@@ -1796,7 +1593,6 @@ fn decoded(_: fs::File) -> io::Result<Box<dyn BufRead>> {
     ))
 }
 
-/// A whole rollout as text.
 fn read_rollout(path: &Path) -> io::Result<String> {
     if !is_compressed(path) {
         return fs::read_to_string(path);
@@ -1806,7 +1602,6 @@ fn read_rollout(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-/// The id a rollout's file name carries, in either form.
 fn file_id(path: &Path) -> String {
     if is_compressed(path) {
         jsonl::file_id(&path.with_extension(""))
@@ -1814,8 +1609,6 @@ fn file_id(path: &Path) -> String {
         jsonl::file_id(path)
     }
 }
-
-// ── tool normalization (codex native → canonical) ──────────────────────
 
 fn normalize_function_tool(name: &str, input: Value) -> (String, Value) {
     match name {
@@ -1855,7 +1648,6 @@ fn normalize_shell_tool_input(input: Value) -> (String, Value) {
                 ("Bash".to_string(), Value::Object(normalized))
             }
         }
-        // A non-object input has no fields to normalize; pass it through.
         other => ("Bash".to_string(), other),
     }
 }
@@ -1870,7 +1662,6 @@ fn command_value_to_display(value: &Value) -> Option<String> {
                     Value::String(t) => Some(t.clone()),
                     Value::Number(n) => Some(n.to_string()),
                     Value::Bool(b) => Some(b.to_string()),
-                    // Nulls and nested containers have no argv rendering.
                     Value::Null | Value::Array(_) | Value::Object(_) => None,
                 })
                 .collect();
@@ -1885,18 +1676,12 @@ fn command_value_to_display(value: &Value) -> Option<String> {
                 Some(strings.join(" "))
             }
         }
-        // Nulls, scalars, and objects are not command encodings.
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
     }
 }
 
-/// A patch that adds one file as `Write`, one that changes one file by one
-/// hunk as `Edit` (an insert-only hunk with an empty `old_string`). Anything
-/// else, a hunk placed by a named `@@` anchor included, stays `ApplyPatch`
-/// with the paths it touches.
 fn normalize_apply_patch_input(input: Value) -> (String, Value) {
     use crate::common::PatchFile;
-    // A non-string input is not a patch envelope; pass it through.
     let Value::String(patch) = input else {
         return ("ApplyPatch".to_string(), input);
     };
@@ -1938,10 +1723,7 @@ fn apply_patch_file_paths(patch: &str) -> Vec<String> {
         .collect()
 }
 
-// ── payload parsing ────────────────────────────────────────────────────
-
 fn parse_content_blocks(content: &Value) -> Vec<Block> {
-    // Non-array content has no blocks.
     content
         .as_array()
         .into_iter()
@@ -1955,7 +1737,6 @@ fn parse_content_blocks(content: &Value) -> Vec<Block> {
                 let url = entry.get("image_url")?.as_str()?;
                 parse_data_url_image(url).map(|source| Block::Image { source })
             }
-            // Other content kinds have no Common representation.
             _ => None,
         })
         .collect()
@@ -1974,9 +1755,6 @@ fn parse_data_url_image(image_url: &str) -> Option<ImageSource> {
     })
 }
 
-/// The lines holding a user message that Codex also records as typed, by an
-/// event right after it (`user_message`, or a `UserMessage` item since
-/// 0.17x). Text Codex injects itself, such as `AGENTS.md`, has none.
 fn typed_prompts(lines: &[Line]) -> HashSet<usize> {
     let mut out = HashSet::new();
     let mut last = None;
@@ -2019,7 +1797,6 @@ fn typed_text(line: &Line) -> Option<String> {
     }
 }
 
-/// The text items of a message's content, joined as Codex joins them.
 fn message_text(content: &Value) -> Option<String> {
     let texts: Vec<&str> = content
         .as_array()?
@@ -2030,8 +1807,6 @@ fn message_text(content: &Value) -> Option<String> {
 }
 
 fn is_setup_message(content: &Value) -> bool {
-    // A setup message is a non-empty block array in which every block is a
-    // text block whose text is setup scaffolding.
     content.as_array().is_some_and(|arr| {
         !arr.is_empty()
             && arr.iter().all(|entry| {
@@ -2046,8 +1821,6 @@ fn is_setup_message(content: &Value) -> bool {
     })
 }
 
-/// `# AGENTS.md instructions[ for <dir>]\n\n<INSTRUCTIONS>\n…</INSTRUCTIONS>`,
-/// the whole message, so a prompt that only quotes the heading stays.
 fn is_agents_md(text: &str) -> bool {
     text.split_once('\n').is_some_and(|(first, rest)| {
         (first == "# AGENTS.md instructions" || first.starts_with("# AGENTS.md instructions for "))
@@ -2058,7 +1831,6 @@ fn is_agents_md(text: &str) -> bool {
 
 fn is_setup_text(text: &str) -> bool {
     let t = text.trim_start();
-    // Codex injects the project's AGENTS.md as a user message of its own.
     is_agents_md(t)
         || t.starts_with("<environment_context>")
         || t.starts_with("<permissions instructions>")
@@ -2093,7 +1865,6 @@ fn parse_last_token_usage(payload: &Value) -> Option<Usage> {
 }
 
 fn format_exec_output(payload: &Value) -> String {
-    // aggregated_output already interleaves both streams.
     if let Some(output) = payload.get("aggregated_output").and_then(Value::as_str) {
         output.to_string()
     } else {
@@ -2114,21 +1885,6 @@ fn format_exec_output(payload: &Value) -> String {
     }
 }
 
-/// A tool output written as a list of content items (`input_text`,
-/// `output_text`, `input_image`, ...). All-text lists collapse to their text,
-/// one item per line; anything else is kept verbatim as JSON so no part of the
-/// result is lost.
-/// Read a content-item list output together with its error bit.
-///
-/// Codex keeps a call's `success` flag as internal metadata and never writes
-/// it to the rollout: a content-item list serializes as the bare array. The
-/// only on-disk failure signal is the status header code mode inserts as the
-/// first item, `"{status}\nWall time ...\nOutput:\n"`, where `status` is
-/// `Script failed` exactly when the script raised (`error_text` is set, so
-/// `success` is false). `Script completed`, `Script terminated`, and
-/// `Script running with cell ID ...` all carry `success: true`. Lists without
-/// that header (MCP results, images) have no error signal and stay
-/// non-errors, as string `function_call_output`s do.
 fn parse_content_items_output(items: &[Value]) -> (ToolOutput, bool) {
     let is_error = items.first().is_some_and(|first| {
         first.get("type").and_then(Value::as_str) == Some("input_text")
@@ -2140,8 +1896,6 @@ fn parse_content_items_output(items: &[Value]) -> (ToolOutput, bool) {
     (content_items_output(items), is_error)
 }
 
-/// Where a leading `Script completed|failed\nWall time …\nOutput:\n`
-/// status header ends in `text`.
 fn script_header_end(text: &str) -> Option<usize> {
     if !text.starts_with("Script completed\n") && !text.starts_with("Script failed\n") {
         return None;
@@ -2150,9 +1904,6 @@ fn script_header_end(text: &str) -> Option<usize> {
     (text[..end].lines().count() == 3).then_some(end)
 }
 
-/// `Script failed\nWall time <timing> seconds[ (...)]\nOutput:\n`, the
-/// whole item and nothing else, so script output that merely starts with
-/// those words is not mistaken for the header.
 fn is_failed_script_header(text: &str) -> bool {
     text.strip_prefix("Script failed\nWall time ")
         .and_then(|rest| rest.strip_suffix("\nOutput:\n"))
@@ -2282,15 +2033,12 @@ mod lineage_tests {
     use crate::common::Relation;
     use serde_json::json;
 
-    /// A plain session carries neither field: no lineage.
     #[test]
     fn no_field_means_no_lineage() {
         let payload = json!({"id": "s1"});
         assert!(lineage_from_session_meta(&payload).is_none());
     }
 
-    /// `thread_spawn`'s nested `parent_thread_id` names the parent of a
-    /// spawned subagent thread.
     #[test]
     fn thread_spawn_is_a_spawn() {
         let payload = json!({
@@ -2301,8 +2049,6 @@ mod lineage_tests {
         assert_eq!(lineage.relation, Relation::Spawn);
     }
 
-    /// The guardian-review subagent shape carries its parent at the
-    /// top level, not under `thread_spawn`.
     #[test]
     fn guardian_review_subagent_is_a_spawn_via_top_level_parent() {
         let payload = json!({
@@ -2315,8 +2061,6 @@ mod lineage_tests {
         assert_eq!(lineage.relation, Relation::Spawn);
     }
 
-    /// Any other `source.subagent` shape still falls back to the top-level
-    /// `parent_thread_id` — the subagent signal alone means spawn.
     #[test]
     fn unrecognized_subagent_shape_still_falls_back_to_top_level_parent() {
         let payload = json!({
@@ -2328,8 +2072,6 @@ mod lineage_tests {
         assert_eq!(lineage.relation, Relation::Spawn);
     }
 
-    /// A top-level `parent_thread_id` with no `source.subagent` at all is
-    /// still a spawn (the design reserves this for a shape not yet seen).
     #[test]
     fn top_level_parent_without_subagent_is_a_spawn() {
         let payload = json!({"parent_thread_id": "parent-4"});
@@ -2338,7 +2080,6 @@ mod lineage_tests {
         assert_eq!(lineage.relation, Relation::Spawn);
     }
 
-    /// No subagent signal, but `forked_from_id`: a fork.
     #[test]
     fn forked_from_id_alone_is_a_fork() {
         let payload = json!({"forked_from_id": "parent-5"});
@@ -2347,8 +2088,6 @@ mod lineage_tests {
         assert_eq!(lineage.relation, Relation::Fork);
     }
 
-    /// A subagent thread spawned from the parent's history carries both
-    /// `source.subagent` and `forked_from_id`; spawn wins.
     #[test]
     fn spawn_wins_over_fork_when_both_present() {
         let payload = json!({

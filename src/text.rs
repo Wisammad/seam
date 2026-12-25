@@ -1,26 +1,9 @@
-//! A compact, one-way text projection of the canonical transcript model.
-//!
-//! [`to_text`] is intended for LLM context, not archival or round trips. It
-//! preserves conversational content and compact tool data while discarding
-//! replay-only data: message timestamps, usage, stop reasons, reasoning
-//! signatures/encrypted payloads, and inline image bytes.
-//!
-//! [`to_text_fragment`] renders a [`Span`] of the body in the same format,
-//! with a `── #N ──` rule numbering each message by its 1-based position in
-//! the full session — the same ordinals fragment refs (`<id>#5-12`) use, so
-//! what a reader sees is what they can reference.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::common::{Block, Message, Meta, Role, ToolOutput};
 use crate::{Common, Span, Transcript};
 
-/// Render a canonical transcript as compact, LLM-oriented text.
-///
-/// The format uses short bracketed labels instead of repeating the canonical
-/// JSON schema. Tool-call ids are remapped to session-local integers so tool
-/// results remain paired without carrying provider-generated identifiers.
 #[must_use]
 pub fn to_text(transcript: &Transcript<Common>) -> String {
     let mut out = String::new();
@@ -35,10 +18,6 @@ pub fn to_text(transcript: &Transcript<Common>) -> String {
     out
 }
 
-/// Render `span` of the transcript in [`to_text`]'s format, a `── #N ──`
-/// rule before each message carrying its 1-based ordinal in the full body.
-/// Partial spans add `fragment=`/`of=` header fields naming the slice.
-/// `None` when `span` is out of bounds, mirroring [`Transcript::fragment`].
 #[must_use]
 pub fn to_text_fragment(transcript: &Transcript<Common>, span: &Span) -> Option<String> {
     transcript.fragment(span).map(|messages| {
@@ -53,8 +32,6 @@ pub fn to_text_fragment(transcript: &Transcript<Common>, span: &Span) -> Option<
         let mut tool_ids = HashMap::<&str, usize>::new();
         let mut next_tool_id = 1;
         for (offset, message) in messages.iter().enumerate() {
-            // No trailing newline: `section` supplies the separator, keeping
-            // the rule flush against the first label under it.
             let _ = write!(out, "\n── #{} ──", span.0.start + offset + 1);
             blocks(&mut out, &mut tool_ids, &mut next_tool_id, message);
         }
@@ -62,7 +39,6 @@ pub fn to_text_fragment(transcript: &Transcript<Common>, span: &Span) -> Option<
     })
 }
 
-/// Human-facing `#a-b` (`#a` for a single message) for a resolved span.
 fn format_span(span: &Span) -> String {
     match span.0.len() {
         1 => format!("#{}", span.0.start + 1),
@@ -80,8 +56,6 @@ fn header(out: &mut String, meta: &Meta) {
     optional_field(out, "model", meta.model.as_deref());
 }
 
-/// Render one message's blocks. The tool-id map is threaded across calls so
-/// `[tool N …]`/`[result N]` stay paired over the whole render.
 fn blocks<'a>(
     out: &mut String,
     tool_ids: &mut HashMap<&'a str, usize>,
@@ -101,8 +75,6 @@ fn blocks<'a>(
             Block::ToolUse { id, tool } => {
                 let short_id = short_tool_id(tool_ids, next_tool_id, id);
                 let (name, input) = tool.to_canonical();
-                // A tool invoked with no arguments — a bare slash command,
-                // say — renders as its label alone rather than a stray `{}`.
                 let body = match &input {
                     serde_json::Value::Null => String::new(),
                     serde_json::Value::Object(map) if map.is_empty() => String::new(),

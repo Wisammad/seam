@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! `ChatGPT`'s live detail-response codec. HTTP behavior is covered by the
-//! harness module's mock server; these tests cover public conversion bounds.
-
 use seam_lib::common::{Block, Role, Tool};
 use seam_lib::harness::chatgpt;
 use seam_lib::{Codec, HarnessId, TextCodec, Transcript};

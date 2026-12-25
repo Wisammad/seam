@@ -1,12 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Copies of one session id (Claude Code writes a second copy under another
-//! project folder when a session is resumed from another cwd) must resolve to
-//! the most recently modified copy, whichever order the file system walks the
-//! project folders in. Runs the real `seam` binary against a synthetic
-//! Claude Code store in a temp dir; every other store is pointed at an empty
-//! temp dir so no real history is read.
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -21,9 +14,6 @@ fn line(id: &str, n: usize, text: &str) -> String {
     )
 }
 
-/// Write a copy of session `id` into project folder `dir` with `messages`
-/// lines and a file mtime `mtime` seconds after a fixed epoch. The last message of
-/// a copy names the copy, so output shows which one was loaded.
 fn write_copy(projects: &Path, dir: &str, id: &str, messages: usize, tag: &str, mtime: u64) {
     let folder = projects.join(dir);
     fs::create_dir_all(&folder).unwrap();
@@ -93,8 +83,6 @@ impl Env {
     }
 }
 
-/// Four copies whose mtime order is unrelated to their folder names or
-/// creation order, so neither can pick the newest by accident.
 fn four_copies(env: &Env) {
     let p = env.projects();
     write_copy(&p, "m-dir", ID, 4, "COPY-OLDEST", 10);

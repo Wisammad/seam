@@ -1,13 +1,3 @@
-//! Claude Code: `~/.claude/projects/<encoded-cwd>/<session>.jsonl`.
-//!
-//! Claude's on-disk payload is already the Anthropic Messages shape, so the
-//! codec is close to the identity — it is the reference every other harness
-//! normalizes toward. Each line is one [`Record`]; user/assistant lines carry
-//! an [`ApiMessage`] whose `content` is a string or an array of Anthropic
-//! blocks. Non-message lines (summaries, titles, snapshots) are preserved
-//! verbatim in [`Record::Other`] so native ↔ disk stays lossless even though
-//! the codec ignores them.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +15,6 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Claude Code harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaudeCode;
 
@@ -34,10 +23,6 @@ impl Harness for ClaudeCode {
     type Body = Vec<Record>;
 }
 
-// ── native records ─────────────────────────────────────────────────────
-
-/// One JSONL line. Known line types are typed; anything else is kept whole in
-/// [`Record::Other`] so the file round-trips without loss.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
     Summary(SummaryLine),
@@ -46,8 +31,6 @@ pub enum Record {
     Other(Value),
 }
 
-/// A `user` or `assistant` line: the per-line envelope plus the wrapped
-/// Anthropic message. Unknown envelope keys collect in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntryLine {
     #[serde(
@@ -67,11 +50,8 @@ pub struct EntryLine {
     pub git_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// Set on every record of a teammate session Claude Code's team feature
-    /// starts: `"session-<first 8 hex of the lead's session id>"`.
     #[serde(rename = "teamName", default, skip_serializing_if = "Option::is_none")]
     pub team_name: Option<String>,
-    /// The teammate's name within its team, alongside `team_name`.
     #[serde(rename = "agentName", default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     pub message: ApiMessage,
@@ -79,7 +59,6 @@ pub struct EntryLine {
     pub extra: Map<String, Value>,
 }
 
-/// A `summary` line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SummaryLine {
     pub summary: String,
@@ -87,8 +66,6 @@ pub struct SummaryLine {
     pub extra: Map<String, Value>,
 }
 
-/// The wrapped Anthropic message. `content` is preserved as raw JSON (string or
-/// block array); the codec is what turns it into typed [`Block`]s.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +81,6 @@ pub struct ApiMessage {
     pub extra: Map<String, Value>,
 }
 
-// Classify by type; malformed known records fall back to Other.
 impl From<Value> for Record {
     fn from(v: Value) -> Self {
         match v.get("type").and_then(Value::as_str) {
@@ -152,8 +128,6 @@ impl<'de> Deserialize<'de> for Record {
     }
 }
 
-// ── codec ──────────────────────────────────────────────────────────────
-
 impl Codec for ClaudeCode {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
         Ok(Transcript::new(
@@ -170,35 +144,22 @@ impl Codec for ClaudeCode {
     }
 }
 
-/// The conversation carried by a sequence of records; `fallback_ts` dates
-/// entries that carry no timestamp of their own. Shared with harnesses that
-/// embed Claude Code's JSONL (Cowork).
 pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>) -> Vec<Message> {
     let mut messages = Vec::with_capacity(records.len());
-    // The uuid of the slash command still awaiting its output, so the
-    // `local_command` line that follows pairs to the right call.
     let mut open_command: Option<&str> = None;
 
     for record in records {
         let (role, entry) = match record {
-            // The file still holds the history a compaction summary condenses
-            // (#100).
             Record::User(e) if is_compact_summary(e) => continue,
             Record::User(e) => (Role::User, e),
             Record::Assistant(e) => (Role::Assistant, e),
-            // Newer CLI versions write the same command envelopes on
-            // `system` lines, which have no message wrapper at all.
             Record::Other(value) => {
                 messages.extend(system_line_message(value, fallback_ts, &mut open_command));
                 continue;
             }
-            // Summaries, titles, snapshots carry no conversational turn.
             Record::Summary(_) => continue,
         };
 
-        // Older CLI versions write them as the whole body of a `user`
-        // line; either way they are the user driving the harness, not
-        // conversation, so they become a command call rather than text.
         let content = match envelope_body(&entry.message.content).and_then(parse_envelope) {
             Some(envelope) => {
                 envelope.into_blocks(&entry.uuid, entry.parent_uuid.as_deref(), &mut open_command)
@@ -206,8 +167,6 @@ pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>
             None => parse_blocks(&entry.message.content),
         };
 
-        // An entry whose blocks parse to nothing carries no turn either —
-        // a dropped caveat and an empty body are alike here.
         if !content.is_empty() {
             messages.push(Message {
                 role,
@@ -227,19 +186,10 @@ pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>
     messages
 }
 
-/// Whether a `user` line is the summary a compaction writes after its
-/// `compact_boundary`. Reading in file order already carries the history it
-/// condenses, which the file keeps before the boundary, so the summary would
-/// repeat it as a user turn.
 fn is_compact_summary(entry: &EntryLine) -> bool {
     entry.extra.get("isCompactSummary") == Some(&Value::Bool(true))
 }
 
-/// The native records for a canonical conversation: one entry line per
-/// message (local-command turns as their envelopes), a linear `parentUuid`
-/// chain, and a leading summary line when `meta.title` is set. `meta.id` is
-/// the `sessionId` stamped on every line (a fresh UUID when empty). Shared
-/// with harnesses that embed Claude Code's JSONL (Cowork).
 pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Record> {
     let lowered = lower_artifact_messages(messages);
     let messages = lowered.as_slice();
@@ -250,13 +200,7 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
     };
     let mut records = Vec::with_capacity(messages.len() + 1);
 
-    // Ids of the commands written so far, so their output lands on a
-    // `local_command` line instead of a stray `tool_result`.
     let mut command_ids = std::collections::HashSet::new();
-    // Every call the transcript makes. A lone result naming none of them
-    // cannot replay as a `tool_result` — the API rejects an id it never
-    // issued — so it takes the `local_command` line too, which preserves
-    // the text and still loads.
     let called: std::collections::HashSet<&str> = messages
         .iter()
         .flat_map(|msg| &msg.content)
@@ -270,9 +214,6 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
     for (i, msg) in messages.iter().enumerate() {
         let uuid = entry_uuid(&session_id, i);
 
-        // Local-command turns go back as the native envelopes, not as
-        // message blocks: `tool_use` on a user turn is not a shape the
-        // Anthropic API accepts, so a resumed session would fail to load.
         if msg.role == Role::User
             && let Some(record) = local_command_record(
                 msg,
@@ -308,9 +249,6 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
             cwd: meta.cwd.clone(),
             git_branch: meta.git_branch.clone(),
             version: meta.cli_version.clone(),
-            // Team membership isn't written back yet (see `Meta::lineage`'s
-            // doc comment): a converted or continued session is never
-            // itself a teammate record.
             team_name: None,
             agent_name: None,
             message: api,
@@ -323,13 +261,6 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
         parent_uuid = Some(uuid);
     }
 
-    // A leading summary gives `claude --resume` a friendly title — but its
-    // `leafUuid` must name a real user/assistant line in this file. Claude
-    // Code resolves a session by walking to the leaf the summaries point
-    // at; a summary whose leafUuid matches nothing leaves it with no leaf
-    // and the whole session reads as missing ("No conversation found with
-    // session ID"). A `local_command` line is not an eligible leaf either,
-    // so anchor to the last real turn.
     if let Some(title) = meta.title.as_deref().filter(|t| !t.is_empty())
         && let Some(leaf) = records.iter().rev().find_map(|record| match record {
             Record::User(entry) | Record::Assistant(entry) => Some(entry.uuid.clone()),
@@ -348,23 +279,6 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
     records
 }
 
-/// The `message.id` each assistant line carries, shared by the lines of one
-/// model response.
-///
-/// Claude Code writes a response one content block per line, every line with
-/// the response's `message.id`, and on resume merges consecutive assistant
-/// lines with the same id back into one API message. Sources that record one
-/// block per message (Codex's `function_call` items, Claude Code itself) give
-/// a parallel call batch as consecutive assistant messages with every result
-/// after them. Written without an id, each call replays as its own assistant
-/// message, so the first is no longer followed by its result: Claude Code
-/// then swaps that result for "[Tool result missing due to internal error]"
-/// and the real output never reaches the model.
-///
-/// A run of consecutive assistant messages is one response when a tool call
-/// sits anywhere before its last message: exactly the runs that would
-/// otherwise break. Those lines share a deterministic id; every other line
-/// keeps writing none, as before.
 fn response_message_ids(session_id: &str, messages: &[Message]) -> Vec<Option<String>> {
     let mut ids = vec![None; messages.len()];
     let mut start = 0;
@@ -387,10 +301,6 @@ fn response_message_ids(session_id: &str, messages: &[Message]) -> Vec<Option<St
     ids
 }
 
-/// Calls from other harnesses, as Claude Code makes them: `toolu_` ids, a
-/// shell call's working directory as a `cd`, and a successful file edit
-/// answered with Claude Code's own confirmation (the source harness's
-/// wording, such as Codex's `{}`, is its boilerplate, not the edit's).
 pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
     let session = transcript.meta.id.clone();
     let cwd = transcript.meta.cwd.clone();
@@ -436,9 +346,6 @@ pub fn adopt_foreign_calls(transcript: &mut Transcript<Common>) {
     }
 }
 
-/// Claude's tool id shape, `toolu_01` and 22 base-62 characters. An id in
-/// that shape is kept; any other maps to one derived from it, so a session
-/// converts to the same ids every time.
 fn claude_tool_id(session: &str, id: &str) -> String {
     const B62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     if id.starts_with("toolu_") {
@@ -460,8 +367,6 @@ fn claude_tool_id(session: &str, id: &str) -> String {
     format!("toolu_01{tail}")
 }
 
-/// Claude's Bash has no working-directory argument: a call made elsewhere
-/// than the session's directory starts with a `cd` there.
 fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
     match tool {
         Tool::Bash {
@@ -488,7 +393,6 @@ fn shell_in_cwd(tool: Tool, cwd: Option<&str>) -> Tool {
     }
 }
 
-/// One instructions file Claude Code reads into a session when it starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instructions {
     path: PathBuf,
@@ -518,11 +422,6 @@ impl InstructionsKind {
     }
 }
 
-/// The instructions files Claude Code loads at the start of a session in
-/// `cwd`: the user's `CLAUDE.md` in `config_dir`, then each `CLAUDE.md` and
-/// `.claude/CLAUDE.md` from the outermost directory down to `cwd`, each
-/// followed by the files it imports with `@path`.
-///
 /// # Errors
 /// When a file cannot be read, or a directory holds a `CLAUDE.local.md` or
 /// `.claude/rules`, which Claude Code also loads but seam does not
@@ -569,7 +468,6 @@ fn load_instructions(
     let content = strip_html_comments(&fs::read_to_string(path)?)
         .trim()
         .to_string();
-    // Claude Code follows at most four hops of imports.
     let imports = if depth < 4 {
         imported_paths(path, &content)
     } else {
@@ -605,7 +503,6 @@ fn strip_html_comments(text: &str) -> String {
             break;
         };
         rest = &rest[start + len + 3..];
-        // Only a comment on a line of its own takes its line break with it.
         if out.is_empty() || out.ends_with('\n') {
             rest = rest.strip_prefix('\n').unwrap_or(rest);
         }
@@ -614,7 +511,6 @@ fn strip_html_comments(text: &str) -> String {
     out
 }
 
-/// The existing files `content` imports: `@path` words outside code.
 fn imported_paths(file: &Path, content: &str) -> Vec<PathBuf> {
     let base = file.parent().unwrap_or(Path::new("/"));
     let mut fenced = false;
@@ -651,9 +547,6 @@ fn imported_paths(file: &Path, content: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Put Claude Code's own record of the instructions it loaded right after
-/// the first user prompt, where Claude Code writes it in a session it
-/// starts. On resume it replays the record into the model's context.
 pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructions]) {
     if files.is_empty() {
         return;
@@ -729,9 +622,6 @@ pub fn insert_startup_instructions(records: &mut Vec<Record>, files: &[Instructi
     records.insert(index + 1, Record::Other(record));
 }
 
-/// Claude Code's native artifact is a normal `Artifact` tool call followed
-/// by a tool result. Lower path-backed Common artifacts into that observed
-/// shape while leaving the rest of the serializer unchanged.
 fn lower_artifact_messages(messages: &[Message]) -> Vec<Message> {
     let mut lowered = Vec::with_capacity(messages.len());
     for message in messages {
@@ -787,9 +677,6 @@ fn lower_artifact_messages(messages: &[Message]) -> Vec<Message> {
 
 impl TextCodec for ClaudeCode {
     fn from_text(text: &str) -> Result<Transcript<Self>> {
-        // Not jsonl::parse: that would route every line through Record's
-        // Deserialize and its intermediate `Value` tree. Typed lines here
-        // parse straight into their structs.
         let records: Vec<Record> = text
             .lines()
             .filter(|line| !line.trim().is_empty())
@@ -804,10 +691,6 @@ impl TextCodec for ClaudeCode {
     }
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes Claude Code sessions under a projects root (default
-/// `~/.claude/projects`).
 #[derive(Debug, Clone)]
 pub struct ClaudeStore {
     pub root: PathBuf,
@@ -818,9 +701,6 @@ impl ClaudeStore {
         Self { root: root.into() }
     }
 
-    /// The default projects root: `$CLAUDE_CONFIG_DIR/projects` when set
-    /// (every `~/.claude` path moves under that directory), else
-    /// `~/.claude/projects`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("CLAUDE_CONFIG_DIR")
@@ -830,16 +710,11 @@ impl ClaudeStore {
     }
 
     fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
-        // An unreadable directory lists nothing.
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            // `file_type` doesn't follow symlinks: a link pointing back at an
-            // ancestor would otherwise recurse forever. Symlinked directories
-            // are skipped; symlinked session files still list.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                // Subagent and tool-result side-files aren't top-level sessions.
                 if name != "subagents" && name != "tool-results" {
                     Self::collect_jsonl(&path, out);
                 }
@@ -849,13 +724,6 @@ impl ClaudeStore {
         }
     }
 
-    /// [`resolve_team_lineage`]'s resolution, for a single already-loaded
-    /// session rather than a whole `discover` pass: candidates come from
-    /// sibling session *filenames*, not their contents, since re-parsing
-    /// every session in the store just to resolve one teammate's lineage on
-    /// `load` would undercut the point of a targeted load. A session's
-    /// filename is its id unless the file was renamed by hand — the same
-    /// assumption this store's own empty-id fallback already makes.
     fn resolve_team_lead(&self, prefix: &str, exclude_id: &str) -> Option<String> {
         let mut files = Vec::new();
         Self::collect_jsonl(&self.root, &mut files);
@@ -868,7 +736,7 @@ impl ClaudeStore {
                 continue;
             }
             if found.is_some() {
-                return None; // ambiguous: more than one candidate matches
+                return None;
             }
             found = Some(stem.to_string());
         }
@@ -884,13 +752,8 @@ impl Store for ClaudeStore {
         if self.root.is_dir() {
             let mut files = Vec::new();
             Self::collect_jsonl(&self.root, &mut files);
-            // Unlike a codex rollout, a session's metadata is spread over
-            // the whole file — a custom title or summary can be its last
-            // line — so the scan cannot stop early. It fans out instead.
             let scanned: Vec<(Discovered<PathBuf>, Option<String>)> =
                 super::filter_map_parallel(&files, |path| {
-                    // A session that fails to read is skipped, not fatal. Meta
-                    // comes from the shallow scan, not a full parse.
                     fs::read_to_string(path).ok().map(|text| {
                         let records = scan_records(&text);
                         let mut meta = meta_from_records(&records);
@@ -913,12 +776,9 @@ impl Store for ClaudeStore {
                 out.push(discovered);
                 hints.push(hint);
             }
-            // Teammate lineage needs every session's id, so it resolves once
-            // here rather than per file above.
             resolve_team_lineage(&mut out, &hints);
             Ok(out)
         } else {
-            // A missing root means no sessions, not an error.
             Ok(Vec::new())
         }
     }
@@ -954,9 +814,6 @@ impl Store for ClaudeStore {
         })
     }
 
-    /// Removes a Claude Code session log. Guarded on shape and containment:
-    /// the reference must be a `.jsonl` file resolving within `root`, so a
-    /// foreign or stale reference never removes files outside the configured projects.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if reference.extension().is_none_or(|ext| ext != "jsonl") {
             return Err(Error::Malformed {
@@ -987,32 +844,16 @@ impl Store for ClaudeStore {
     }
 }
 
-// ── local command envelopes ────────────────────────────────────────────
-//
-// Claude Code records the user driving the *harness* — not the model — as
-// XML-ish tags filling a message body. Which line type carries them has
-// changed across CLI versions (a `user` line on older ones, a `system` line
-// with `subtype: "local_command"` on newer), which is why the same event
-// used to arrive as either verbatim markup or nothing at all.
-
-/// One recognized envelope: a slash command the user ran, the output it
-/// printed, or the boilerplate caveat that precedes local-command output.
 enum Envelope {
     Command {
         command: String,
         args: Option<String>,
     },
     Stdout(String),
-    /// Fixed generated text carrying no session content — Claude Code emits
-    /// it again on its own, so it does not survive into the canonical model.
     Caveat,
 }
 
 impl Envelope {
-    /// The canonical blocks for this envelope, advancing the command/output
-    /// pairing cursor. `uuid` identifies the record, `parent` is its
-    /// `parentUuid` — the link Claude Code itself draws from output back to
-    /// the command that produced it.
     fn into_blocks<'a>(
         self,
         uuid: &'a str,
@@ -1028,9 +869,6 @@ impl Envelope {
                 }]
             }
             Envelope::Stdout(text) => {
-                // Output whose parent isn't the open command (a `!`-run, or a
-                // command whose own line was never written) stands alone
-                // under its own id rather than attaching to the wrong call.
                 let paired = parent.filter(|p| Some(*p) == *open_command);
                 *open_command = None;
                 vec![Block::ToolResult {
@@ -1044,10 +882,6 @@ impl Envelope {
     }
 }
 
-/// The text of a body that could be an envelope: a bare string, or a lone
-/// text block. Claude Code has written these lines both ways. Anything else —
-/// notably a `tool_result` whose payload merely quotes the markup — is not a
-/// candidate.
 fn envelope_body(content: &Value) -> Option<&str> {
     match content {
         Value::String(text) => Some(text),
@@ -1061,17 +895,11 @@ fn envelope_body(content: &Value) -> Option<&str> {
     }
 }
 
-/// Recognize a message body that is *entirely* local-command markup.
-///
-/// The whole-body requirement is what keeps the parse honest: a message that
-/// merely quotes these tags carries prose around them and stays plain text.
 fn parse_envelope(text: &str) -> Option<Envelope> {
     let tags = envelope_tags(text)?;
     let tag = |name: &str| tags.iter().find(|(t, _)| *t == name).map(|(_, body)| *body);
 
     if let Some(name) = tag("command-name") {
-        // `<command-args>` is absent on plenty of versions, and
-        // `<command-message>` only repeats the name without its slash.
         if !tags
             .iter()
             .all(|(t, _)| matches!(*t, "command-name" | "command-message" | "command-args"))
@@ -1083,8 +911,6 @@ fn parse_envelope(text: &str) -> Option<Envelope> {
             return None;
         }
         return Some(Envelope::Command {
-            // Canonical form keeps the leading slash whether or not the
-            // recorded name had one.
             command: if name.starts_with('/') {
                 name
             } else {
@@ -1102,13 +928,10 @@ fn parse_envelope(text: &str) -> Option<Envelope> {
             Some(Envelope::Stdout(strip_ansi(&unescape_envelope(body))))
         }
         [("local-command-caveat", _)] => Some(Envelope::Caveat),
-        // Any other markup is content, not an envelope.
         _ => None,
     }
 }
 
-/// Every tag name [`parse_envelope`] recognizes — the close tags whose
-/// literal appearance inside a payload would end its section early.
 const ENVELOPE_TAGS: &[&str] = &[
     "command-name",
     "command-message",
@@ -1117,17 +940,10 @@ const ENVELOPE_TAGS: &[&str] = &[
     "local-command-caveat",
 ];
 
-/// The envelope markup has no quoting of its own: payload text containing a
-/// close tag would truncate its section on re-read, dropping output or
-/// letting content forge a different envelope. Writing therefore adds one
-/// backslash to every `<`…`/tag>` run (`</tag>` → `<\/tag>`, an existing
-/// `<\/tag>` → `<\\/tag>`) and parsing removes one — a bijective pair, so
-/// payloads round-trip losslessly whatever they contain.
 fn escape_envelope(text: &str) -> String {
     shift_envelope_escapes(text, true)
 }
 
-/// Inverse of [`escape_envelope`]; see there.
 fn unescape_envelope(text: &str) -> String {
     shift_envelope_escapes(text, false)
 }
@@ -1159,16 +975,11 @@ fn shift_envelope_escapes(text: &str, add: bool) -> String {
             out.push_str(&after[..close_len]);
             rest = &after[close_len..];
         }
-        // Otherwise nothing is consumed past the `<`: the run (backslashes
-        // included) flows into `out` with the next chunk.
     }
     out.push_str(rest);
     out
 }
 
-/// Split a body into its `<tag>…</tag>` sections, or `None` if anything but
-/// whitespace sits outside them. Tag order and indentation vary by CLI
-/// version, so the split is order-free.
 fn envelope_tags(text: &str) -> Option<Vec<(&str, &str)>> {
     let mut tags = Vec::new();
     let mut rest = text.trim();
@@ -1187,9 +998,6 @@ fn envelope_tags(text: &str) -> Option<Vec<(&str, &str)>> {
     (!tags.is_empty()).then_some(tags)
 }
 
-/// A `system` line's contribution to the conversation: the local-command
-/// envelopes and nothing else. Every other `system` subtype (turn timings,
-/// away summaries, hook notices) is bookkeeping.
 fn system_line_message<'a>(
     value: &'a Value,
     fallback_ts: DateTime<Utc>,
@@ -1216,8 +1024,6 @@ fn system_line_message<'a>(
     })
 }
 
-/// The native record for a user turn that is exactly one local-command
-/// block, or `None` when the turn is ordinary conversation.
 fn local_command_record<'a>(
     msg: &'a Message,
     command_ids: &mut std::collections::HashSet<&'a str>,
@@ -1314,14 +1120,10 @@ fn local_command_record<'a>(
             }
             Some(Record::Other(Value::Object(line)))
         }
-        // Anything else is an ordinary turn.
         _ => None,
     }
 }
 
-/// Strip ANSI escapes from local command output: `/context` and friends draw
-/// in colour, which is noise both in the text projection and in the search
-/// index.
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -1331,7 +1133,6 @@ fn strip_ansi(text: &str) -> String {
             continue;
         }
         match chars.next() {
-            // CSI: parameter and intermediate bytes, then a final byte.
             Some('[') => {
                 for c in chars.by_ref() {
                     if matches!(c, '\u{40}'..='\u{7e}') {
@@ -1339,7 +1140,6 @@ fn strip_ansi(text: &str) -> String {
                     }
                 }
             }
-            // OSC: runs to BEL or to the string terminator `ESC \`.
             Some(']') => {
                 let mut escaped = false;
                 for c in chars.by_ref() {
@@ -1349,14 +1149,11 @@ fn strip_ansi(text: &str) -> String {
                     escaped = c == '\u{1b}';
                 }
             }
-            // Two-character escapes drop both; a trailing ESC drops itself.
             Some(_) | None => {}
         }
     }
     out
 }
-
-// ── block <-> value ────────────────────────────────────────────────────
 
 fn parse_blocks(content: &Value) -> Vec<Block> {
     match content {
@@ -1368,8 +1165,6 @@ fn parse_blocks(content: &Value) -> Vec<Block> {
             }
         }
         Value::Array(arr) => arr.iter().filter_map(parse_block).collect(),
-        // Content is a string or a block array on the wire; any other JSON
-        // shape carries no blocks.
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
     }
 }
@@ -1470,8 +1265,6 @@ fn parse_block(v: &Value) -> Option<Block> {
                 },
             })
         }
-        // Block types we don't model carry nothing into the canonical model
-        // (the native `Record` still round-trips them).
         _ => None,
     }
 }
@@ -1494,10 +1287,6 @@ fn serialize_block(block: &Block) -> Value {
         }
         Block::ToolUse { id, tool } => {
             let (name, input) = tool.to_canonical();
-            // Codex freeform calls and other Raw tools can carry any JSON
-            // value; Anthropic requires an object even for historical calls.
-            // Keep the payload inside an object instead of losing it or
-            // emitting a session that fails with "Input should be an object".
             let input = if input.is_object() {
                 input
             } else {
@@ -1569,10 +1358,6 @@ fn parse_tool_output(content: Option<&Value>) -> ToolOutput {
 fn serialize_tool_output(out: &ToolOutput) -> Value {
     match out {
         ToolOutput::Text(s) => Value::String(s.clone()),
-        // The Anthropic wire accepts only a string or a content-block array
-        // in `tool_result.content`; a bare object fails the whole session
-        // load on resume. Keep block arrays (Claude's own native shape),
-        // flatten any other JSON to its compact text.
         ToolOutput::Json(v) if is_block_array(v) => {
             let mut blocks = v.clone();
             strip_tool_result_block_uuids(&mut blocks);
@@ -1582,10 +1367,6 @@ fn serialize_tool_output(out: &ToolOutput) -> Value {
     }
 }
 
-/// Claude.ai annotates content blocks with `uuid`, which the Messages API
-/// rejects. Remove it only from block envelopes, including nested content;
-/// arbitrary tool JSON and strings may contain meaningful UUIDs. Native
-/// load/save and the Common payload remain untouched.
 fn strip_tool_result_block_uuids(value: &mut Value) {
     let Some(blocks) = value.as_array_mut() else {
         return;
@@ -1611,9 +1392,6 @@ fn strip_tool_result_block_uuids(value: &mut Value) {
     }
 }
 
-/// The block tags the Anthropic wire accepts inside `tool_result.content`.
-/// Foreign harnesses put other tags there (Simple carries them through
-/// verbatim); emitting one makes the whole session unloadable on resume.
 const TOOL_RESULT_BLOCK_TAGS: [&str; 6] = [
     "browser_state",
     "document",
@@ -1623,8 +1401,6 @@ const TOOL_RESULT_BLOCK_TAGS: [&str; 6] = [
     "tool_reference",
 ];
 
-/// Whether a value is an Anthropic content-block array — the only non-string
-/// shape Claude Code itself writes into `tool_result.content`.
 fn is_block_array(v: &Value) -> bool {
     v.as_array().is_some_and(|arr| {
         arr.iter().all(|b| {
@@ -1658,7 +1434,6 @@ fn serialize_usage(u: &Usage) -> Value {
     obj
 }
 
-// Claude's stop_reason strings are the canonical Anthropic set.
 fn parse_stop_reason(s: &str) -> StopReason {
     match s {
         "end_turn" => StopReason::EndTurn,
@@ -1681,8 +1456,6 @@ fn stop_reason_str(r: &StopReason) -> String {
     }
 }
 
-// ── helpers ────────────────────────────────────────────────────────────
-
 fn role_str(role: Role) -> &'static str {
     match role {
         Role::User => "user",
@@ -1694,8 +1467,6 @@ fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     s.parse::<DateTime<Utc>>().ok()
 }
 
-/// Deterministic per-entry uuid, so `from_common` is a pure function of the
-/// transcript (no randomness, reproducible conversions and tests).
 fn entry_uuid(session_id: &str, index: usize) -> String {
     const NS: Uuid = Uuid::from_bytes([
         0x9f, 0x0d, 0x98, 0x36, 0x9e, 0xe7, 0x4c, 0x62, 0x83, 0xb4, 0xfb, 0x8e, 0x01, 0x36, 0x5c,
@@ -1704,8 +1475,6 @@ fn entry_uuid(session_id: &str, index: usize) -> String {
     Uuid::new_v5(&NS, format!("{session_id}:{index}").as_bytes()).to_string()
 }
 
-/// Extract session metadata from the records. `id` is left empty when no
-/// `sessionId` is present; a [`Store`] fills it from the filename.
 pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
     let mut meta = Meta {
         id: String::new(),
@@ -1715,9 +1484,6 @@ pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
         title: None,
         cli_version: None,
         model: None,
-        // Teammate lineage (`teamName`/`agentName`) needs the store's full id
-        // index to resolve the lead's session id; that happens in
-        // `ClaudeStore::discover`/`load`, not in this pure fold.
         lineage: None,
     };
     let mut summary: Option<String> = None;
@@ -1758,7 +1524,6 @@ pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
                 Some("agent-name") if custom_title.is_none() => {
                     custom_title = v.get("agentName").and_then(Value::as_str).map(String::from);
                 }
-                // Other line types carry no session metadata.
                 _ => {}
             },
         }
@@ -1779,13 +1544,6 @@ fn note_ts(earliest: &mut Option<DateTime<Utc>>, ts: Option<&str>) {
     }
 }
 
-// ── discover: shallow meta scan ────────────────────────────────────────
-
-/// Shallow mirror of [`EntryLine`] for discovery: the same typed fields with
-/// the same types — so a line that fails the full parse fails here too — but
-/// the payload-bearing `message.content` is only presence-checked, never
-/// built. Fields the full parse tolerates unconditionally (`extra`, `usage`)
-/// are covered by serde's ignore-unknown default.
 #[derive(Deserialize)]
 struct MetaEntryLine {
     #[serde(rename = "parentUuid", default)]
@@ -1808,13 +1566,11 @@ struct MetaEntryLine {
     message: MetaApiMessage,
 }
 
-/// Shallow mirror of [`ApiMessage`]: `content` must be present (as in the
-/// full parse) but its value is skipped, not built.
 #[derive(Deserialize)]
 struct MetaApiMessage {
     #[serde(default)]
     role: Option<String>,
-    #[allow(dead_code)] // presence check only; the value is never built
+    #[allow(dead_code)]
     content: serde::de::IgnoredAny,
     #[serde(default)]
     model: Option<String>,
@@ -1822,7 +1578,6 @@ struct MetaApiMessage {
     stop_reason: Option<String>,
 }
 
-// A skeleton [`EntryLine`] carrying only what [`meta_from_records`] reads.
 impl From<MetaEntryLine> for EntryLine {
     fn from(m: MetaEntryLine) -> EntryLine {
         EntryLine {
@@ -1848,16 +1603,9 @@ impl From<MetaEntryLine> for EntryLine {
     }
 }
 
-/// Parse one line straight into its typed record — no intermediate [`Value`]
-/// tree. Only lines outside the typed set pay a second parse into the
-/// preserved [`Record::Other`] `Value`: an unknown or non-string tag, or the
-/// rare known-tag line whose body fails its typed schema. Invalid JSON
-/// parses to `None` and is skipped, exactly as under [`jsonl::parse`].
 pub(crate) fn record_from_line(line: &str) -> Option<Record> {
     let other = || serde_json::from_str::<Value>(line).ok().map(Record::Other);
     match serde_json::from_str::<jsonl::TypeProbe>(line) {
-        // A failed probe isn't necessarily junk: a non-string `type` also
-        // fails it. The fallback keeps such lines whole and skips the rest.
         Err(_) => other(),
         Ok(probe) => match probe.kind.as_deref() {
             Some("summary") => serde_json::from_str(line)
@@ -1877,11 +1625,6 @@ pub(crate) fn record_from_line(line: &str) -> Option<Record> {
     }
 }
 
-/// Parse one line only as far as discovery needs: user/assistant lines
-/// through the shallow mirrors, summary/custom-title/agent-name lines whole
-/// (each is one short line). Everything else — malformed lines included —
-/// lands in [`Record::Other`] under the full parse and contributes no
-/// metadata there, so here it parses to `None`.
 fn scan_line(line: &str) -> Option<Record> {
     let probe: jsonl::TypeProbe = serde_json::from_str(line).ok()?;
     match probe.kind.as_deref() {
@@ -1895,7 +1638,6 @@ fn scan_line(line: &str) -> Option<Record> {
             .ok()
             .map(Record::Summary),
         Some("custom-title" | "agent-name") => serde_json::from_str(line).ok().map(Record::Other),
-        // No other line type carries session metadata.
         Some(_) | None => None,
     }
 }
@@ -1907,23 +1649,10 @@ fn scan_records(text: &str) -> Vec<Record> {
         .collect()
 }
 
-/// [`meta_from_records`] over a shallow scan of the raw text — equivalent to
-/// `from_text(text)?.meta`, but discovery never builds message payloads.
 pub(crate) fn meta_from_text(text: &str) -> Meta {
     meta_from_records(&scan_records(text))
 }
 
-/// The teammate lineage hint a session's records carry, unresolved: the
-/// lead's session-id prefix embedded in `teamName`, when some record also
-/// carries `agentName` (both fields together identify a teammate record
-/// Claude Code's team feature writes; requiring both keeps an unrelated
-/// `teamName`-shaped value from being read as one). `teamName` must be
-/// exactly `"session-"` plus 8 lowercase hex digits — anything else doesn't
-/// name a session and is left alone rather than guessed at.
-///
-/// Resolving the prefix to the lead's actual session id needs the store's
-/// full id index, which this pure fold doesn't have — see
-/// [`ClaudeStore::discover`] and [`ClaudeStore::resolve_team_lead`].
 pub(crate) fn team_lead_prefix(records: &[Record]) -> Option<String> {
     records.iter().find_map(|record| {
         let entry = match record {
@@ -1938,11 +1667,6 @@ pub(crate) fn team_lead_prefix(records: &[Record]) -> Option<String> {
     })
 }
 
-/// Resolve every discovered session's teammate hint (from `hints`,
-/// positionally aligned with `out`) against the ids [`discover`] just found
-/// in the same pass. A hint resolves only when it matches exactly one other
-/// session's id prefix; no match, or more than one, leaves lineage `None` —
-/// per the design, an ambiguous prefix is not guessed at.
 fn resolve_team_lineage(out: &mut [Discovered<PathBuf>], hints: &[Option<String>]) {
     let mut by_prefix: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, discovered) in out.iter().enumerate() {
@@ -1961,7 +1685,7 @@ fn resolve_team_lineage(out: &mut [Discovered<PathBuf>], hints: &[Option<String>
         let mut others = candidates.iter().filter(|&&j| j != index);
         let Some(&lead) = others.next() else { continue };
         if others.next().is_some() {
-            continue; // ambiguous: more than one session shares the prefix
+            continue;
         }
         out[index].meta.lineage = Some(Lineage {
             parent: out[lead].meta.id.clone(),
@@ -1970,9 +1694,6 @@ fn resolve_team_lineage(out: &mut [Discovered<PathBuf>], hints: &[Option<String>
     }
 }
 
-/// Claude's project-dir encoding: every `/` and `.` becomes `-`. Windows
-/// cwds encode the same way with `\` and the drive `:` also mapped
-/// (`C:\Users\x` → `C--Users-x`).
 pub(crate) fn encode_project_dir(path: &str) -> String {
     path.chars()
         .map(|c| {
@@ -1987,7 +1708,6 @@ pub(crate) fn encode_project_dir(path: &str) -> String {
 
 pub(crate) fn file_fingerprint(path: &Path) -> String {
     match fs::metadata(path) {
-        // An unreadable file has no fingerprint.
         Err(_) => String::new(),
         Ok(meta) => {
             let mtime = meta
@@ -2004,7 +1724,6 @@ fn dirs_home() -> Option<PathBuf> {
     super::home_dir()
 }
 
-// Surface the canonical-name guard as a typed error for callers that care.
 #[allow(dead_code)]
 fn unconvertible(detail: impl Into<String>) -> Error {
     Error::Unconvertible {
@@ -2043,29 +1762,24 @@ mod team_lead_prefix_tests {
         }
     }
 
-    /// No `teamName` at all: nothing to resolve.
     #[test]
     fn no_field_means_no_hint() {
         let records = vec![Record::User(entry(None, None))];
         assert!(team_lead_prefix(&records).is_none());
     }
 
-    /// `teamName` without `agentName` doesn't identify a teammate record.
     #[test]
     fn team_name_without_agent_name_is_ignored() {
         let records = vec![Record::User(entry(Some("session-35838766"), None))];
         assert!(team_lead_prefix(&records).is_none());
     }
 
-    /// Both fields present, correctly shaped: the 8-hex prefix comes back.
     #[test]
     fn team_name_with_agent_name_yields_the_prefix() {
         let records = vec![Record::User(entry(Some("session-35838766"), Some("tr-ru")))];
         assert_eq!(team_lead_prefix(&records).as_deref(), Some("35838766"));
     }
 
-    /// A `teamName` that isn't `"session-" + 8 hex digits` names nothing —
-    /// the design calls for not guessing at an unrecognized shape.
     #[test]
     fn malformed_team_name_is_ignored() {
         let records = vec![Record::User(entry(Some("session-not-hex!"), Some("a")))];
@@ -2074,8 +1788,6 @@ mod team_lead_prefix_tests {
         assert!(team_lead_prefix(&records).is_none());
     }
 
-    /// The hint is found on an assistant record too, and mixed case in
-    /// `teamName` normalizes to lowercase.
     #[test]
     fn assistant_record_carries_the_hint_and_hex_is_lowercased() {
         let records = vec![Record::Assistant(entry(
@@ -2085,8 +1797,6 @@ mod team_lead_prefix_tests {
         assert_eq!(team_lead_prefix(&records).as_deref(), Some("35838abc"));
     }
 
-    /// A record's raw JSON round-trips `teamName`/`agentName` — they aren't
-    /// silently absorbed into `extra` under a different key.
     #[test]
     fn team_fields_round_trip_through_json() {
         let value = json!({

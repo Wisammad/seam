@@ -7,18 +7,6 @@ use seam_lib::harness::pi::Pi;
 use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
 
-/// Issue #105. A Claude Code local slash command (`/rename`) is a
-/// `Tool::Command` call on a *user* turn plus its printed output as the
-/// paired `ToolResult`. The pi writer dropped every user-side `ToolUse` but
-/// kept the result, so the copy carried a `toolResult` whose `toolCallId`
-/// no assistant `toolCall` ever opened — and pi's Anthropic provider
-/// refused the whole session on resume (`unexpected tool_use_id found in
-/// tool_result blocks`). Output with no command of its own (a `!`-run, or a
-/// command whose line was never written) hit the same path.
-///
-/// pi has no user-side tool call, so the command and its output must land
-/// as plain user text, and every `toolResult` that remains must answer a
-/// `toolCall` from the assistant message right before it.
 #[test]
 fn claude_slash_command_converts_to_pi_without_orphan_tool_results() {
     let jsonl = slash_command_session();
@@ -32,9 +20,6 @@ fn claude_slash_command_converts_to_pi_without_orphan_tool_results() {
         .map(|v| v["message"].clone())
         .collect();
 
-    // pi's resume rule (the Anthropic API's, which pi forwards verbatim):
-    // each run of `toolResult`s answers `toolCall`s from the assistant
-    // message immediately before the run.
     let mut open: HashSet<String> = HashSet::new();
     for payload in &payloads {
         match payload["role"].as_str().unwrap() {
@@ -58,12 +43,10 @@ fn claude_slash_command_converts_to_pi_without_orphan_tool_results() {
         }
     }
 
-    // The real tool call still pairs as a call/result.
     assert!(payloads.iter().any(|p| p["role"] == "toolResult"
         && p["toolCallId"] == "toolu_ls"
         && p["toolName"] == "bash"));
 
-    // The command and both outputs survive as user-visible text.
     let user_text: Vec<&str> = payloads
         .iter()
         .filter(|p| p["role"] == "user")
@@ -82,9 +65,6 @@ fn claude_slash_command_converts_to_pi_without_orphan_tool_results() {
     }
 }
 
-/// A Claude Code session with an ordinary tool call, a `/rename` slash
-/// command (newer CLIs' `system` line shape, as in the issue) with its
-/// output, and a stray output line with no command of its own.
 fn slash_command_session() -> String {
     let lines = [
         json!({
@@ -129,7 +109,6 @@ fn slash_command_session() -> String {
             "sessionId": "sess-105", "timestamp": "2026-01-02T03:04:11.000Z",
             "content": "<local-command-stdout>Session renamed to: something</local-command-stdout>",
         }),
-        // Output with no command line to pair with.
         json!({
             "type": "system", "subtype": "local_command", "uuid": "s3", "parentUuid": "s2",
             "sessionId": "sess-105", "timestamp": "2026-01-02T03:04:12.000Z",

@@ -104,6 +104,8 @@ A minimal synthetic thread, shaped like the real files:
   bisection — a file placed there is invisible to `amp threads list`). Only
   era-matched versions (`@sourcegraph/amp` ≤ early 2026) resume these files
   natively, so seam refuses to *continue* a session into Amp.
+  Bisecting against such a version, `created` is the one top-level field its
+  parser requires; `v`, `agentMode`, `nextMessageId`, and `env` are optional.
 - **Version drift.** Observed files span CLI `0.0.1768…` (Jan 2026) through
   `0.0.1773…` (Mar 2026) and one `2.1.x` client. Older files lack
   `usage.timestamp`; bookkeeping keys (`meta`, `readAt`, `protocolMessageID`)
@@ -112,8 +114,11 @@ A minimal synthetic thread, shaped like the real files:
   losslessly in the native body but carry nothing into `Common`.
 - **Round-trip lossiness through `Common`** (native → Common → native):
   `run.progress`/`trackFiles`/`~debug`, `userState`, `fileMentions`,
-  `turnElapsedMs`, `usage.credits`; `cancelled`/`rejected-by-user` statuses
-  collapse to `is_error` text; a stateless assistant renders as `end_turn`.
+  `interrupted`, `originalToolUseInput`, `turnElapsedMs`, `readAt`,
+  `protocolMessageID`, `usage.credits`, `sourcePath` on image blocks, and
+  `signature`-less thinking providers; `cancelled`/`rejected-by-user` statuses
+  collapse to `is_error` text; a stateless assistant renders as `end_turn` and
+  an aborted one as `state: {type: "cancelled"}`.
 - **Hostile input.** Discovery skips non-thread JSON; a foreign session id is
   deterministically rewritten (UUIDv5) into a valid `T-…` id before it can
   name a file, and ids are path-safety-checked before writing.
@@ -124,7 +129,6 @@ A minimal synthetic thread, shaped like the real files:
   threads as a product concept only — no storage location, schema, or export
   format is published. This document is reverse-engineered from observed
   local sessions and the seam implementation.
-- Authoritative mapping: `src/harness/amp.rs` (module docs list every known
-  representational loss) and `tests/integration/amp.rs` (anonymized fixture
-  shaped like a real legacy file).
+- Authoritative mapping: `src/harness/amp.rs` and
+  `tests/integration/amp.rs` (anonymized fixture shaped like a real legacy file).
 - Last verified: 2026-08-10, against src/harness/amp.rs and real local sessions.

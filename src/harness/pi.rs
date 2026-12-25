@@ -1,16 +1,3 @@
-//! pi (`@mariozechner/pi-coding-agent`): one JSONL file per session under
-//! `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`.
-//!
-//! The first line is a `session` header; the rest are tree nodes chained via
-//! `id`/`parentId`, read in file order (linear is correct for the common
-//! single-branch session). Conversational entries are `message` lines whose
-//! `message.role` is `user`/`assistant`/`toolResult`/`bashExecution`, plus
-//! `custom_message`. `model_change`/`session_info` carry metadata; the rest is
-//! bookkeeping, preserved in [`Record::Other`] so native ↔ disk is lossless.
-//!
-//! The codec helpers here are `pub(crate)` and shared verbatim by Campfire,
-//! which is the identical format under a different home.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +14,6 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The pi harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pi;
 
@@ -36,10 +22,6 @@ impl Harness for Pi {
     type Body = Vec<Record>;
 }
 
-// ── native records ─────────────────────────────────────────────────────
-
-/// One JSONL line. The message union is preserved as raw JSON and typed by the
-/// codec.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
     Session(SessionHeader),
@@ -48,7 +30,6 @@ pub enum Record {
     Other(Value),
 }
 
-/// The leading `session` header.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionHeader {
     pub id: String,
@@ -56,8 +37,6 @@ pub struct SessionHeader {
     pub timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Set by pi's `/fork` and `/clone`: an absolute path to the parent
-    /// session's own `.jsonl` file.
     #[serde(
         rename = "parentSession",
         default,
@@ -68,7 +47,6 @@ pub struct SessionHeader {
     pub extra: Map<String, Value>,
 }
 
-/// A `message` line: the tree envelope plus the raw message payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageEntry {
     pub id: String,
@@ -81,7 +59,6 @@ pub struct MessageEntry {
     pub extra: Map<String, Value>,
 }
 
-/// A `custom_message` line — extension context that replays as a user turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,9 +72,6 @@ pub struct CustomEntry {
     pub extra: Map<String, Value>,
 }
 
-// Deserializing from `&v` copies each field once, straight into the typed
-// line — no intermediate clone of the whole Value — and leaves `v` intact
-// for the fallback.
 impl From<Value> for Record {
     fn from(v: Value) -> Self {
         match v.get("type").and_then(Value::as_str) {
@@ -145,8 +119,6 @@ impl<'de> Deserialize<'de> for Record {
     }
 }
 
-// ── codec ──────────────────────────────────────────────────────────────
-
 impl Codec for Pi {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
         Ok(Transcript::new(
@@ -174,7 +146,6 @@ impl TextCodec for Pi {
     }
 }
 
-/// pi native records → canonical messages. Shared with Campfire.
 pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>) -> Vec<Message> {
     let mut messages = Vec::new();
     let mut bash_seq = 0usize;
@@ -250,7 +221,6 @@ pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>
                         bash_seq += 1;
                         push_bash_execution(&entry.message, ts, bash_seq, &mut messages);
                     }
-                    // Unknown or missing roles carry no conversational turn.
                     _ => {}
                 }
             }
@@ -267,14 +237,12 @@ pub(crate) fn records_to_messages(records: &[Record], fallback_ts: DateTime<Utc>
                     ts,
                 );
             }
-            // The header and bookkeeping lines carry no conversational turn.
             Record::Session(_) | Record::Other(_) => {}
         }
     }
     messages
 }
 
-/// Canonical messages → pi native records. Shared with Campfire.
 pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Record> {
     let session_id = if meta.id.is_empty() {
         Uuid::new_v4().to_string()
@@ -286,20 +254,16 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
         id: session_id.clone(),
         timestamp: Some(meta.timestamp.to_rfc3339_opts(SecondsFormat::Millis, true)),
         cwd: meta.cwd.clone(),
-        // Not written back yet (see `Meta::lineage`'s doc comment): a
-        // converted or continued session isn't itself a `/fork`/`/clone`.
         parent_session: None,
         extra: Map::from_iter([("version".into(), json!(3))]),
     }));
 
-    // toolCall id → pi tool name, so the matching toolResult carries it.
     let mut tool_names: HashMap<String, String> = HashMap::new();
     let mut parent_id: Option<String> = None;
 
     let joins = joins_previous_response(messages);
 
     for (i, msg) in messages.iter().enumerate() {
-        // Written as part of the response that starts before it.
         if joins[i] {
             continue;
         }
@@ -331,18 +295,6 @@ pub(crate) fn messages_to_records(meta: &Meta, messages: &[Message]) -> Vec<Reco
     records
 }
 
-/// `joins[i]`: message `i` belongs to the same model response as message
-/// `i - 1` and is written into the same pi assistant message.
-///
-/// Sources that record one block per message (Codex's `function_call` items,
-/// Claude Code's one-line-per-block JSONL) give a parallel call batch as
-/// consecutive assistant messages with every result after them. pi keeps a
-/// response's tool calls in one assistant message; replaying call A in a
-/// message of its own, followed by another assistant message, makes pi pair A
-/// with a synthetic "No result provided" error and leaves A's real result
-/// orphaned. So a run of consecutive assistant messages is one response when
-/// a tool call sits anywhere before its last message: exactly the runs pi
-/// would otherwise break. Other runs (thinking then text) are left as is.
 fn joins_previous_response(messages: &[Message]) -> Vec<bool> {
     let mut joins = vec![false; messages.len()];
     let mut start = 0;
@@ -364,9 +316,6 @@ fn joins_previous_response(messages: &[Message]) -> Vec<bool> {
     joins
 }
 
-/// One assistant message for a response recorded over several: the blocks in
-/// order, the first timestamp and model, and the last stop reason and usage
-/// (a response's final ones).
 fn merge_response(run: &[Message]) -> Message {
     let mut merged = run[0].clone();
     for msg in &run[1..] {
@@ -407,11 +356,6 @@ fn pi_payloads_for(
                         content: result,
                         is_error,
                     } => {
-                        // A `toolResult` is only valid answering a `toolCall`
-                        // pi already holds; providers reject an orphan and
-                        // refuse the whole session on resume (#105). Output
-                        // with no call written — a user command's, or one
-                        // that never had a call — stays user-visible text.
                         if let Some(tool_name) = tool_names.get(tool_use_id) {
                             out.push(json!({
                                 "role": "toolResult",
@@ -425,8 +369,6 @@ fn pi_payloads_for(
                             content.push(json!({"type": "text", "text": tool_output_text(result)}));
                         }
                     }
-                    // pi has no user-side tool call: a slash command the user
-                    // ran becomes the text they typed.
                     Block::ToolUse {
                         tool: Tool::Command { command, args },
                         ..
@@ -437,7 +379,6 @@ fn pi_payloads_for(
                         };
                         content.push(json!({"type": "text", "text": text}));
                     }
-                    // Not expressible in a pi user message.
                     Block::Thinking { .. } | Block::ToolUse { .. } => {}
                 }
             }
@@ -463,11 +404,9 @@ fn pi_payloads_for(
                             json!({"type": "toolCall", "id": id, "name": pi_name, "arguments": pi_input}),
                         );
                     }
-                    // Not expressible in a pi assistant message.
                     Block::Image { .. } | Block::ToolResult { .. } => {}
                 }
             }
-            // An assistant turn with no expressible blocks emits no record.
             if !content.is_empty() {
                 let model = msg.model.clone().unwrap_or_default();
                 let (provider, api) = provider_api(&model);
@@ -487,9 +426,6 @@ fn pi_payloads_for(
     out
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes pi-format sessions under a sessions root.
 #[derive(Debug, Clone)]
 pub struct PiStore {
     pub sessions_dir: PathBuf,
@@ -502,7 +438,6 @@ impl PiStore {
         }
     }
 
-    /// pi's default sessions root, honoring `PI_CODING_AGENT_*` overrides.
     pub fn default_root() -> Option<Self> {
         resolve_sessions_dir(".pi", "PI").map(Self::new)
     }
@@ -524,9 +459,6 @@ impl Store for PiStore {
         write_session(&self.sessions_dir, &transcript.meta, &transcript.body)
     }
 
-    /// Removes a Pi session log. Guarded on shape and containment:
-    /// the reference must be a `.jsonl` file resolving within `sessions_dir`,
-    /// so a foreign or stale reference never removes files outside the sessions root.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if reference.extension().is_none_or(|ext| ext != "jsonl") {
             return Err(Error::Malformed {
@@ -553,10 +485,6 @@ impl Store for PiStore {
     }
 }
 
-// ── shared store helpers (also used by Campfire) ───────────────────────
-
-/// Read a pi/Campfire file and parse it with the given harness's `from_text`,
-/// filling an empty id from the filename. Shared by both stores' `load`.
 pub(crate) fn load_session<H, F>(path: &Path, from_text: F) -> Result<Transcript<H>>
 where
     H: Harness,
@@ -577,9 +505,7 @@ pub(crate) fn discover_format(sessions_dir: &Path) -> Vec<Discovered<PathBuf>> {
     files
         .into_iter()
         .filter_map(|path| {
-            // An unreadable file discovers nothing.
             let text = fs::read_to_string(&path).ok()?;
-            // A pi file's first record must be a session header, else skip it.
             let records = meta_scan(&text)?;
             let mut meta = meta_from_records(&records);
             if meta.id.is_empty() {
@@ -593,16 +519,9 @@ pub(crate) fn discover_format(sessions_dir: &Path) -> Vec<Discovered<PathBuf>> {
         .collect()
 }
 
-/// Parse one line straight into its typed record — no intermediate [`Value`]
-/// tree. Only lines outside the typed set pay a second parse into the
-/// preserved [`Record::Other`] `Value`: an unknown or non-string tag, or the
-/// rare known-tag line whose body fails its typed schema. Invalid JSON
-/// parses to `None` and is skipped, exactly as under [`jsonl::parse`].
 fn record_from_line(line: &str) -> Option<Record> {
     let other = || serde_json::from_str::<Value>(line).ok().map(Record::Other);
     match serde_json::from_str::<jsonl::TypeProbe>(line) {
-        // A failed probe isn't necessarily junk: a non-string `type` also
-        // fails it. The fallback keeps such lines whole and skips the rest.
         Err(_) => other(),
         Ok(probe) => match probe.kind.as_deref() {
             Some("session") => serde_json::from_str(line)
@@ -622,8 +541,6 @@ fn record_from_line(line: &str) -> Option<Record> {
     }
 }
 
-/// Every record in a session's text, typed one-pass per line. Shared with
-/// Campfire, whose files are pi-shaped.
 pub(crate) fn records_from_text(text: &str) -> Vec<Record> {
     text.lines()
         .filter(|line| !line.trim().is_empty())
@@ -631,15 +548,8 @@ pub(crate) fn records_from_text(text: &str) -> Vec<Record> {
         .collect()
 }
 
-/// Shallow scan for discovery: the first record decides whether this is a pi
-/// file at all (`None` when it is not a session header), and after it only
-/// the tiny meta-bearing line types are parsed — message payloads are never
-/// built. The result folds through [`meta_from_records`] exactly as the full
-/// parse would: the line types it skips contribute nothing to the fold.
 fn meta_scan(text: &str) -> Option<Vec<Record>> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    // Lines that aren't valid JSON are not records at all (`jsonl::parse`
-    // skips them), so the first record is the first line that parses.
     let first = lines
         .by_ref()
         .find_map(|line| serde_json::from_str::<Record>(line).ok())?;
@@ -649,21 +559,16 @@ fn meta_scan(text: &str) -> Option<Vec<Record>> {
                 .chain(lines.filter_map(meta_line))
                 .collect(),
         ),
-        // A file whose first record is not a session header is not a pi
-        // session.
         Record::Message(_) | Record::Custom(_) | Record::Other(_) => None,
     }
 }
 
-/// Parse one line only if its type can carry session metadata; conversational
-/// lines (the bulk of a session) are never parsed past the type tag.
 fn meta_line(line: &str) -> Option<Record> {
     let probe: jsonl::TypeProbe = serde_json::from_str(line).ok()?;
     match probe.kind.as_deref() {
         Some("session" | "model_change" | "session_info") => {
             serde_json::from_str::<Record>(line).ok()
         }
-        // No other line type carries session metadata.
         Some(_) | None => None,
     }
 }
@@ -674,8 +579,6 @@ pub(crate) fn write_session(
     records: &[Record],
 ) -> Result<Saved<PathBuf>> {
     let id = meta.id.clone();
-    // Callers are the pi and campfire stores; either way the id is the
-    // transcript's own.
     super::checked_id_component("pi", &id)?;
     let cwd = meta.cwd.as_deref().unwrap_or_default();
     let dir = sessions_dir.join(encode_cwd(cwd));
@@ -715,7 +618,6 @@ pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
                 parent_session.clone_from(&s.parent_session);
             }
             Record::Other(v) => match v.get("type").and_then(Value::as_str) {
-                // Latest model_change wins; model can switch mid-session.
                 Some("model_change") => {
                     if let Some(m) = v.get("modelId").and_then(Value::as_str) {
                         meta.model = Some(m.to_string());
@@ -729,16 +631,11 @@ pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
                         .filter(|s| !s.is_empty())
                         .map(String::from);
                 }
-                // Other bookkeeping types carry no session metadata.
                 _ => {}
             },
-            // Conversational lines carry no session metadata.
             Record::Message(_) | Record::Custom(_) => {}
         }
     }
-    // `parentSession` names the parent's file, not its id; resolving it
-    // needs a filesystem read, so it happens once here rather than in the
-    // fold above.
     if let Some(path) = parent_session.as_deref().filter(|p| !p.is_empty()) {
         meta.lineage = resolve_parent_session(path).map(|parent| Lineage {
             parent,
@@ -748,11 +645,6 @@ pub(crate) fn meta_from_records(records: &[Record]) -> Meta {
     meta
 }
 
-/// Resolve pi/Campfire's `parentSession` header field — an absolute path to
-/// the parent session's own `.jsonl` file — to that session's id, the same
-/// way [`load_session`] derives one: the parent's own `session` header `id`,
-/// falling back to the filename-derived id when that's empty or the header
-/// can't be read. Reads only the parent's first line, not its whole body.
 fn resolve_parent_session(path: &str) -> Option<String> {
     let path = Path::new(path);
     let first_line = fs::read_to_string(path).ok().and_then(|text| {
@@ -768,17 +660,12 @@ fn resolve_parent_session(path: &str) -> Option<String> {
         })
         .filter(|id| !id.is_empty());
     header_id.or_else(|| {
-        // The parent file may not exist (moved, deleted); a filename-derived
-        // id still requires the path to look like a session file.
         path.extension()
             .is_some_and(|ext| ext == "jsonl")
             .then(|| jsonl::file_id(path))
     })
 }
 
-/// pi/Campfire sessions-dir resolution: `<PREFIX>_CODING_AGENT_SESSION_DIR`
-/// wins, then `<PREFIX>_CODING_AGENT_DIR` + `/sessions`, then
-/// `~/<config_dir>/agent/sessions`.
 pub(crate) fn resolve_sessions_dir(config_dir: &str, env_prefix: &str) -> Option<PathBuf> {
     let expand = |raw: String| -> Option<PathBuf> {
         if raw.is_empty() {
@@ -801,8 +688,6 @@ pub(crate) fn resolve_sessions_dir(config_dir: &str, env_prefix: &str) -> Option
     })
 }
 
-// ── content parsing ────────────────────────────────────────────────────
-
 fn parse_user_content(content: &Value) -> Vec<Block> {
     match content {
         Value::String(s) => {
@@ -822,17 +707,14 @@ fn parse_user_content(content: &Value) -> Vec<Block> {
                     })
                 }
                 Some("image") => parse_image(b).map(|source| Block::Image { source }),
-                // Unknown or untagged blocks carry no user content.
                 _ => None,
             })
             .collect(),
-        // Other JSON shapes carry no user content.
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
     }
 }
 
 fn parse_assistant_content(content: &Value) -> Vec<Block> {
-    // Assistant content is always a block array; anything else carries none.
     content.as_array().map_or_else(Vec::new, |arr| {
         arr.iter()
             .filter_map(|b| match b.get("type").and_then(Value::as_str) {
@@ -867,7 +749,6 @@ fn parse_assistant_content(content: &Value) -> Vec<Block> {
                         tool: Tool::from_canonical(&name, input),
                     })
                 }
-                // Unknown or untagged blocks carry no assistant content.
                 _ => None,
             })
             .collect()
@@ -877,8 +758,6 @@ fn parse_assistant_content(content: &Value) -> Vec<Block> {
 fn parse_tool_result_content(content: &Value) -> ToolOutput {
     match content {
         Value::String(s) => ToolOutput::Text(s.clone()),
-        // An all-text block array flattens to plain text; one with images
-        // keeps the block structure as JSON.
         Value::Array(arr)
             if !arr
                 .iter()
@@ -906,7 +785,6 @@ fn parse_tool_result_content(content: &Value) -> ToolOutput {
                             "type": s.source_type, "media_type": s.media_type, "data": s.data,
                         }}))
                     }
-                    // Unknown or untagged blocks carry no tool output.
                     _ => None,
                 })
                 .collect();
@@ -934,7 +812,6 @@ fn parse_usage(usage: Option<&Value>) -> Option<Usage> {
     let output = usage.get("output").and_then(Value::as_u64).unwrap_or(0);
     let cache_read = usage.get("cacheRead").and_then(Value::as_u64);
     let cache_write = usage.get("cacheWrite").and_then(Value::as_u64);
-    // An all-zero usage carries no information.
     let has_tokens =
         input != 0 || output != 0 || cache_read.unwrap_or(0) != 0 || cache_write.unwrap_or(0) != 0;
     has_tokens.then_some(Usage {
@@ -964,9 +841,7 @@ fn push_bash_execution(msg: &Value, ts: DateTime<Utc>, seq: usize, out: &mut Vec
         .and_then(Value::as_bool)
         .unwrap_or(false);
     match msg.get("command").and_then(Value::as_str) {
-        // pi excludes `!!`-prefixed runs from LLM context; mirror that.
         _ if excluded => {}
-        // A run without a command carries no turn.
         None | Some("") => {}
         Some(command) => {
             let output = msg.get("output").and_then(Value::as_str).unwrap_or("");
@@ -1008,12 +883,8 @@ fn push_bash_execution(msg: &Value, ts: DateTime<Utc>, seq: usize, out: &mut Vec
     }
 }
 
-// ── tool normalization ─────────────────────────────────────────────────
-
-/// pi tool name + input → canonical (Claude) name + input.
 fn normalize_tool(tool: &str, input: Value) -> (String, Value) {
     match tool {
-        // MCP tool names are identical on both sides.
         t if t.starts_with("mcp__") => (t.to_string(), input),
         "bash" => ("Bash".to_string(), input),
         "read" => (
@@ -1064,23 +935,19 @@ fn normalize_edit(input: Value) -> (String, Value) {
                     ("MultiEdit".to_string(), Value::Object(out))
                 }
             } else {
-                // Missing or non-array `edits`: a plain Edit, path renamed.
                 if let Some(fp) = file_path {
                     obj.insert("file_path".to_string(), fp);
                 }
                 ("Edit".to_string(), Value::Object(obj))
             }
         }
-        // Non-object arguments pass through unchanged.
         other => ("Edit".to_string(), other),
     }
 }
 
-/// Canonical [`Tool`] → pi tool name + arguments (inverse of `normalize_tool`).
 fn denormalize_tool(tool: &Tool) -> (String, Value) {
     let (name, input) = tool.to_canonical();
     match name.as_str() {
-        // MCP tool names are identical on both sides.
         n if n.starts_with("mcp__") => (n.to_string(), input),
         "Bash" => ("bash".to_string(), input),
         "Read" => (
@@ -1106,7 +973,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
                 );
                 ("edit".to_string(), Value::Object(out))
             }
-            // Non-object arguments pass through unchanged.
             other => ("edit".to_string(), other),
         },
         "MultiEdit" => match input {
@@ -1114,7 +980,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
                 let path = obj.remove("file_path");
                 let edits = match obj.remove("edits") {
                     Some(Value::Array(a)) => a,
-                    // Missing or non-array `edits` maps to an empty list.
                     None | Some(_) => Vec::new(),
                 };
                 let mapped: Vec<Value> = edits
@@ -1130,7 +995,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
                 out.insert("edits".to_string(), Value::Array(mapped));
                 ("edit".to_string(), Value::Object(out))
             }
-            // Non-object arguments pass through unchanged.
             other => ("edit".to_string(), other),
         },
         "Grep" => ("grep".to_string(), input),
@@ -1139,8 +1003,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
         other => (other.to_string(), input),
     }
 }
-
-// ── small helpers ──────────────────────────────────────────────────────
 
 fn parse_stop_reason(s: &str) -> StopReason {
     match s {
@@ -1159,16 +1021,12 @@ fn stop_reason_str(r: Option<&StopReason>) -> &'static str {
         Some(StopReason::ToolUse) => "toolUse",
         Some(StopReason::Error) => "error",
         Some(StopReason::Aborted) => "aborted",
-        // pi's vocabulary ends here: a normal end of turn, a stop sequence,
-        // an unknown reason, or no reason at all all render as "stop".
         Some(StopReason::EndTurn | StopReason::StopSequence | StopReason::Other(_)) | None => {
             "stop"
         }
     }
 }
 
-/// Best-effort `(provider, api)` from a model id — internally plausible for the
-/// historical record; pi uses the live provider on resume.
 fn provider_api(model: &str) -> (&'static str, &'static str) {
     let m = model.to_ascii_lowercase();
     if m.starts_with("gpt") || m.starts_with("o1") || m.starts_with("o3") || m.contains("codex") {
@@ -1199,7 +1057,6 @@ fn rename_keys(input: Value, renames: &[(&str, &str)]) -> Value {
             }
             Value::Object(obj)
         }
-        // Non-object inputs have no keys to rename.
         other => other,
     }
 }
@@ -1221,8 +1078,6 @@ fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     s.parse::<DateTime<Utc>>().ok()
 }
 
-/// Deterministic 8-char pi entry id (pi truncates uuids); pure function of the
-/// session id and the message/payload index.
 fn short_id(session_id: &str, i: usize, j: usize) -> String {
     const NS: Uuid = Uuid::from_bytes([
         0x70, 0x69, 0x2d, 0x65, 0x6e, 0x74, 0x72, 0x79, 0x2d, 0x69, 0x64, 0x2d, 0x6e, 0x73, 0x21,
@@ -1233,13 +1088,9 @@ fn short_id(session_id: &str, i: usize, j: usize) -> String {
 }
 
 fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
-    // An unreadable directory contributes no files.
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            // `file_type` doesn't follow symlinks: a link pointing back at an
-            // ancestor would otherwise recurse forever. Symlinked directories
-            // are skipped; symlinked session files still list.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 collect_jsonl(&path, out);
             } else if path.extension().is_some_and(|e| e == "jsonl") {
@@ -1249,8 +1100,6 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// pi's cwd → dir-name encoding: strip the leading separator, replace
-/// `/ \ :` with `-`, wrap in `--…--`.
 fn encode_cwd(cwd: &str) -> String {
     let body: String = cwd
         .trim_start_matches(['/', '\\'])

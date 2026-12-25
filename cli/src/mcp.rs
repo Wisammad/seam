@@ -1,5 +1,3 @@
-//! Read-only MCP tools over local coding-agent sessions.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,10 +16,6 @@ use seam_lib::search::{Found, Hit, Origin};
 use seam_lib::{HarnessId, Span, local, text};
 use serde::{Deserialize, Serialize};
 
-/// Ceiling on one `read_session` response, in rendered bytes. Reads over it
-/// are refused with ready-made `#range` chunks so a caller never floods its
-/// own context by accident; an explicitly requested single message is always
-/// served, however large.
 const READ_BUDGET: usize = 100_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,21 +165,13 @@ fn origin_name(origin: Origin) -> &'static str {
     }
 }
 
-/// The read-only session MCP server used by `seam mcp`.
-///
-/// The type also implements [`ServerHandler`], so a larger MCP server can
-/// delegate session tool listing and calls to it.
 #[derive(Clone)]
 pub struct SessionServer {
     tool_router: ToolRouter<Self>,
-    /// Persistent search cache for `search_sessions`; `None` parses every
-    /// session on every call.
     cache: Option<PathBuf>,
 }
 
 impl SessionServer {
-    /// Create the session server. `cache` has the same semantics as the CLI's
-    /// global `--cache`: `None` parses every session on each search.
     #[must_use]
     pub fn new(cache: Option<PathBuf>) -> Self {
         let mut tool_router = Self::tool_router();
@@ -199,7 +185,6 @@ impl SessionServer {
     }
 }
 
-/// The `format` values JSON Schema 2020-12 defines.
 const STANDARD_FORMATS: &[&str] = &[
     "date",
     "date-time",
@@ -222,18 +207,6 @@ const STANDARD_FORMATS: &[&str] = &[
     "uuid",
 ];
 
-/// Drop `format` annotations JSON Schema does not define, in place.
-///
-/// `schemars` labels Rust integer widths with OpenAPI-style formats — `uint`
-/// for `usize`, `uint32` for `u32` — which are not JSON Schema formats, so a
-/// strict client logs a warning for every occurrence. Removing them leaves
-/// `type` and `minimum`, which state the same constraint in a form every
-/// validator understands.
-///
-/// This runs over the whole generated document rather than through a
-/// `JsonSchema` derive attribute, because the widths also appear under
-/// `$defs` — `Range_of_uint` for a `std::ops::Range<usize>` field — which a
-/// per-type transform never sees.
 fn strip_nonstandard_formats(schema: &mut JsonObject) {
     if schema
         .get("format")
@@ -249,8 +222,6 @@ fn strip_nonstandard_formats(schema: &mut JsonObject) {
 
 fn strip_nested_formats(value: &mut serde_json::Value) {
     match value {
-        // A property literally named `format` holds a schema, not a string,
-        // so the `as_str` guard above leaves it alone.
         serde_json::Value::Object(object) => strip_nonstandard_formats(object),
         serde_json::Value::Array(items) => items.iter_mut().for_each(strip_nested_formats),
         _ => {}
@@ -263,8 +234,6 @@ fn strip_nested_formats(value: &mut serde_json::Value) {
     reason = "rmcp routes tools through methods on the server instance"
 )]
 impl SessionServer {
-    /// List local sessions newest-first, with the same harness and working
-    /// directory filters as `seam list`, paged by `limit`/`offset`.
     #[tool(
         description = "List local coding-agent sessions newest-first. Optional `from` and `cwd` filters match the seam CLI; omitted filters include all harnesses or directories. Live web sources are not listed here. Optional `limit`/`offset` page the listing; the result carries the pre-paging `total`.",
         annotations(title = "List sessions", read_only_hint = true)
@@ -274,8 +243,6 @@ impl SessionServer {
         Parameters(request): Parameters<ListSessionsRequest>,
     ) -> Result<Json<SessionList>, ErrorData> {
         let from = parse_from(request.from.as_deref())?;
-        // Enumerating a live web account is not offered over MCP; the
-        // refusal is explicit so an agent doesn't read "no sessions" as truth.
         if matches!(
             from,
             Some(HarnessId::ClaudeChat | HarnessId::CoworkRemote | HarnessId::ChatGpt)
@@ -306,14 +273,6 @@ impl SessionServer {
         }))
     }
 
-    /// Search local session content with the same matching, harness, and
-    /// working-directory behavior as `seam query <pattern>`.
-    ///
-    /// The server runs beside whatever its person is doing, so the search
-    /// keeps to half the cores and holds no index: each session is searched
-    /// as it is read. It runs off the async threads, so the server goes on
-    /// hearing the client, and stops reading sessions once the client
-    /// cancels the request or is gone.
     #[tool(
         description = "Search local coding-agent sessions for a literal, case-insensitive pattern: it must appear in a line exactly as written, spaces included. Tool output (command output, file contents read) is searched only when `tool_output` is true. Optional `from`, `cwd`, `git_branch`, `model`, `since`, and `until` filters match the seam CLI flags; omitted filters search all sessions.",
         annotations(title = "Search sessions", read_only_hint = true)
@@ -367,9 +326,6 @@ impl SessionServer {
         Ok(Json(SearchResults { matches }))
     }
 
-    /// Read one session — or a `#range` of its messages — as the
-    /// token-optimized text projection `seam view` prints. The optional
-    /// harness scope behaves like `--from` on `seam continue`.
     #[tool(
         description = "Read a local session by id (any unambiguous prefix) or exact title as token-optimized text. Append `#range` (1-based inclusive, e.g. `abc#5-12`) to read part of it; reads over the byte budget are refused with suggested sub-ranges. Omit `from` to search every harness.",
         annotations(title = "Read session", read_only_hint = true)
@@ -386,8 +342,6 @@ impl SessionServer {
             return render_read_session(src, &common, span_req.as_ref());
         }
         let sessions = discover_scoped(from)?;
-        // A whole-input match (a title that itself contains `#12`) beats the
-        // fragment interpretation, as everywhere else.
         let (src, span_req) = match crate::fragment::parse_ref(&request.id) {
             (_, Some(_)) if super::find_exact(&sessions, from, &request.id).is_some() => {
                 (request.id.as_str(), None)
@@ -419,15 +373,12 @@ fn render_read_session(
             .map_err(|error| ErrorData::invalid_params(error, None))?,
         None => Span(0..total),
     };
-    // `resolve` bounds-checked against `total`, so the render lands.
     let rendered = text::to_text_fragment(common, &span).ok_or_else(|| {
         ErrorData::internal_error(
             format!("range is out of bounds — the session has {total} messages"),
             None,
         )
     })?;
-    // An explicitly requested single message is served whatever its size
-    // — there is no smaller range left to suggest.
     if rendered.len() > READ_BUDGET && span.0.len() > 1 {
         return Err(ErrorData::invalid_params(
             over_budget(src, common, &span, rendered.len()),
@@ -437,9 +388,6 @@ fn render_read_session(
     Ok(rendered)
 }
 
-/// The refusal for an over-budget read: how big it was, and concrete
-/// `#range` chunks — sized from each message's actual rendered bytes — the
-/// caller can request instead.
 fn over_budget(
     src: &str,
     common: &seam_lib::Transcript<seam_lib::Common>,
@@ -468,9 +416,6 @@ fn over_budget(
     )
 }
 
-/// Consecutive message ranges (absolute indices, the first starting at
-/// `start`) each fitting `budget` rendered bytes; a message alone over the
-/// budget gets its own range.
 fn chunk_ranges(sizes: &[usize], start: usize, budget: usize) -> Vec<std::ops::Range<usize>> {
     let mut chunks = Vec::new();
     let mut lo = 0usize;
@@ -489,9 +434,6 @@ fn chunk_ranges(sizes: &[usize], start: usize, budget: usize) -> Vec<std::ops::R
     chunks
 }
 
-// rmcp's macro emits an `async fn` with no `.await`; clippy 1.98's
-// `unused_async_trait_impl` fires on that generated code, not on ours.
-// `unknown_lints` keeps older clippies quiet about the newer lint name.
 #[allow(unknown_lints, clippy::unused_async_trait_impl)]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for SessionServer {
@@ -508,8 +450,6 @@ impl ServerHandler for SessionServer {
     }
 }
 
-/// The same gate as the CLI's `--from`: live sources are read only when the
-/// request names it; an omitted `from` scans local harnesses alone.
 fn discover_scoped(from: Option<HarnessId>) -> Result<Vec<local::Session>, ErrorData> {
     local::discover_scoped(from).map_err(|error| ErrorData::internal_error(error.to_string(), None))
 }
@@ -523,8 +463,6 @@ fn parse_from(from: Option<&str>) -> Result<Option<HarnessId>, ErrorData> {
     })
 }
 
-/// Serve the session tools over stdio until the client disconnects.
-///
 /// # Errors
 /// When the stdio service cannot start or fails while running.
 pub async fn serve(cache: Option<PathBuf>) -> Result<ExitCode, String> {
@@ -584,9 +522,6 @@ mod tests {
 
     #[test]
     fn published_schemas_carry_no_unknown_format() {
-        // Strict MCP clients warn on every `format` they do not recognize.
-        // `usize` and `u32` fields, and the `$defs/Range_of_uint` a
-        // `Range<usize>` generates, are where schemars introduces them.
         fn formats(schema: &serde_json::Value, found: &mut Vec<String>) {
             match schema {
                 serde_json::Value::Object(object) => {
@@ -625,8 +560,6 @@ mod tests {
 
     #[test]
     fn stripping_a_format_keeps_the_constraint() {
-        // `format` goes; `type` and `minimum` — the parts a validator acts
-        // on — stay. A standard format is left in place.
         let mut schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -660,14 +593,9 @@ mod tests {
 
     #[test]
     fn chunking_packs_messages_under_the_budget() {
-        // Two forty-byte messages fit a 100-byte budget; the third spills.
         assert_eq!(chunk_ranges(&[40, 40, 40], 0, 100), [0..2, 2..3]);
-        // A message alone over the budget gets its own range rather than
-        // blocking the split.
         assert_eq!(chunk_ranges(&[10, 500, 10], 0, 100), [0..1, 1..2, 2..3]);
-        // Absolute indices honor the span's start.
         assert_eq!(chunk_ranges(&[60, 60], 4, 100), [4..5, 5..6]);
-        // Everything fitting the budget means one whole-span range.
         assert_eq!(chunk_ranges(&[10, 10], 0, 100), vec![0..2]);
     }
 

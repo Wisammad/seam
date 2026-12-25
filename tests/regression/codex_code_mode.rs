@@ -1,18 +1,8 @@
-//! Issue #104: Codex code mode (`custom_tool_call` named `exec`) stores the
-//! call input as a raw JS string and the result as an array of `input_text`
-//! content items. The Codex reader only accepted string outputs, so the
-//! result arrived empty in every target (Claude Code resumed with "the file
-//! read never returned anything"), and the `OpenCode` writer passed the
-//! string input through, which `opencode import` rejects with "Expected
-//! object ... at `["state"]["input"]`".
-
 use seam_lib::common::{Block, ToolOutput};
 use seam_lib::harness::{claude_code, codex, opencode};
 use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
 
-// The reader only splits an exec script into canonical calls when it is plain
-// `text(await tools.x(..))` statements; control flow stays a raw `exec` call.
 const SCRIPT: &str =
     "for (const cmd of [\"cat marker.txt\"]) { text(await tools.exec_command({cmd})); }\n";
 const MARKER: &str = "The harbour gate code is 4471.";
@@ -51,7 +41,6 @@ fn codex_code_mode_result_survives_and_opencode_input_is_an_object() {
     let native = codex::Codex::from_text(&code_mode_session()).unwrap();
     let common = codex::Codex::to_common(&native).unwrap();
 
-    // The array-of-content-items output must be read, not dropped.
     let result = common
         .body
         .iter()
@@ -69,7 +58,6 @@ fn codex_code_mode_result_survives_and_opencode_input_is_an_object() {
         other @ ToolOutput::Json(_) => panic!("expected text output, got {other:?}"),
     }
 
-    // Claude Code: the tool_result carries the output.
     let claude =
         claude_code::ClaudeCode::to_text(&claude_code::ClaudeCode::from_common(&common).unwrap())
             .unwrap();
@@ -84,8 +72,6 @@ fn codex_code_mode_result_survives_and_opencode_input_is_an_object() {
     assert_eq!(results.len(), 1, "{claude}");
     assert!(results[0].to_string().contains("4471"), "{}", results[0]);
 
-    // OpenCode: `state.input` must be an object that keeps the script, and
-    // the folded output must carry the result.
     let oc = opencode::OpenCode::from_common(&common).unwrap();
     let oc_value: Value = serde_json::from_str(&opencode::OpenCode::to_text(&oc).unwrap()).unwrap();
     let mut tools = Vec::new();
@@ -107,14 +93,9 @@ fn header(status: &str) -> Value {
     json!({"type": "input_text", "text": format!("{status}\nWall time 0.1 seconds\nOutput:\n")})
 }
 
-/// Follow-up to #104: Codex never writes a call's `success` flag; for code
-/// mode the only on-disk failure signal is the `Script failed` status header
-/// (the first content item). Array results used to always import as
-/// non-errors, so a failed script looked successful in every target.
 #[test]
 fn codex_code_mode_failed_script_imports_as_an_error() {
     let cases = [
-        // (result kind, output items, expected is_error)
         (
             "custom_tool_call_output",
             json!([header("Script failed"), {"type": "input_text", "text": "Script error:\nReferenceError: nope is not defined"}]),
@@ -135,7 +116,6 @@ fn codex_code_mode_failed_script_imports_as_an_error() {
             json!([header("Script terminated")]),
             false,
         ),
-        // No code-mode header: no error signal, like a string output.
         (
             "function_call_output",
             json!([{"type": "input_text", "text": "Script failed\nWall time is a phrase in this file"}]),
@@ -176,7 +156,6 @@ fn codex_code_mode_failed_script_imports_as_an_error() {
             .expect("tool result");
         assert_eq!(is_error, expected, "{kind}: {output}");
 
-        // The flag reaches a target: Claude Code's tool_result.is_error.
         let claude = claude_code::ClaudeCode::to_text(
             &claude_code::ClaudeCode::from_common(&common).unwrap(),
         )
@@ -198,11 +177,6 @@ fn codex_code_mode_failed_script_imports_as_an_error() {
     }
 }
 
-/// Follow-up to #104: the `OpenCode` writer wraps a non-object input as
-/// `{"input": <value>}` and flags it in `state.metadata`; the reader must undo
-/// exactly that wrap so Codex -> `OpenCode` -> common returns the original
-/// freeform input, while a genuine `{"input": ...}` tool input (no flag) is
-/// left alone.
 #[test]
 fn opencode_round_trip_restores_codex_freeform_input() {
     use seam_lib::common::Tool;
@@ -234,13 +208,11 @@ fn opencode_round_trip_restores_codex_freeform_input() {
         })
         .unwrap();
     assert_eq!(back_tool, original);
-    // And a second hop writes the same OpenCode session again.
     assert_eq!(
         opencode::OpenCode::to_text(&opencode::OpenCode::from_common(&back).unwrap()).unwrap(),
         text
     );
 
-    // A genuine object input `{"input": "..."}` is not unwrapped.
     let genuine = Tool::Raw {
         tool_name: "custom_tool".into(),
         input: json!({"input": "original"}),

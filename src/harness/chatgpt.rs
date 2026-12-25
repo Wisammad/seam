@@ -1,16 +1,3 @@
-//! `ChatGPT` (`chatgpt.com`): live, pull-only conversations fetched from
-//! `ChatGPT`'s private web API.
-//!
-//! [`ChatGptStore`] discovers and loads conversations with GET requests.
-//! Conversation writes, deletes, and same-harness continues are refused at
-//! every boundary. The store reuses Codex's existing `ChatGPT` login from
-//! `CODEX_HOME/auth.json` (or `~/.codex/auth.json`) without modifying it.
-//!
-//! The native [`Conversation`] preserves the complete parent-linked `mapping`
-//! and every unmodeled server field. Conversion follows `current_node` to the
-//! root. Side branches, citations, UI state, attachments, and unknown content
-//! remain in the native body but cannot all be represented in Common.
-
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
@@ -24,7 +11,6 @@ use crate::transcript::{Codec, Common, Harness, TextCodec, Transcript};
 const SYNTHETIC_ID_NAMESPACE: uuid::Uuid =
     uuid::Uuid::from_u128(0x15a7_ba3d_1802_5e72_ba52_4e5d_93e1_1d01);
 
-/// The `ChatGPT` harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatGpt;
 
@@ -33,7 +19,6 @@ impl Harness for ChatGpt {
     type Body = Conversation;
 }
 
-/// One live `/backend-api/conversation/{id}` response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     #[serde(default)]
@@ -45,7 +30,6 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The server-side conversation id.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.extra
@@ -235,7 +219,6 @@ fn meta_from_conversation(conversation: &Conversation) -> Meta {
         title: string("title"),
         cli_version: None,
         model: conversation_model(conversation),
-        // ChatGPT's conversation payload carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
@@ -444,8 +427,6 @@ fn read_only_error() -> Error {
     }
 }
 
-// ── live remote store ──────────────────────────────────────────────────
-
 #[cfg(feature = "chatgpt")]
 mod remote {
     use std::collections::HashMap;
@@ -472,7 +453,6 @@ mod remote {
     const MAX_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
     const MAX_CODEX_AUTH_BYTES: usize = 1024 * 1024;
 
-    /// A stable reference to one `ChatGPT` conversation.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct ChatGptRef {
         pub conversation_id: String,
@@ -509,7 +489,6 @@ mod remote {
         id_token: Option<String>,
     }
 
-    /// Read-only client for `ChatGPT`'s live web conversation store.
     pub struct ChatGptStore {
         credentials: Credentials,
         agent: BrowserTransport,
@@ -517,9 +496,6 @@ mod remote {
     }
 
     impl ChatGptStore {
-        /// Enumerate `ChatGPT` conversations through an undocumented private
-        /// endpoint. Aggregate discovery never calls this method.
-        ///
         /// ```compile_fail
         /// #![deny(deprecated)]
         /// use seam_lib::harness::chatgpt::ChatGptStore;
@@ -527,22 +503,16 @@ mod remote {
         ///     let _ = store.discover();
         /// }
         /// ```
-        ///
         /// # Errors
         /// When authentication fails or the private response format changes.
         #[deprecated(
+            since = "0.12.0",
             note = "ChatGPT discovery enumerates the selected account through an undocumented private chatgpt.com endpoint that OpenAI can observe or restrict"
         )]
         pub fn discover(&self) -> Result<Vec<Discovered<ChatGptRef>>> {
             <Self as Store>::discover(self)
         }
 
-        /// Reuse the `ChatGPT` login already managed by Codex.
-        ///
-        /// `seam` only reads `CODEX_HOME/auth.json` (or
-        /// `~/.codex/auth.json`). It never refreshes or rewrites Codex's
-        /// credentials.
-        ///
         /// # Errors
         /// When Codex is not signed in with `ChatGPT`, its auth file is
         /// malformed or expired, or the HTTP client cannot start.
@@ -551,8 +521,6 @@ mod remote {
             Self::build(credentials, CHATGPT_BASE_URL.to_string())
         }
 
-        /// Build a direct reference without enumerating the account.
-        ///
         /// # Errors
         /// When `conversation_id` is not a UUID.
         pub fn conversation_ref(&self, conversation_id: String) -> Result<ChatGptRef> {
@@ -592,7 +560,6 @@ mod remote {
             response_json(&response)
         }
 
-        /// One archived state's full paginated conversation list.
         fn list_conversations(&self, is_archived: bool) -> Result<Vec<Discovered<ChatGptRef>>> {
             let mut out = Vec::new();
             let mut offset = 0;
@@ -672,11 +639,6 @@ mod remote {
             eprintln!(
                 "warning: ChatGPT discovery enumerates the selected account through an undocumented private chatgpt.com endpoint that OpenAI can observe or restrict"
             );
-            // The active list and the archived list are two disjoint pages
-            // of the same account: chatgpt.com's own sidebar and its
-            // Settings -> Archived Chats panel query this endpoint with
-            // `is_archived` set to `false` and `true` respectively. Neither
-            // call alone enumerates the account.
             let mut out = self.list_conversations(false)?;
             out.extend(self.list_conversations(true)?);
             Ok(out)
@@ -1114,6 +1076,32 @@ mod remote {
                     .to_ascii_lowercase()
                     .contains("chatgpt-account-id: account-test")
             }));
+        }
+
+        #[test]
+        fn redirects_are_not_followed() {
+            let listener =
+                TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|error| panic!("{error}"));
+            let address = listener
+                .local_addr()
+                .unwrap_or_else(|error| panic!("{error}"));
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap_or_else(|error| panic!("{error}"));
+                let mut bytes = [0_u8; 8192];
+                let _ = stream.read(&mut bytes);
+                write!(stream, "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap_or_else(|error| panic!("{error}"));
+                listener
+            });
+            let store = ChatGptStore::for_test("test-token", format!("http://{address}"))
+                .unwrap_or_else(|error| panic!("{error}"));
+
+            assert!(Store::discover(&store).is_err());
+            let listener = server.join().unwrap_or_else(|_| panic!("server panicked"));
+            listener
+                .set_nonblocking(true)
+                .unwrap_or_else(|error| panic!("{error}"));
+            assert!(listener.accept().is_err());
         }
 
         #[test]

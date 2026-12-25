@@ -1,20 +1,3 @@
-//! Inline images for `seam view` over the kitty graphics protocol.
-//!
-//! The terminal is asked directly whether it speaks the protocol: a graphics
-//! query followed by a primary device attributes request, so a terminal that
-//! answers the second without the first has said no without a timeout.
-//! Ghostty, kitty, `WezTerm`, and Konsole answer yes; everything else keeps the
-//! `omitted` label.
-//!
-//! Each image is transmitted once, ahead of the pager, as a *virtual
-//! placement*. The rendered view then carries Unicode placeholder cells —
-//! U+10EEEE with the image id in the foreground color and row/column
-//! diacritics — that the terminal paints the image over wherever they land.
-//! To the pager they are ordinary colored text, so scrolling, searching, and
-//! jumping in `less` need no cooperation from it beyond `-R`. `less` must
-//! also be told the placeholder is printable (`LESSUTFCHARDEF`); the caller
-//! sets that up.
-
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::process::Command;
@@ -25,11 +8,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use image::{ImageFormat, ImageReader};
 
-/// Cell the terminal replaces with a slice of the referenced image.
 const PLACEHOLDER: char = '\u{10EEEE}';
 
-/// Combining characters that spell row and column numbers on placeholder
-/// cells, in protocol order (kitty's `rowcolumn-diacritics.txt`).
 const DIACRITICS: [char; 297] = [
     '\u{0305}',
     '\u{030D}',
@@ -330,21 +310,15 @@ const DIACRITICS: [char; 297] = [
     '\u{1D244}',
 ];
 
-/// Largest row or column a placeholder can address.
 const MAX_EXTENT: u16 = 297;
 const _: () = assert!(DIACRITICS.len() == MAX_EXTENT as usize);
 
-/// Base64 bytes per transmission chunk, the protocol's maximum.
 const CHUNK: usize = 4096;
 
-/// Images taller or wider than this are not decoded.
 const MAX_PIXELS: u32 = 8192;
 
-/// The first `less` release that honors `LESSUTFCHARDEF`.
 const LESS_PLACEHOLDER_VERSION: u32 = 632;
 
-/// Value of `LESSUTFCHARDEF` that keeps `less` from rendering the placeholder
-/// as `<U+10EEEE>`; appended to any definitions the user already has.
 #[must_use]
 pub fn less_char_definitions(existing: Option<&str>) -> String {
     match existing.map(str::trim).filter(|value| !value.is_empty()) {
@@ -353,7 +327,6 @@ pub fn less_char_definitions(existing: Option<&str>) -> String {
     }
 }
 
-/// Whether the `less` at `program` is new enough to honor `LESSUTFCHARDEF`.
 #[must_use]
 pub fn less_supports_placeholders(program: &str) -> bool {
     Command::new(program)
@@ -365,7 +338,6 @@ pub fn less_supports_placeholders(program: &str) -> bool {
         .is_some_and(|version| version >= LESS_PLACEHOLDER_VERSION)
 }
 
-/// The release number in the first line of `less --version`.
 fn less_version(banner: &str) -> Option<u32> {
     let mut words = banner.lines().next()?.split_whitespace();
     if words.next()? != "less" {
@@ -374,7 +346,6 @@ fn less_version(banner: &str) -> Option<u32> {
     words.next()?.parse().ok()
 }
 
-/// Terminal geometry: the screen in cells and the size of one cell in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cells {
     pub cell_width: u32,
@@ -383,8 +354,6 @@ pub struct Cells {
     pub rows: u16,
 }
 
-/// The terminal's answer to the support query and, if the window size did
-/// not carry pixels, to the cell-size report.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Answer {
@@ -399,8 +368,6 @@ const CELL_SIZE_QUERY: &[u8] = b"\x1b[16t";
 #[cfg(unix)]
 const DEVICE_ATTRIBUTES: &[u8] = b"\x1b[c";
 
-/// The graphics reply (`ESC _ G i=31;OK ESC \`) and cell-size report
-/// (`CSI 6 ; height ; width t`) in what the terminal sent back.
 #[cfg(unix)]
 fn parse_answer(reply: &[u8]) -> Answer {
     let supported = reply
@@ -421,8 +388,6 @@ fn parse_answer(reply: &[u8]) -> Answer {
     Answer { supported, cell }
 }
 
-/// Whether the terminal has answered the device attributes request, which
-/// always comes last.
 #[cfg(unix)]
 fn answer_complete(reply: &[u8]) -> bool {
     reply
@@ -431,9 +396,6 @@ fn answer_complete(reply: &[u8]) -> bool {
         .any(|(window, at)| window == b"\x1b[?" && reply[at + 3..].contains(&b'c'))
 }
 
-/// Ask the controlling terminal whether it draws kitty graphics and how big
-/// its cells are. `None` when there is no terminal, it does not answer, or
-/// its geometry is unknown.
 #[cfg(unix)]
 #[must_use]
 pub fn detect() -> Option<Cells> {
@@ -472,9 +434,6 @@ pub fn detect() -> Option<Cells> {
     let saved = termios::tcgetattr(&tty).ok()?;
     let mut raw = saved.clone();
     raw.make_raw();
-    // Reads return empty after a tenth of a second without input rather
-    // than blocking; `poll` is not an option because macOS does not support
-    // it on terminal devices.
     raw.special_codes[SpecialCodeIndex::VMIN] = 0;
     raw.special_codes[SpecialCodeIndex::VTIME] = 1;
     termios::tcsetattr(&tty, OptionalActions::Now, &raw).ok()?;
@@ -496,8 +455,6 @@ pub fn detect() -> Option<Cells> {
             return None;
         }
         match (&tty).read(&mut chunk) {
-            // A timed-out read: keep waiting until the deadline, which
-            // covers a slow link to a terminal that does answer.
             Ok(0) => {}
             Err(_) => return None,
             Ok(read) => reply.extend_from_slice(&chunk[..read]),
@@ -524,17 +481,12 @@ pub fn detect() -> Option<Cells> {
     None
 }
 
-/// One image ready for the terminal: the escape sequences that transmit it
-/// and the placeholder rows the view carries in its place.
 #[derive(Debug)]
 pub struct Placement {
     pub transmission: Vec<u8>,
     pub placeholder: String,
 }
 
-/// Prepare `bytes` (a PNG, JPEG, or WebP) for display under image `id`,
-/// fitted to `max_columns` and `max_rows` at its natural size or smaller.
-/// `None` when the image cannot be decoded.
 #[must_use]
 pub fn place(
     id: u32,
@@ -579,35 +531,26 @@ pub fn place(
     })
 }
 
-/// The cell box for a `width`×`height` pixel image: its natural size, scaled
-/// down uniformly when it would not fit.
 fn fit(width: u32, height: u32, cells: Cells, max_columns: u16, max_rows: u16) -> (u16, u16) {
     let max_columns = u32::from(max_columns.clamp(1, MAX_EXTENT));
     let max_rows = u32::from(max_rows.clamp(1, MAX_EXTENT));
     let natural_columns = width.div_ceil(cells.cell_width.max(1)).max(1);
     let natural_rows = height.div_ceil(cells.cell_height.max(1)).max(1);
-    // Scale by the tighter constraint, in integer arithmetic: the shrunk
-    // dimension is the limit, the other follows the natural ratio.
     let (columns, rows) = if natural_columns <= max_columns && natural_rows <= max_rows {
         (natural_columns, natural_rows)
     } else if natural_columns * max_rows >= natural_rows * max_columns {
-        // Width is the tighter constraint.
         let rows = (natural_rows * max_columns).div_ceil(natural_columns);
         (max_columns, rows.clamp(1, max_rows))
     } else {
         let columns = (natural_columns * max_rows).div_ceil(natural_rows);
         (columns.clamp(1, max_columns), max_rows)
     };
-    // Both are bounded by MAX_EXTENT, so the narrowing is lossless.
     (
         u16::try_from(columns).unwrap_or(MAX_EXTENT),
         u16::try_from(rows).unwrap_or(MAX_EXTENT),
     )
 }
 
-/// The chunked `a=T,U=1` transmission for `payload` under `id` with the
-/// format and placement `keys`. Responses are suppressed (`q=2`) so nothing
-/// lands on the pager's stdin.
 fn transmission(id: u32, keys: &str, payload: &[u8]) -> Vec<u8> {
     let encoded = BASE64.encode(payload);
     let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(CHUNK).collect();
@@ -626,9 +569,6 @@ fn transmission(id: u32, keys: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `rows` lines of `columns` placeholder cells referencing image `id`. Each
-/// cell carries its own row and column diacritics, so the pager may repaint
-/// any cell in isolation.
 fn placeholder(id: u32, columns: u16, rows: u16) -> String {
     let color = format!(
         "\x1b[38;2;{};{};{}m",
@@ -701,9 +641,7 @@ mod tests {
     fn images_keep_their_natural_size_until_they_would_not_fit() {
         assert_eq!(fit(100, 40, CELLS, 80, 30), (10, 2));
         assert_eq!(fit(105, 41, CELLS, 80, 30), (11, 3));
-        // Twice too wide: halve both.
         assert_eq!(fit(1600, 400, CELLS, 80, 30), (80, 10));
-        // Twice too tall: halve both.
         assert_eq!(fit(400, 1200, CELLS, 80, 30), (20, 30));
         assert_eq!(fit(1, 1, CELLS, 80, 30), (1, 1));
         assert_eq!(fit(100_000, 1, CELLS, 1000, 1000), (MAX_EXTENT, 1));
@@ -740,7 +678,6 @@ mod tests {
             .split("\x1b\\")
             .filter(|chunk| !chunk.is_empty())
             .collect();
-        // 6200 bytes → 8268 base64 chars → 4096 + 4096 + 76.
         assert_eq!(chunks.len(), 3);
         assert!(chunks[0].starts_with("\x1b_Ga=T,U=1,q=2,i=258,f=100,c=4,r=2,m=1;"));
         assert!(chunks[1].starts_with("\x1b_Gm=1;"));

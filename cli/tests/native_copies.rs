@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! `continue` into another harness, run through the real `seam` binary
-//! against a synthetic Claude Code store in a temp home.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,10 +7,6 @@ use std::sync::RwLock;
 
 const ID: &str = "22222222-aaaa-4aaa-8aaa-000000000001";
 
-/// A child forked while a fake CLI is open for writing keeps it open until
-/// the child runs its own program, and running the fake meanwhile fails with
-/// "Text file busy". Writing a fake excludes spawning, and `spawn` returns
-/// only once the child runs its program.
 static SPAWN: RwLock<()> = RwLock::new(());
 
 struct Env {
@@ -21,8 +14,6 @@ struct Env {
 }
 
 impl Env {
-    /// A two-message Claude Code session whose reply carries reasoning,
-    /// recorded in the project directory `project`.
     fn new() -> Self {
         let env = Self {
             home: tempfile::tempdir().unwrap(),
@@ -145,8 +136,6 @@ fn a_copy_into_pi_keeps_its_reasoning() {
     assert!(written_text(&env.dir("pi")).contains("PLAIN-REASONING"));
 }
 
-/// A fake CLI in `bin` running the shell `script`; returns the
-/// `TRANSCRIPT_<HARNESS>_RESUME_CMD` that names it with `args`.
 #[cfg(unix)]
 fn fake_cli(env: &Env, name: &str, script: &str, args: &str) -> String {
     use std::os::unix::fs::PermissionsExt as _;
@@ -253,7 +242,8 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
     let script = "case \"$1 $2\" in\n\
         \"--version \") echo 'opencode v2.1.4' ;;\n\
         \"debug config\") printf '[{\"type\":\"document\",\"path\":\"c\",\"info\":{\"model\":\"p/%s\"}}]' \"$(basename \"$PWD\")\" ;;\n\
-        \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; echo 'Imported session: ses_fake' ;;\n\
+        \"session import\") for last; do :; done; cp \"$last\" \"$IMPORTED\"; ls -l \"$last\" | cut -c1-10 > \"$IMPORTED.mode\"\n\
+        [ -n \"$SILENT\" ] && exit 0; echo 'Imported session: ses_fake' ;;\n\
         *) exit 1 ;;\n\
         esac";
     fake_cli(&env, "opencode", script, "");
@@ -289,6 +279,26 @@ fn a_copy_into_opencode_takes_the_model_its_project_configures() {
         replies.iter().all(|m| m["model"]["id"] == "project"),
         "{replies:?}"
     );
+    assert_eq!(
+        fs::read_to_string(env.dir("imported.json.mode")).unwrap(),
+        "-rw-------\n"
+    );
+    let (ok, out) = env.run(
+        &[
+            "continue",
+            ID,
+            "--from",
+            "claude-code",
+            "--with",
+            "opencode",
+        ],
+        &[
+            ("PATH", &path),
+            ("IMPORTED", &imported.display().to_string()),
+            ("SILENT", "1"),
+        ],
+    );
+    assert!(!ok, "{out}");
 }
 
 #[test]

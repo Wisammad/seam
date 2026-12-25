@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! `share`, `shared` and `take` through the real `seam` binary, against a
-//! temp repository, a local bare `origin` and a teammate's clone.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +85,6 @@ impl Env {
         (out.status.success(), text)
     }
 
-    /// Ann's session in `cwd`, in a pi store of her own; returns its id.
     fn session(&self, cwd: &Path) -> String {
         let file = self.path("home/chat.json");
         let doc = serde_json::json!({
@@ -117,7 +113,6 @@ impl Env {
     }
 }
 
-/// The one session written to pi's store: its header and the whole text.
 fn pi_session(env: &Env) -> (serde_json::Value, String) {
     let dirs: Vec<_> = fs::read_dir(env.path("home/pi")).unwrap().collect();
     assert_eq!(dirs.len(), 1);
