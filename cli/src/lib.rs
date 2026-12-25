@@ -308,6 +308,7 @@ impl clap::builder::TypedValueParser for HarnessParser {
     }
 }
 
+#[must_use = "return this from main, or the exit status is lost"]
 pub fn run(cli: Cli) -> ExitCode {
     let options = Options {
         program: None,
@@ -334,6 +335,7 @@ pub fn run(cli: Cli) -> ExitCode {
     })
 }
 
+#[must_use = "return this from main, or the exit status is lost"]
 pub fn pick() -> ExitCode {
     picker::run().unwrap_or_else(|e| {
         eprintln!("error: {e}");

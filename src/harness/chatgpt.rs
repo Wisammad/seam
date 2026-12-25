@@ -506,6 +506,7 @@ mod remote {
         /// # Errors
         /// When authentication fails or the private response format changes.
         #[deprecated(
+            since = "0.12.0",
             note = "ChatGPT discovery enumerates the selected account through an undocumented private chatgpt.com endpoint that OpenAI can observe or restrict"
         )]
         pub fn discover(&self) -> Result<Vec<Discovered<ChatGptRef>>> {

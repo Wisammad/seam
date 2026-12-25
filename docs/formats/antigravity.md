@@ -42,9 +42,10 @@ Conversations live at `conversations/<uuid>.db`, plain SQLite with
 is live. Discovery lists `*.db` files in that directory and opens each
 read-only; files that don't parse as an Antigravity database (older `.pb`
 files, foreign SQLite) are silently skipped. The database is the resume
-carrier — `agy --conversation=<id>` rebuilds context from the steps alone —
-but a missing `brain/<id>/` directory wedges the CLI on resume, so seam's
-`save` always writes both.
+carrier — `agy --conversation=<id>` rebuilds context from the steps alone, and
+silently starts a fresh session when the database is missing — and a missing
+`brain/<id>/` directory wedges the CLI on resume, so seam's `save` always
+writes both.
 
 ## Dissection of a transcript
 
@@ -105,7 +106,8 @@ field 19):
   survive as `stop-<n>` / `model-<n>` strings.
 - **Blob-level losslessness only.** Every table row round-trips
   byte-for-byte through the native body, but conversion through Common
-  drops: `toolAction`/`toolSummary` display strings inside typed tool args,
+  drops: `toolAction`/`toolSummary` display strings inside typed tool args
+  (`Tool::Raw` calls keep them),
   per-call binary `thinking_signature` blobs, and bookkeeping steps'
   message-level presence. Edit/Write results are derived data and come back
   as canonical `{"file": …, "edited"|"created": true}` JSON; assistant-side

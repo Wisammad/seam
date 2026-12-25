@@ -1357,6 +1357,7 @@ mod remote {
         /// When authentication fails, Claude rejects the request, or its
         /// private response format changes.
         #[deprecated(
+            since = "0.10.0",
             note = "Claude Chat discovery enumerates the selected account's conversation list through an undocumented private claude.ai endpoint that Anthropic can observe or restrict"
         )]
         pub fn discover(&self) -> Result<Vec<Discovered<ClaudeChatRef>>> {

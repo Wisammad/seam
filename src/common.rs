@@ -407,89 +407,6 @@ struct BashArgs<S = String> {
     run_in_background: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn typed_tool_round_trips() {
-        let input = json!({
-            "file_path": "/a/b.rs",
-            "old_string": "x",
-            "new_string": "y",
-        });
-        let tool = Tool::from_canonical("Edit", input.clone());
-        assert!(matches!(tool, Tool::Edit { .. }));
-        let (name, back) = tool.to_canonical();
-        assert_eq!(name, "Edit");
-        assert_eq!(back, input);
-    }
-
-    #[test]
-    fn edit_preserves_replace_all() {
-        let input = json!({
-            "file_path": "/a", "old_string": "x", "new_string": "y", "replace_all": true,
-        });
-        let (_, back) = Tool::from_canonical("Edit", input.clone()).to_canonical();
-        assert_eq!(back, input);
-    }
-
-    #[test]
-    fn unknown_key_on_known_tool_falls_back_to_raw_losslessly() {
-        let input = json!({"file_path": "/a", "surprise": 1});
-        let tool = Tool::from_canonical("Read", input.clone());
-        match &tool {
-            Tool::Raw {
-                tool_name,
-                input: kept,
-            } => {
-                assert_eq!(tool_name, "Read");
-                assert_eq!(*kept, input);
-            }
-            other => panic!("expected Raw, got {other:?}"),
-        }
-        assert_eq!(tool.to_canonical(), ("Read".to_string(), input));
-    }
-
-    #[test]
-    fn mcp_tool_is_raw() {
-        let input = json!({"q": "hello"});
-        let tool = Tool::from_canonical("mcp__search__query", input.clone());
-        assert_eq!(
-            tool.to_canonical(),
-            ("mcp__search__query".to_string(), input)
-        );
-    }
-
-    #[test]
-    fn multi_edit_with_unknown_edit_key_is_raw() {
-        let input = json!({
-            "file_path": "/f",
-            "edits": [{"old_string": "x", "new_string": "y", "surprise": 1}],
-        });
-        let tool = Tool::from_canonical("MultiEdit", input.clone());
-        assert!(matches!(tool, Tool::Raw { .. }), "got {tool:?}");
-        assert_eq!(tool.to_canonical(), ("MultiEdit".to_string(), input));
-    }
-
-    #[test]
-    fn bash_keeps_incidental_fields() {
-        let input = json!({"command": "ls", "description": "list", "timeout_ms": 5000});
-        let tool = Tool::from_canonical("Bash", input.clone());
-        assert!(matches!(tool, Tool::Bash { .. }));
-        assert_eq!(tool.to_canonical().1, input);
-    }
-
-    #[test]
-    fn a_hunk_placed_by_a_named_anchor_stays_a_patch() {
-        let bare = "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** End Patch";
-        assert!(patch_edits(bare).is_some());
-        let anchored = bare.replace("@@\n", "@@ def g():\n");
-        assert_eq!(patch_edits(&anchored), None);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditOp {
@@ -603,4 +520,87 @@ pub(crate) fn parse_patch(patch: &str) -> Option<Vec<PatchFile>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn typed_tool_round_trips() {
+        let input = json!({
+            "file_path": "/a/b.rs",
+            "old_string": "x",
+            "new_string": "y",
+        });
+        let tool = Tool::from_canonical("Edit", input.clone());
+        assert!(matches!(tool, Tool::Edit { .. }));
+        let (name, back) = tool.to_canonical();
+        assert_eq!(name, "Edit");
+        assert_eq!(back, input);
+    }
+
+    #[test]
+    fn edit_preserves_replace_all() {
+        let input = json!({
+            "file_path": "/a", "old_string": "x", "new_string": "y", "replace_all": true,
+        });
+        let (_, back) = Tool::from_canonical("Edit", input.clone()).to_canonical();
+        assert_eq!(back, input);
+    }
+
+    #[test]
+    fn unknown_key_on_known_tool_falls_back_to_raw_losslessly() {
+        let input = json!({"file_path": "/a", "surprise": 1});
+        let tool = Tool::from_canonical("Read", input.clone());
+        match &tool {
+            Tool::Raw {
+                tool_name,
+                input: kept,
+            } => {
+                assert_eq!(tool_name, "Read");
+                assert_eq!(*kept, input);
+            }
+            other => panic!("expected Raw, got {other:?}"),
+        }
+        assert_eq!(tool.to_canonical(), ("Read".to_string(), input));
+    }
+
+    #[test]
+    fn mcp_tool_is_raw() {
+        let input = json!({"q": "hello"});
+        let tool = Tool::from_canonical("mcp__search__query", input.clone());
+        assert_eq!(
+            tool.to_canonical(),
+            ("mcp__search__query".to_string(), input)
+        );
+    }
+
+    #[test]
+    fn multi_edit_with_unknown_edit_key_is_raw() {
+        let input = json!({
+            "file_path": "/f",
+            "edits": [{"old_string": "x", "new_string": "y", "surprise": 1}],
+        });
+        let tool = Tool::from_canonical("MultiEdit", input.clone());
+        assert!(matches!(tool, Tool::Raw { .. }), "got {tool:?}");
+        assert_eq!(tool.to_canonical(), ("MultiEdit".to_string(), input));
+    }
+
+    #[test]
+    fn bash_keeps_incidental_fields() {
+        let input = json!({"command": "ls", "description": "list", "timeout_ms": 5000});
+        let tool = Tool::from_canonical("Bash", input.clone());
+        assert!(matches!(tool, Tool::Bash { .. }));
+        assert_eq!(tool.to_canonical().1, input);
+    }
+
+    #[test]
+    fn a_hunk_placed_by_a_named_anchor_stays_a_patch() {
+        let bare = "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** End Patch";
+        assert!(patch_edits(bare).is_some());
+        let anchored = bare.replace("@@\n", "@@ def g():\n");
+        assert_eq!(patch_edits(&anchored), None);
+    }
 }
