@@ -1,6 +1,3 @@
-//! `seam` with no arguments: paste the resume command an agent printed, pick
-//! the agent, model and effort to continue in, and open the session there.
-
 use std::collections::HashMap;
 use std::io::IsTerminal as _;
 use std::path::Path;
@@ -33,8 +30,6 @@ struct Pasted {
     id: String,
 }
 
-/// Sources: each agent's exit hint, and `claude`, `opencode` and
-/// `cursor-agent --help`.
 fn parse_paste(input: &str) -> Result<Pasted, String> {
     let words: Vec<&str> = input.split_whitespace().collect();
     let parsed = match words.as_slice() {
@@ -61,9 +56,6 @@ fn parse_paste(input: &str) -> Result<Pasted, String> {
     }
 }
 
-/// The id in Claude Code's printed `--resume <id>`, which carries the
-/// session's launch flags as `--flag value` pairs when it had any (`claude
-/// --model m --effort e --resume <id>`).
 fn claude_resume_id<'a>(words: &[&'a str]) -> Option<&'a str> {
     let mut id = None;
     for pair in words.chunks(2) {
@@ -79,8 +71,6 @@ fn claude_resume_id<'a>(words: &[&'a str]) -> Option<&'a str> {
     id
 }
 
-/// A model a target CLI can run, the effort levels it offers, and the one to
-/// preselect.
 #[derive(Debug, PartialEq)]
 struct Model {
     id: String,
@@ -89,7 +79,6 @@ struct Model {
     effort: Option<String>,
 }
 
-/// The models to offer for a target and which one is preselected.
 #[derive(Debug, PartialEq)]
 struct Catalog {
     models: Vec<Model>,
@@ -97,7 +86,6 @@ struct Catalog {
 }
 
 impl Catalog {
-    /// `models` with `configured` preselected, added when the list lacks it.
     fn with_default(mut models: Vec<Model>, configured: Option<Model>) -> Self {
         let default = match configured {
             Some(configured) => {
@@ -114,7 +102,6 @@ impl Catalog {
     }
 }
 
-/// `seam` with no arguments.
 pub(crate) fn run() -> Result<ExitCode, String> {
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Err(format!(
@@ -164,7 +151,6 @@ pub(crate) fn run() -> Result<ExitCode, String> {
     } else if let (HarnessId::ClaudeCode, Ok(level)) =
         (target, std::env::var("CLAUDE_CODE_EFFORT_LEVEL"))
     {
-        // It outranks `--effort` (https://code.claude.com/docs/en/model-config).
         eprintln!("CLAUDE_CODE_EFFORT_LEVEL={level} is set, so Claude Code runs at {level}.");
         None
     } else if model.efforts.is_empty() {
@@ -194,7 +180,6 @@ pub(crate) fn run() -> Result<ExitCode, String> {
     let metadata = picked.as_ref().map(|m| serde_json::json!({ "model": m }));
     let resume_id = crate::prepared_resume_id(found, Some(target), None, None, metadata.as_ref())?;
     let extra = launch_args(target, &model.id, effort);
-    // A copy already carries the picked model from its import.
     if let Some(picked) = picked.as_ref().filter(|_| found.harness == target) {
         output(&cli(target), &opencode_switch_args(dir, &resume_id, picked))?;
     }
@@ -218,10 +203,6 @@ fn agent_name(harness: HarnessId) -> &'static str {
     }
 }
 
-/// The flags each CLI documents in its `--help` for one launch: `claude
-/// --model --effort`, `codex resume -m -c model_reasoning_effort=`,
-/// `cursor-agent --model`. `OpenCode`'s interactive command has none; its
-/// session model is switched through its API instead.
 fn launch_args(target: HarnessId, model: &str, effort: Option<&str>) -> Vec<String> {
     let mut args = match target {
         HarnessId::ClaudeCode | HarnessId::Cursor => vec!["--model".into(), model.into()],
@@ -248,13 +229,10 @@ fn catalog(target: HarnessId, dir: Option<&str>) -> Result<Catalog, String> {
     }
 }
 
-/// The binary the session is resumed with.
 fn cli(target: HarnessId) -> String {
     crate::local::resume_command(target, "").0
 }
 
-/// A config file's text, or `None` when the file does not exist (the CLI
-/// then runs with its built-in defaults).
 fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -263,9 +241,6 @@ fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Claude Code has no command that lists models. These are the models and
-/// effort levels in <https://code.claude.com/docs/en/model-config> ("Model
-/// aliases" and "Adjust effort level"), checked for Claude Code 2.1.355.
 const CLAUDE_MODELS: [(&str, &str); 7] = [
     ("default", "Account default (default)"),
     ("claude-fable-5-2", "Fable 5.2"),
@@ -276,7 +251,6 @@ const CLAUDE_MODELS: [(&str, &str); 7] = [
     ("claude-haiku-5-5", "Haiku 5.5"),
 ];
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-/// The documented default effort of every model in [`CLAUDE_MODELS`].
 const CLAUDE_DEFAULT_EFFORT: &str = "medium";
 
 #[derive(Deserialize, Default)]
@@ -311,11 +285,6 @@ fn claude_settings(text: &str) -> Result<ClaudeSettings, serde_json::Error> {
     serde_json::from_str(text)
 }
 
-/// The documented models, with the user's `model` setting preselected and
-/// each model's saved `modelSettings` effort (the user file's top-level
-/// `effortLevel` does not apply to these models, per the docs). The account
-/// default and a configured alias name no model seam can key that effort by,
-/// so they offer no effort and Claude Code applies its own.
 fn claude_models(settings: &ClaudeSettings) -> Catalog {
     let unresolved = |id: &str, label: &str| Model {
         id: id.to_string(),
@@ -377,9 +346,6 @@ struct CodexConfig {
     model_reasoning_effort: Option<String>,
 }
 
-/// Models from `codex debug models` (the catalog Codex's own `/model` picker
-/// lists: `visibility` "list", in `priority` order), defaults from
-/// `$CODEX_HOME/config.toml`.
 fn codex_catalog() -> Result<Catalog, String> {
     let store = codex::CodexStore::default_root()
         .ok_or("cannot find the Codex home directory (no home directory)")?;
@@ -415,7 +381,6 @@ fn codex_models(listed: CodexModels, config: &CodexConfig) -> Catalog {
                 .into_iter()
                 .map(|l| l.effort)
                 .collect();
-            // Codex sends the configured effort with any model.
             let configured = config
                 .model_reasoning_effort
                 .clone()
@@ -462,13 +427,8 @@ struct OpenCodeVariant {
     id: String,
 }
 
-/// `OpenCode`'s name for a model's own default: the TUI records it as the
-/// variant `default`, and the API takes it as no variant at all.
 const OPENCODE_DEFAULT_VARIANT: &str = "default";
 
-/// Models and their variants from `opencode api model.list` (the same models
-/// `opencode models` prints), preselecting `opencode api model.default`, the
-/// model `OpenCode` uses when a session has none of its own.
 fn opencode_catalog(dir: Option<&str>) -> Result<Catalog, String> {
     let bin = cli(HarnessId::OpenCode);
     let listed: OpenCodeModels =
@@ -511,8 +471,6 @@ fn opencode_model(model: &str, effort: Option<&str>) -> Result<opencode::ModelRe
     })
 }
 
-/// `opencode api` in the session's project: the background service it calls
-/// takes the project from `location[directory]`, not the caller's folder.
 fn opencode_api(dir: Option<&str>, args: &[&str]) -> Vec<String> {
     let mut all = vec!["api".to_string()];
     all.extend(args.iter().map(ToString::to_string));
@@ -522,8 +480,6 @@ fn opencode_api(dir: Option<&str>, args: &[&str]) -> Vec<String> {
     all
 }
 
-/// `OpenCode`'s own `session.switchModel` API, as its TUI calls it when the
-/// model is changed.
 fn opencode_switch_args(
     dir: Option<&str>,
     session: &str,
@@ -552,9 +508,6 @@ struct CursorConfigModel {
     model_id: String,
 }
 
-/// Models from `cursor-agent models` (`<id> - <name>` lines), preselecting
-/// the `model` in `~/.cursor/cli-config.json`, else the one the listing
-/// marks `(default)`.
 fn cursor_catalog() -> Result<Catalog, String> {
     let store = cursor::CursorStore::default_root()
         .ok_or("cannot find the Cursor directory (no home directory)")?;

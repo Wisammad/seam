@@ -1,12 +1,3 @@
-//! `seam export` — write a session as a Simple interchange document.
-//!
-//! The source is resolved exactly like `view` (id or exact title, optional
-//! `#range`). The output is the full-fidelity Simple rendering of the
-//! canonical model — every `Transcript<Common>` field has a slot in Simple —
-//! so the document is the session as seam sees it, detached from any
-//! harness's store. `seam continue <file> --with <harness>` brings it
-//! back into a harness, on this machine or another.
-
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -25,8 +16,6 @@ pub fn cmd_export(
         Some(path) => {
             std::fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
         }
-        // A failed write means the reader is gone (`seam export … | head`):
-        // finish quietly instead of panicking the way `print!` would.
         None => {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes());
         }
@@ -34,7 +23,6 @@ pub fn cmd_export(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The session `source` names, cut to its `#range` if it has one.
 pub fn selected(source: &str, from: Option<HarnessId>) -> Result<Transcript<Common>, String> {
     let (common, request) = view::load_source(source, from)?;
     match &request {
@@ -43,8 +31,6 @@ pub fn selected(source: &str, from: Option<HarnessId>) -> Result<Transcript<Comm
     }
 }
 
-/// The Simple document for `common`: the canonical model rendered through
-/// the Simple codec, which keeps every field.
 pub fn render(common: &Transcript<Common>) -> Result<String, String> {
     let native = Simple::from_common(common).map_err(|e| e.to_string())?;
     Simple::to_text(&native).map_err(|e| e.to_string())
@@ -60,7 +46,6 @@ mod tests {
     use seam_lib::harness::simple::Simple;
     use seam_lib::{Codec, TextCodec, Transcript};
 
-    /// A transcript with every canonical field populated.
     #[allow(clippy::too_many_lines)]
     fn full() -> Transcript<seam_lib::Common> {
         let t0 = Utc.with_ymd_and_hms(2026, 8, 21, 9, 30, 0).unwrap();

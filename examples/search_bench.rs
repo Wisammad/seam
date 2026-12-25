@@ -1,13 +1,3 @@
-//! Benchmark `seam_lib::search` against the real sessions on this machine.
-//!
-//! ```text
-//! cargo run --release --example search_bench            # index everything, time queries
-//! cargo run --release --example search_bench -- relay   # also print top hits for a pattern
-//! ```
-//!
-//! Loads local sessions, builds an [`Index`], and times fuzzy/substring
-//! queries.
-
 use std::time::Instant;
 
 use seam_lib::harness::{campfire, claude_code, codex, cursor, grok, pi};
@@ -73,7 +63,7 @@ fn main() {
     for query in [
         Query::fuzzy("relay protocol refactor"),
         Query::fuzzy("srch"),
-        Query::fuzzy("e"), // pathological: matches nearly every line
+        Query::fuzzy("e"),
         Query::substring("panic"),
         {
             let mut q = Query::substring("error");
@@ -81,7 +71,6 @@ fn main() {
             q
         },
         {
-            // Picker-style per-keystroke query.
             let mut q = Query::fuzzy("relay protocol refactor");
             q.limit = Some(64);
             q
@@ -98,7 +87,6 @@ fn main() {
 const RUNS: u32 = 20;
 
 fn bench(index: &Index, query: &Query) {
-    // Warm once, then average a burst — the per-keystroke number.
     let _ = index.query(query);
     let start = Instant::now();
     let mut docs = 0;
@@ -149,11 +137,8 @@ fn load_files<C, S>(
     S: Store<H = C>,
     S::Ref: std::fmt::Debug,
 {
-    // A harness that isn't installed on this machine has no root to scan.
     if let Some(store) = store {
         for found in store.discover().unwrap_or_default() {
-            // Keyed by source too: sessions sharing an id (Claude Code
-            // duplicates a sessionId across project dirs) must all count.
             let source = format!("{:?}", found.reference);
             match store
                 .load(&found.reference)

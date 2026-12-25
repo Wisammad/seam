@@ -1,10 +1,3 @@
-//! Per-harness implementations.
-//!
-//! Each harness is one flat file defining its native record types (its
-//! [`Harness::Body`](crate::Harness)), its [`Codec`](crate::Codec) to and from
-//! [`Common`](crate::Common), and its [`Store`](crate::Store). The core
-//! compiles with none of them present.
-
 pub mod amp;
 pub mod antigravity;
 pub mod campfire;
@@ -28,8 +21,6 @@ pub mod simple;
 
 pub(crate) mod jsonl;
 
-/// `text` as one POSIX shell word: bare when it is plainly safe, else in
-/// single quotes.
 pub(crate) fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text.chars().all(|c| {
@@ -42,7 +33,6 @@ pub(crate) fn shell_quote(text: &str) -> String {
     }
 }
 
-/// `path` as one shell word no command reads as an option.
 pub(crate) fn shell_path(path: &str) -> String {
     if path.starts_with('-') {
         shell_quote(&format!("./{path}"))
@@ -51,10 +41,6 @@ pub(crate) fn shell_path(path: &str) -> String {
     }
 }
 
-/// `run` on the harness binary `bin`. npm-installed harnesses are `.cmd`
-/// shims on Windows, which `CreateProcess` won't resolve from the bare name;
-/// the explicit extension makes std route the launch through cmd.exe.
-///
 /// # Errors
 /// The bare name's error, when `run` fails on it (and on the shim).
 pub fn with_cmd_shim<T>(
@@ -69,15 +55,6 @@ pub fn with_cmd_shim<T>(
     }
 }
 
-/// Map `items` across the machine's cores, dropping the `None`s and keeping
-/// input order.
-///
-/// Discovery reads and scans one file per session, which is the bulk of what
-/// `list` and `query` do before they can show anything; the work is
-/// per-file-independent, so it fans out. Chunks are contiguous and
-/// concatenated in order, so the result matches the sequential one exactly.
-///
-/// wasm32 has no threads and maps sequentially.
 pub(crate) fn filter_map_parallel<T, U>(items: &[T], f: impl Fn(&T) -> Option<U> + Sync) -> Vec<U>
 where
     T: Sync,
@@ -92,7 +69,6 @@ where
         let workers = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(items.len());
-        // One core, or too little work to be worth a thread.
         if workers <= 1 || items.len() < 8 {
             return items.iter().filter_map(f).collect();
         }
@@ -103,8 +79,6 @@ where
                 .chunks(chunk)
                 .map(|part| scope.spawn(move || part.iter().filter_map(f).collect::<Vec<U>>()))
                 .collect();
-            // A worker that panicked contributes nothing, the way an
-            // unreadable session does.
             handles
                 .into_iter()
                 .flat_map(|h| h.join().unwrap_or_default())
@@ -113,13 +87,6 @@ where
     }
 }
 
-/// Guard a transcript-supplied session id before it becomes a path segment.
-///
-/// Ids are copied verbatim out of session files, so a store must treat them
-/// as untrusted: joined into a path, `../x` escapes the store root and an
-/// absolute id replaces it entirely. Only a single, plain component is
-/// accepted — no separators, no `.`/`..`, no drive-style `:`, no control
-/// characters, not empty.
 pub(crate) fn checked_id_component(harness: &'static str, id: &str) -> crate::Result<()> {
     let ok = !id.is_empty()
         && id != "."
@@ -139,10 +106,6 @@ pub(crate) fn checked_id_component(harness: &'static str, id: &str) -> crate::Re
     }
 }
 
-/// The user's home directory, resolved the way the harness CLIs themselves
-/// resolve it: `$HOME` on Unix; on Windows `%USERPROFILE%` first (Node's
-/// `os.homedir()` and Rust's home crates ignore `$HOME` there), with `$HOME`
-/// as a fallback for MSYS/Cygwin-style shells.
 pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     let home = std::env::var_os("USERPROFILE")

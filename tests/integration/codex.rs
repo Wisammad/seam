@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for Codex Store fidelity, `to_common` aggregation, and
-//! Common codec fixpoints.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::codex;
@@ -12,8 +9,6 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// Fixture covering image input, reasoning, shell, `apply_patch`, web search,
-/// assistant text, usage, and model backfill.
 fn exercise_rollout() -> String {
     [
         r#"{"timestamp":"2026-04-01T00:00:00Z","type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-5.2-codex"}}"#,
@@ -45,34 +40,27 @@ fn to_common_runs_the_full_aggregation() {
         .unwrap()
         .body;
 
-    // The duplicate function_call_output for call-shell is deduped against the
-    // canonical exec_command_end, leaving 9 messages.
     assert_eq!(msgs.len(), 9);
 
-    // user: text + image
     assert!(
         matches!(&msgs[0].content[0], common::Block::Text { text } if text == "Please inspect this image")
     );
     assert!(matches!(&msgs[0].content[1], common::Block::Image { .. }));
 
-    // reasoning summary -> thinking (encrypted_content dropped)
     assert!(
         matches!(&msgs[1].content[0], common::Block::Thinking { text, .. } if text == "Inspecting project files")
     );
 
-    // exec_command -> typed Bash
     assert!(matches!(
         &msgs[2].content[0],
         common::Block::ToolUse { id, tool: common::Tool::Bash { command, .. } } if id == "call-shell" && command == "ls"
     ));
-    // canonical exec result (from the event log), not the mirror fallback
     assert!(matches!(
         &msgs[3].content[0],
         common::Block::ToolResult { tool_use_id, content: common::ToolOutput::Text(t), is_error: false }
             if tool_use_id == "call-shell" && t == "file1\nfile2\n"
     ));
 
-    // apply_patch single hunk -> typed Edit
     assert!(matches!(
         &msgs[4].content[0],
         common::Block::ToolUse { tool: common::Tool::Edit { file_path, old_string, new_string, .. }, .. }
@@ -83,7 +71,6 @@ fn to_common_runs_the_full_aggregation() {
         common::Block::ToolResult { tool_use_id, .. } if tool_use_id == "call-patch"
     ));
 
-    // web-search result pairs back to the call via the action key.
     assert!(matches!(
         &msgs[6].content[0],
         common::Block::ToolResult { tool_use_id, content: common::ToolOutput::Text(t), .. }
@@ -94,7 +81,6 @@ fn to_common_runs_the_full_aggregation() {
         common::Block::ToolUse { id, tool: common::Tool::Raw { tool_name, .. } } if id == "ws-1" && tool_name == "WebSearch"
     ));
 
-    // final assistant text, with model + usage backfilled from the turn.
     assert!(matches!(&msgs[8].content[0], common::Block::Text { text } if text == "Done."));
     assert_eq!(msgs[8].model.as_deref(), Some("gpt-5.2-codex"));
     let usage = msgs[8].usage.unwrap();
@@ -145,8 +131,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let reloaded = store.load(&saved.reference).unwrap();
 
     assert_eq!(loaded.body, reloaded.body);
-    // Landed under YYYY/MM/DD with a rollout-<ts>-<id> name. Compare path
-    // components, not the string — separators differ on Windows.
     let components: Vec<_> = saved
         .reference
         .components()
@@ -182,9 +166,6 @@ fn discover_extracts_metadata() {
     assert_eq!(meta.cli_version.as_deref(), Some("0.104.0"));
 }
 
-/// Codex's own `/archive` (TUI) / `codex archive` (CLI) moves a rollout out
-/// of the dated `sessions_dir` tree into a flat sibling `archived_sessions`
-/// directory. Discovery must still find it there.
 #[test]
 fn discover_includes_archived_sessions() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,8 +203,6 @@ fn discover_includes_archived_sessions() {
     assert_eq!(ids, vec!["sess-active", "sess-archived"]);
 }
 
-/// A store with no known archived directory (the common case for a
-/// hand-built `sessions_dir`) only discovers the active tree.
 #[test]
 fn discover_without_archived_dir_only_finds_active_sessions() {
     let dir = tempfile::tempdir().unwrap();
@@ -241,9 +220,6 @@ fn discover_without_archived_dir_only_finds_active_sessions() {
     assert_eq!(found[0].meta.id, "sess-1");
 }
 
-/// Codex reads the plain rollout when a compressed copy sits beside it, as
-/// one does for a moment while Codex compresses or expands a session.
-/// Discovery lists that one, so the session appears once.
 #[cfg(feature = "codex_zstd")]
 #[test]
 fn discover_lists_a_rollout_once_when_both_forms_exist() {
@@ -266,9 +242,6 @@ fn discover_lists_a_rollout_once_when_both_forms_exist() {
     assert_eq!(found[0].reference, plain);
 }
 
-/// A rollout with no id inside takes its file name's, and a compressed
-/// rollout's name is the plain name with `.zst` after it: both forms of one
-/// session must come out with the same id.
 #[cfg(feature = "codex_zstd")]
 #[test]
 fn load_names_a_compressed_rollout_as_its_plain_form() {
@@ -299,11 +272,6 @@ fn load_names_a_compressed_rollout_as_its_plain_form() {
     );
 }
 
-/// Shaped at codex's granularity: each assistant block is its own message
-/// (codex stores one `response_item` per line), every assistant turn carries a
-/// model, only the final text turn carries usage, and `stop_reason` is None
-/// (codex has no stop reason). This is exactly what `to_common` produces, so
-/// `from_common`/`to_common` is a clean fixpoint.
 fn sample_common() -> Transcript<Common> {
     let meta = common::Meta {
         id: "sess-1".into(),
@@ -387,8 +355,6 @@ fn sample_common() -> Transcript<Common> {
     Transcript::new(meta, body)
 }
 
-/// Codex call ids are `call_<32 hex>`, so a round trip renames them; number
-/// them by first use to compare the rest.
 fn renumber_ids(mut t: Transcript<Common>) -> Transcript<Common> {
     let mut ids = std::collections::HashMap::new();
     let mut number = |id: &mut String| {
@@ -405,7 +371,6 @@ fn renumber_ids(mut t: Transcript<Common>) -> Transcript<Common> {
     t
 }
 
-/// The JavaScript of every code-mode `exec` call, in order.
 fn exec_scripts(native: &Transcript<codex::Codex>) -> Vec<&str> {
     native
         .body
@@ -489,7 +454,6 @@ fn from_common_preserves_interleaved_block_ordering() {
         ]
     );
 
-    // Verify first message text came before the tool call
     let first_text = native.body[4].payload["content"][0]["text"]
         .as_str()
         .unwrap();
@@ -542,8 +506,6 @@ fn from_common_denormalizes_bash_to_exec_command() {
         *workdir = Some("/repo with spaces".into());
     }
     let native = codex::Codex::from_common(&common).unwrap();
-    // Code mode has one tool, `exec`; no top-level `exec_command` function
-    // call and no generic Bash name may appear.
     assert!(
         !native.body.iter().any(|line| {
             line.payload["type"] == "function_call" || line.payload["name"] == "Bash"
@@ -635,8 +597,6 @@ fn from_common_denormalizes_edit_to_apply_patch_with_error_result() {
         }),
         "from_common must emit apply_patch through exec instead of generic Edit"
     );
-    // The error bit survives; a successful patch result comes back as the
-    // `{}` apply_patch prints, and an error's structured output as its text.
     let back = codex::Codex::to_common(&native).unwrap();
     let mut expected = common;
     let n = expected.body.len();
@@ -705,9 +665,6 @@ fn from_common_raw_patch_inputs_are_always_strings() {
             serde_json::json!({"patch": patch, "files": ["old.rs", "new.rs"]}),
             serde_json::json!({"patch": patch, "files": ["old.rs", "new.rs"]}),
         ),
-        // Failed native calls can carry malformed arguments. Their history
-        // still needs a string input, as required by Codex's CustomToolCall,
-        // so they come back as that JSON text in `patch`.
         (
             serde_json::json!({"unexpected": "argument"}),
             wrapped(serde_json::json!({"unexpected": "argument"})),
@@ -742,7 +699,6 @@ fn from_common_raw_patch_inputs_are_always_strings() {
             .unwrap();
         assert_eq!(call.payload["call_id"], result.payload["call_id"]);
         let back = codex::Codex::to_common(&native).unwrap();
-        // apply_patch prints `{}` whatever the result was.
         let mut expected = common;
         expected.body[2].content = vec![common::Block::ToolUse {
             id: "call-x".into(),
@@ -771,8 +727,6 @@ fn from_common_keeps_foreign_web_search_paired_with_its_function_result() {
         },
     }];
     let native = codex::Codex::from_common(&common).unwrap();
-    // A foreign search input has no native WebSearchAction type tag, so it
-    // becomes a nested tool call whose result stays paired with it.
     assert!(
         !native.body.iter().any(|line| {
             line.kind == "response_item" && line.payload["type"] == "web_search_call"
@@ -830,7 +784,6 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
         ),
         call("c", shell.clone()),
     ];
-    // Finish c and b first, then reuse b while a is still pending.
     let mut results = common.body[3].clone();
     results.content = vec![
         result("c", ToolOutput::Text("shell c".into()), false),
@@ -854,7 +807,6 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
     let native = codex::Codex::from_common(&common).unwrap();
     let saved = store.save(&native).unwrap();
     let reloaded = store.load(&saved.reference).unwrap();
-    // Codex ids are minted, so name them a, b, c by first appearance.
     let mut seen: Vec<&str> = Vec::new();
     let kinds: Vec<_> = reloaded
         .body
@@ -886,7 +838,6 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
         ]
     );
     let back = codex::Codex::to_common(&reloaded).unwrap();
-    // Codex stores one response item per block, splitting multi-block messages.
     let blocks = |transcript: Transcript<Common>| {
         transcript
             .body
@@ -894,8 +845,6 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
             .flat_map(|msg| msg.content)
             .collect::<Vec<_>>()
     };
-    // A patch result comes back as the `{}` apply_patch prints; an error's
-    // structured output as its text.
     let mut expected = common;
     expected.body[1].content[1] = result("b", ToolOutput::Text("{}".into()), false);
     expected.body[3].content[0] = result(
@@ -907,9 +856,6 @@ fn interleaved_tool_calls_keep_their_results_through_disk() {
     assert_eq!(renumbered(expected), renumbered(back));
 }
 
-/// `discover` resolves lineage straight from `session_meta` — no `load` or
-/// full parse needed. Covers a `thread_spawn` subagent (spawn) and a plain
-/// `forked_from_id` session (fork) side by side.
 #[test]
 fn discover_resolves_lineage_from_session_meta() {
     let dir = tempfile::tempdir().unwrap();
@@ -952,8 +898,6 @@ fn discover_resolves_lineage_from_session_meta() {
     assert!(by_id("plain").meta.lineage.is_none());
 }
 
-/// `sample_common` with its one call replaced by `tool`, answered by
-/// `output`, written as Codex: the call's script and its output items.
 fn written_call(tool: common::Tool, output: &str) -> (String, Vec<String>) {
     let mut common = sample_common();
     common.body[2].content = vec![common::Block::ToolUse {
@@ -1261,8 +1205,6 @@ fn a_full_page_keeps_its_blank_last_line() {
     assert!(whole[1].contains(r#"1\tone\n""#), "{whole:?}");
 }
 
-/// The fixture rollout with its `apply_patch` input replaced by `patch`
-/// (JSON-escaped), read to Common: that call.
 fn read_patch_call(patch: &str) -> common::Tool {
     let fixture = r"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n*** End Patch";
     let rollout = exercise_rollout().replace(fixture, patch);

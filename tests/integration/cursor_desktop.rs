@@ -5,8 +5,6 @@
     clippy::unwrap_used
 )]
 
-//! Integration tests for the Cursor desktop (`state.vscdb`) harness.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::cursor_desktop::{CursorDesktop, DesktopRow, DesktopSession};
@@ -28,10 +26,6 @@ fn bubble_key(bubble_id: &str) -> String {
     format!("bubbleId:{CID}:{bubble_id}")
 }
 
-/// A native session shaped like a real Cursor 3.16 database: one user
-/// bubble, thinking, text, a completed read, an errored search, an unknown
-/// record, and a corrupt row. Bubble rows are stored out of order; the
-/// `composerData` header list carries the true order.
 fn sample_session() -> DesktopSession {
     let user = json!({
         "_v": 3, "type": 1, "bubbleId": "b-user",
@@ -78,7 +72,6 @@ fn sample_session() -> DesktopSession {
             "result": "no such directory",
         },
     });
-    // A record kind this harness doesn't model must survive the round trip.
     let unmodeled = json!({
         "_v": 9, "type": 7, "bubbleId": "b-mystery",
         "novel": {"future": "record"},
@@ -127,7 +120,6 @@ fn sample_session() -> DesktopSession {
         recency: 1_786_948_236_297,
         checkpoint_at: None,
         composer_data: Some(composer_data.to_string()),
-        // Deliberately not in conversation order; one row is corrupt JSON.
         bubbles: vec![
             DesktopRow {
                 key: bubble_key("b-text"),
@@ -198,7 +190,6 @@ fn store_round_trip_is_lossless_on_disk() {
     assert_eq!(loaded.body, sample_session());
     assert_eq!(loaded.meta.id, CID);
 
-    // Save the loaded copy again: still identical (idempotent writer).
     store.save(&loaded).unwrap();
     assert_eq!(store.load(&saved.reference).unwrap().body, loaded.body);
 }
@@ -244,9 +235,6 @@ fn to_common_extracts_typed_conversation() {
     let common = CursorDesktop::to_common(&sample_transcript()).unwrap();
     let msgs = &common.body;
 
-    // user, assistant(thinking+text+read call), read result,
-    // assistant(search call), search result — corrupt and unmodeled rows
-    // drop from Common (they still live in the native body).
     assert_eq!(msgs.len(), 5);
 
     assert_eq!(msgs[0].role, common::Role::User);
@@ -277,8 +265,6 @@ fn to_common_extracts_typed_conversation() {
         }
     );
 
-    // The desktop read maps onto the canonical typed Read, riding the same
-    // assistant message as the thinking and text that preceded it.
     assert_eq!(
         msgs[1].content[2],
         common::Block::ToolUse {
@@ -299,7 +285,6 @@ fn to_common_extracts_typed_conversation() {
         }]
     );
 
-    // Unmapped native tools pass through as Raw with native name and params.
     assert_eq!(
         msgs[3].content,
         vec![common::Block::ToolUse {
@@ -378,8 +363,6 @@ fn fixpoint_common() -> Transcript<Common> {
                 }),
                 stop_reason: None,
             },
-            // The result's own timestamp is restamped onto the call bubble,
-            // so a result time later than the assistant turn survives.
             common::Message {
                 role: common::Role::User,
                 content: vec![common::Block::ToolResult {
@@ -462,8 +445,6 @@ fn text_codec_round_trips_the_body() {
 
 #[test]
 fn native_call_ids_are_sanitized_for_other_harnesses() {
-    // Real Cursor toolCallIds embed a literal newline between the call and
-    // function-call halves; Anthropic's tool_use id grammar refuses it.
     let mut session = sample_session();
     let call = json!({
         "_v": 3, "type": 2, "bubbleId": "b-nl",
@@ -688,7 +669,6 @@ fn store_resolves_workspace_id_with_percent_encoding_and_spaces() {
     #[cfg(windows)]
     let test_cwd = r"C:\Users\me\My Project";
 
-    // Workspace with spaces (%20)
     let ws_space = ws_root.join("ws-space");
     std::fs::create_dir_all(&ws_space).unwrap();
     #[cfg(not(windows))]
@@ -709,7 +689,6 @@ fn store_resolves_workspace_id_with_percent_encoding_and_spaces() {
     let loaded = store.load(&saved.reference).unwrap();
     assert_eq!(loaded.body.workspace_id.as_deref(), Some("ws-space"));
 
-    // Negative test: POSIX relative 'repo' does NOT match absolute '/repo'
     let ws_posix = ws_root.join("ws-posix");
     std::fs::create_dir_all(&ws_posix).unwrap();
     std::fs::write(
@@ -748,7 +727,6 @@ fn cursor_native_edit_with_extra_fields_survives_conversion_and_has_no_invalid_t
             "result": "applied",
         },
     });
-    // Add header entry and bubble
     let mut composer_data: Value =
         serde_json::from_str(t.body.composer_data.as_ref().unwrap()).unwrap();
     composer_data["fullConversationHeadersOnly"]
@@ -763,7 +741,6 @@ fn cursor_native_edit_with_extra_fields_survives_conversion_and_has_no_invalid_t
 
     let common = CursorDesktop::to_common(&t).unwrap();
 
-    // Verify it was preserved as Tool::Raw with all fields intact
     let edit_msg = common
         .body
         .iter()
@@ -793,7 +770,6 @@ fn cursor_native_edit_with_extra_fields_survives_conversion_and_has_no_invalid_t
         other => panic!("expected ToolUse, got {other:?}"),
     }
 
-    // Export back to Cursor Desktop
     let exported = CursorDesktop::from_common(&common).unwrap();
     let exported_row = exported
         .body
@@ -807,7 +783,6 @@ fn cursor_native_edit_with_extra_fields_survives_conversion_and_has_no_invalid_t
     let exported_bubble: Value = serde_json::from_str(&exported_row.value).unwrap();
     let tool_data = &exported_bubble["toolFormerData"];
     assert_eq!(tool_data["name"], "edit_file_v2");
-    // Verify tool ID is NOT 44 (List MCP Resources) or 43 (Create Plan)
     assert_ne!(tool_data.get("tool"), Some(&json!(44)));
     assert_ne!(tool_data.get("tool"), Some(&json!(43)));
     let exported_params: Value =
@@ -821,7 +796,6 @@ fn exported_tool_ids_match_cursor_definitions() {
     let mut common = fixpoint_common();
     let t = ts("2026-08-17T06:30:52.000Z");
 
-    // Add Read tool (id: 40)
     common.body.push(common::Message {
         role: common::Role::Assistant,
         content: vec![common::Block::ToolUse {
@@ -838,7 +812,6 @@ fn exported_tool_ids_match_cursor_definitions() {
         usage: None,
     });
 
-    // Add Bash tool (id: 15)
     common.body.push(common::Message {
         role: common::Role::Assistant,
         content: vec![common::Block::ToolUse {
@@ -857,7 +830,6 @@ fn exported_tool_ids_match_cursor_definitions() {
         usage: None,
     });
 
-    // Add Edit tool (must NOT be 44)
     common.body.push(common::Message {
         role: common::Role::Assistant,
         content: vec![common::Block::ToolUse {
@@ -875,7 +847,6 @@ fn exported_tool_ids_match_cursor_definitions() {
         usage: None,
     });
 
-    // Add Write tool (must NOT be 43)
     common.body.push(common::Message {
         role: common::Role::Assistant,
         content: vec![common::Block::ToolUse {

@@ -1,43 +1,3 @@
-//! Cowork — the Claude desktop app's local agent mode:
-//! `<app data>/Claude/local-agent-mode-sessions/<org>/<account>/local_<uuid>.json`.
-//!
-//! Cowork runs Claude Code headlessly (through the Agent SDK) with a private
-//! `CLAUDE_CONFIG_DIR` per task, and keeps its own session record next to it.
-//! One session is therefore three carriers:
-//!
-//! - `local_<id>.json` — the app's session record (**header** here): the
-//!   `local_…` session id, `cliSessionId` (the Claude Code session under it),
-//!   `cwd`, `createdAt`/`lastActivityAt` (epoch ms), `model`, `title`,
-//!   `isArchived`, the rendered system prompt, MCP/plugin settings. The app
-//!   lists sessions by reading these; a record its validator rejects is
-//!   silently skipped. Required: `sessionId`, `processName`, `cwd`,
-//!   `createdAt`, `lastActivityAt`.
-//! - `local_<id>/.claude/projects/<encoded-cwd>/<cliSessionId>.jsonl` — the
-//!   conversation, in Claude Code's own JSONL (**transcript**). The app
-//!   locates it by `cliSessionId` under any project slug and resumes it with
-//!   the CLI; seam reuses the `claude_code` codec on it verbatim, so every
-//!   Claude Code record kind, tool, and quirk applies unchanged. Cowork-only
-//!   records (`queue-operation`, `last-prompt`, `attachment`, `ai-title`)
-//!   ride through as [`Record::Other`].
-//! - `local_<id>/audit.jsonl` — the Agent SDK stream as the app saw it
-//!   (**audit**): an append-only, HMAC-chained log whose key lives in
-//!   Electron's `safeStorage`. It is carried verbatim for native round trips
-//!   and never regenerated — the app tolerates its absence (unsigned and
-//!   missing logs are both valid states for it).
-//!
-//! Not carried: the per-task `.claude/.claude.json` config cache and its
-//! backups, unreferenced files under `uploads/` and `outputs/`, subagent
-//! transcripts under `<cliSessionId>/subagents/`, and `debug/`.
-//!
-//! `to_common` is the Claude Code mapping over the transcript; the header
-//! supplies `Meta` (id, title, cwd, model, start time). `from_common`
-//! regenerates the transcript through the Claude Code codec under a
-//! deterministic `cliSessionId` (`UUIDv5` of the session id) and a header
-//! carrying every field the app requires; the session id is given a `local_`
-//! prefix when it lacks one, which is the one way `Meta` can change through
-//! Common. The audit log is left empty. Everything `claude_code` cannot
-//! represent (its module docs) is lost here too.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,7 +13,6 @@ use crate::harness::claude_code::{self, Record};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Cowork harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cowork;
 
@@ -62,10 +21,6 @@ impl Harness for Cowork {
     type Body = CoworkSession;
 }
 
-// ── native records ─────────────────────────────────────────────────────
-
-/// Faithful in-memory representation of one Cowork session: its app record,
-/// its Claude Code transcript, and its audit log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoworkSession {
     pub header: Header,
@@ -77,9 +32,6 @@ pub struct CoworkSession {
     pub files: std::collections::BTreeMap<String, Artifact>,
 }
 
-/// The app's session record (`local_<id>.json`). Only the fields the codec
-/// reads or writes are typed; the rest (system prompt, MCP configuration,
-/// permission grants, …) flatten into `extra` untouched.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
     #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
@@ -98,10 +50,8 @@ pub struct Header {
     pub process_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Epoch milliseconds.
     #[serde(rename = "createdAt", default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<Number>,
-    /// Epoch milliseconds.
     #[serde(
         rename = "lastActivityAt",
         default,
@@ -121,8 +71,6 @@ pub struct Header {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
-// ── codec ──────────────────────────────────────────────────────────────
 
 impl Codec for Cowork {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
@@ -160,14 +108,10 @@ impl TextCodec for Cowork {
     }
 }
 
-/// The native session for a canonical conversation, plus the `Meta` it
-/// answers to (the session id gains Cowork's `local_` prefix if missing).
 fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession) {
     let session_id = session_id_for(&meta.id);
     let cli_session_id = cli_session_id_for(&session_id);
 
-    // The transcript is Claude Code's, stamped with the CLI session id —
-    // that is the id the app resumes by, not the `local_…` one.
     let mut cli_meta = meta.clone();
     cli_meta.id.clone_from(&cli_session_id);
     let transcript = claude_code::messages_to_records(&cli_meta, messages);
@@ -184,7 +128,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession
         .and_then(|m| {
             m.content.iter().find_map(|block| match block {
                 Block::Text { text } => Some(text.clone()),
-                // Only text opens a prompt in the app's record.
                 Block::Thinking { .. }
                 | Block::ToolUse { .. }
                 | Block::ToolResult { .. }
@@ -194,8 +137,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession
         });
 
     let mut extra = Map::new();
-    // The app runs the CLI on the host against `cwd` (rather than inside its
-    // Linux VM, whose cwd would be `/sessions/<processName>`).
     extra.insert("hostLoopMode".into(), Value::Bool(true));
     if let Some(text) = initial_message {
         extra.insert("initialMessage".into(), Value::String(text));
@@ -203,8 +144,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession
     let header = Header {
         session_id: Some(session_id.clone()),
         cli_session_id: Some(cli_session_id.clone()),
-        // Required by the app's record validator; natively the VM/process
-        // name. Derived, so conversion stays a pure function of the input.
         process_name: Some(format!("seam-{}", &cli_session_id[..8])),
         cwd: Some(meta.cwd.clone().unwrap_or_default()),
         created_at: Some(created_at.into()),
@@ -228,8 +167,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> (Meta, CoworkSession
     )
 }
 
-/// Cowork session ids are `local_<uuid>`; the app lists only files with that
-/// prefix. An empty id mints a fresh one.
 fn session_id_for(id: &str) -> String {
     if id.is_empty() {
         format!("local_{}", Uuid::new_v4())
@@ -240,8 +177,6 @@ fn session_id_for(id: &str) -> String {
     }
 }
 
-/// Deterministic Claude Code session id for a Cowork session, so
-/// `from_common` is a pure function of the transcript.
 fn cli_session_id_for(session_id: &str) -> String {
     const NS: Uuid = Uuid::from_bytes([
         0x3c, 0x7a, 0xe1, 0x52, 0x8b, 0x4d, 0x4e, 0x0f, 0x9a, 0x61, 0x2d, 0xc8, 0x7f, 0x15, 0xb9,
@@ -250,11 +185,6 @@ fn cli_session_id_for(session_id: &str) -> String {
     Uuid::new_v5(&NS, session_id.as_bytes()).to_string()
 }
 
-// ── metadata ───────────────────────────────────────────────────────────
-
-/// `Meta` from the session: the header is authoritative for what it carries
-/// (id, start time, cwd, title, model); the transcript supplies the rest
-/// (CLI version, git branch) and backfills any header gap.
 fn meta_from_body(body: &CoworkSession) -> Meta {
     meta_from_parts(
         &body.header,
@@ -276,17 +206,11 @@ fn meta_from_parts(header: &Header, transcript: Meta) -> Meta {
         title: non_empty(&header.title).or(transcript.title),
         cli_version: transcript.cli_version,
         model: non_empty(&header.model).or(transcript.model),
-        // Cowork's own header carries no lineage signal; pass through
-        // whatever the embedded Claude Code transcript resolved (currently
-        // always `None` — teammate lineage there is resolved store-side, and
-        // Cowork sessions aren't teammates of a lead in that store).
         lineage: transcript.lineage,
     }
 }
 
-/// Epoch milliseconds as written by `Date.now()`; a fractional value is
-/// truncated to the millisecond.
-#[allow(clippy::cast_possible_truncation)] // guarded: finite, in i64 range
+#[allow(clippy::cast_possible_truncation)]
 fn epoch_millis(n: &Number) -> Option<DateTime<Utc>> {
     let ms = n.as_i64().or_else(|| {
         n.as_f64()
@@ -296,14 +220,6 @@ fn epoch_millis(n: &Number) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms)
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes Cowork sessions under the app's
-/// `local-agent-mode-sessions` directory.
-///
-/// The directory holds one `<org-uuid>/<account-uuid>/` tree per signed-in
-/// account; discovery walks them all, and `save` writes into the most
-/// recently active one.
 #[derive(Debug, Clone)]
 pub struct CoworkStore {
     pub root: PathBuf,
@@ -314,10 +230,6 @@ impl CoworkStore {
         Self { root: root.into() }
     }
 
-    /// The app's sessions root: `$COWORK_SESSIONS_DIR` when set, else
-    /// `local-agent-mode-sessions` under the Claude desktop app's data
-    /// directory (`~/Library/Application Support/Claude` on macOS,
-    /// `%APPDATA%\Claude` on Windows, `~/.config/Claude` elsewhere).
     #[must_use]
     pub fn default_root() -> Option<Self> {
         if let Some(dir) = std::env::var_os("COWORK_SESSIONS_DIR").filter(|v| !v.is_empty()) {
@@ -337,9 +249,6 @@ impl CoworkStore {
         Some(Self::new(app_data.join("local-agent-mode-sessions")))
     }
 
-    /// Every `<org>/<account>/` directory under the root. Both levels are
-    /// UUID-named; that is what separates account trees from the app's
-    /// other state (`skills-plugin/`, …) at the same level.
     fn account_dirs(&self) -> Vec<PathBuf> {
         let uuid_dirs = |dir: &Path| -> Vec<PathBuf> {
             fs::read_dir(dir)
@@ -363,9 +272,6 @@ impl CoworkStore {
         out
     }
 
-    /// The account tree `save` writes into: the one whose newest session
-    /// record is most recent (the account the app is using), else the only
-    /// one there is.
     pub(crate) fn active_account_dir(&self) -> Result<PathBuf> {
         let newest_record = |dir: &Path| {
             session_files(dir)
@@ -388,8 +294,6 @@ impl CoworkStore {
             })
     }
 
-    /// The transcript file for a session record, if the header names a CLI
-    /// session and the file exists under any project slug.
     fn transcript_path(session_dir: &Path, header: &Header) -> Option<PathBuf> {
         let cli = header.cli_session_id.as_deref()?;
         super::checked_id_component(Cowork::NAME, cli).ok()?;
@@ -402,8 +306,6 @@ impl CoworkStore {
     }
 }
 
-/// The session records in one directory, plus those of its `agent/`
-/// subdirectory (where the app keeps its agent-type sessions).
 fn session_files(dir: &Path) -> Vec<PathBuf> {
     let records = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
@@ -420,7 +322,6 @@ fn session_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a path is named like an app session record: `local_*.json`.
 fn is_session_record(path: &Path) -> bool {
     path.file_stem()
         .and_then(|n| n.to_str())
@@ -428,7 +329,6 @@ fn is_session_record(path: &Path) -> bool {
         && path.extension().is_some_and(|e| e == "json")
 }
 
-/// The session's storage directory: the record's path without `.json`.
 fn session_dir(record: &Path) -> PathBuf {
     record.with_extension("")
 }
@@ -450,7 +350,6 @@ impl Store for CoworkStore {
     type Ref = PathBuf;
 
     fn discover(&self) -> Result<Vec<Discovered<PathBuf>>> {
-        // No root (Cowork never ran here) means no sessions.
         if !self.root.is_dir() {
             return Ok(Vec::new());
         }
@@ -459,10 +358,6 @@ impl Store for CoworkStore {
             .iter()
             .flat_map(|account| session_files(account))
             .filter_map(|path| {
-                // A record the app would reject, or that fails to read, is
-                // skipped, not fatal. Discovery meta comes from the header
-                // plus Claude Code's shallow scan of the transcript — the
-                // same fields a full load would yield.
                 let header = read_header(&path).ok()?;
                 let transcript_meta = Self::transcript_path(&session_dir(&path), &header)
                     .and_then(|p| fs::read_to_string(p).ok())
@@ -528,8 +423,6 @@ impl Store for CoworkStore {
         let record = account.join(format!("{id}.json"));
         let dir = account.join(&id);
 
-        // The CLI session the app will resume: the header's, or the one the
-        // codec would have derived.
         let cli = body
             .header
             .cli_session_id
@@ -547,7 +440,6 @@ impl Store for CoworkStore {
             .join("projects")
             .join(claude_code::encode_project_dir(&cwd));
         fs::create_dir_all(&project_dir)?;
-        // The app's cwd for host sessions; also where it expects uploads.
         fs::create_dir_all(dir.join("outputs"))?;
         fs::create_dir_all(dir.join("uploads"))?;
 
@@ -571,10 +463,6 @@ impl Store for CoworkStore {
         })
     }
 
-    /// Removes the session record and its storage directory. Guarded on
-    /// shape and containment: the reference must be a `local_*.json` record
-    /// resolving to `<root>/<org>/<account>/[agent/]<id>.json`, so a stale or
-    /// foreign reference never removes an unrelated tree.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if !(is_session_record(reference) && reference.is_file()) {
             return Err(Error::Malformed {
@@ -608,8 +496,6 @@ impl Store for CoworkStore {
     fn fingerprints(&self, refs: &[PathBuf]) -> Result<HashMap<String, String>> {
         let mut out = HashMap::with_capacity(refs.len());
         for record in refs {
-            // The transcript is what grows; the record changes with it, so
-            // it stands in when the transcript can't be found.
             let file = read_header(record)
                 .ok()
                 .and_then(|h| Self::transcript_path(&session_dir(record), &h))
@@ -623,7 +509,6 @@ impl Store for CoworkStore {
     }
 }
 
-/// Resolve only explicit attachment references within this session's file roots.
 fn hydrate_local_files(dir: &Path, body: &mut CoworkSession) -> Result<()> {
     use base64::Engine;
     use std::io::Read;

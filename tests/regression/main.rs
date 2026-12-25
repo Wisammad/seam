@@ -1,11 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Regression tests: each test pins one bug that actually shipped (or an
-//! upstream bug we work around), cited by the commit that fixed it. Tests
-//! here are deliberately self-contained — the smallest repro, inline — so an
-//! incident can be understood from this file alone. General invariants
-//! belong in `tests/integration/`; see `tests/README.md`.
-
 mod claude_tool_result;
 mod codex_code_mode;
 #[cfg(feature = "codex_zstd")]
@@ -51,11 +45,6 @@ fn msg(role: Role, content: Vec<Block>, secs: u32) -> Message {
     }
 }
 
-/// Fixed in 9c64b83 ("Harden stores and CLI against hostile session files").
-/// One hostile grok update line with a `promptIndex` around 10^12 made
-/// `resize_with` attempt a ~10^12-element Vec; the process was OOM-killed
-/// before any error could surface. Out-of-range indexes must degrade
-/// (treated as absent), never size an allocation.
 #[test]
 fn grok_huge_prompt_index_does_not_size_an_allocation() {
     let sessions = tempfile::tempdir().unwrap();
@@ -74,15 +63,9 @@ fn grok_huge_prompt_index_does_not_size_an_allocation() {
     let store = grok::GrokStore::new(sessions.path().to_path_buf());
     let transcript = store.load(&session_dir).unwrap();
     let common = grok::Grok::to_common(&transcript).unwrap();
-    // The conversation log is empty, so no messages — the point is that we
-    // got here at all instead of being OOM-killed or panicking.
     assert_eq!(common.body, [] as [Message; 0]);
 }
 
-/// Fixed in 9c64b83 ("Harden stores and CLI against hostile session files").
-/// `--out <dir>` for opencode used to ignore the override and silently
-/// import into the live `OpenCode` database; it must refuse instead, before
-/// anything reaches `opencode import`.
 #[test]
 fn opencode_refuses_a_root_override_instead_of_importing_live() {
     let common = Transcript::new(
@@ -106,11 +89,6 @@ fn opencode_refuses_a_root_override_instead_of_importing_live() {
     );
 }
 
-/// Fixed in d5f5606 ("Anchor the Claude Code summary line to a real leaf").
-/// Claude Code resolves `--resume <id>` by walking to the leaf its summary
-/// line names. `from_common` used to stamp the summary with a synthetic
-/// uuid matching no line in the file, so the session read as missing and
-/// could not be resumed. The summary must anchor to the last real turn.
 #[test]
 fn claude_summary_leaf_uuid_names_the_last_written_turn() {
     let common = Transcript::new(
@@ -148,10 +126,6 @@ fn claude_summary_leaf_uuid_names_the_last_written_turn() {
     assert_eq!(last_turn["uuid"].as_str().unwrap(), leaf);
 }
 
-/// Codex freeform tools such as `exec` reached Claude Code as a string in
-/// `tool_use.input`. Resuming then failed with HTTP 400, "Input should be
-/// an object". Wrap non-object inputs at the Claude export boundary while
-/// keeping the payload, tool name, and call/result pairing.
 #[test]
 fn codex_freeform_tool_inputs_export_as_claude_objects() {
     use serde_json::{Value, json};
@@ -170,7 +144,6 @@ fn codex_freeform_tool_inputs_export_as_claude_objects() {
         ("function_call", "custom_tool", json!(42)),
         ("function_call", "custom_tool", json!(false)),
         ("function_call", "Read", json!({"file_path": "/work/a.rs"})),
-        // An existing input key must not get another wrapper.
         ("function_call", "custom_tool", json!({"input": "original"})),
         ("function_call", "custom_tool", json!({})),
     ];
@@ -237,7 +210,6 @@ fn codex_freeform_tool_inputs_export_as_claude_objects() {
         }];
         let reloaded = claude_code::ClaudeCode::from_text(&encoded).unwrap();
         let back = claude_code::ClaudeCode::to_common(&reloaded).unwrap();
-        // This also checks the tool result and its pairing survive.
         assert_eq!(back.body, expected.body);
         assert_eq!(
             claude_code::ClaudeCode::to_text(&claude_code::ClaudeCode::from_common(&back).unwrap())
@@ -248,12 +220,6 @@ fn codex_freeform_tool_inputs_export_as_claude_objects() {
     }
 }
 
-/// Fixed in 9c64b83 ("Harden stores and CLI against hostile session files").
-/// Claude Code's local-command markup is plain text tags in the message
-/// body. An unescaped `</local-command-stdout>` inside real command output
-/// used to truncate the section on re-read — dropping the message — and
-/// unescaped `<command-args>` could forge a different command. The writer
-/// escapes, the parser unescapes, and nothing is lost.
 #[test]
 fn claude_envelope_markup_inside_payloads_round_trips() {
     let hostile_args =
@@ -316,11 +282,6 @@ fn claude_envelope_markup_inside_payloads_round_trips() {
     }
 }
 
-/// Works around a nucleo 0.3.1 bug (workaround shipped with the search
-/// feature in ed56e1c): its case-insensitive substring matcher misses
-/// needles whose first lowercase letter sits at position >= 2 when the
-/// match lands near the end of the line (`--nocapture` at line end). Our
-/// own substring scan must not.
 #[cfg(feature = "search")]
 #[test]
 fn search_substring_matches_flag_shaped_needles() {
@@ -354,11 +315,6 @@ fn search_substring_matches_flag_shaped_needles() {
     }
 }
 
-/// Fixed for issue #98. A source can record parallel tool calls one call
-/// per assistant message, each result in its own later user message
-/// (call A, call B, result A, result B). The `OpenCode` writer looked for a
-/// result only in the message right after its call, so both calls were
-/// written with an empty output and their results were lost.
 #[test]
 fn opencode_keeps_the_results_of_parallel_calls_written_one_per_message() {
     let call = |id: &str, path: &str| Block::ToolUse {
@@ -399,8 +355,6 @@ fn opencode_keeps_the_results_of_parallel_calls_written_one_per_message() {
     );
 
     let native = opencode::OpenCode::from_common(&common).unwrap();
-    // The 2.x document keeps each result in its call's `state`; the call ids
-    // are re-derived in OpenCode's shape, so pair by order.
     let opencode::Export::V2 { messages, .. } = &native.body else {
         panic!("from_common must write the 2.x document");
     };

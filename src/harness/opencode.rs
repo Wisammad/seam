@@ -1,25 +1,3 @@
-//! `OpenCode`: a single `SQLite` database (`~/.local/share/opencode/opencode.db`).
-//!
-//! `OpenCode` 2.x keeps a session in `session_v2` and its flat, typed messages
-//! in `session_message` (ordered by `seq`); 1.x used `session`, `message`, and
-//! `part`. The native [`Body`](OpenCode) is [`Export`]: the 1.x export shape
-//! `{info, messages: [{info, parts}]}` or the 2.x document `{info, messages}`
-//! that `opencode session import` consumes. [`OpenCodeStore`] reads whichever
-//! tables the database has (`session_v2` wins) read-only; `from_common` always
-//! writes the 2.x document and `save` hands it to `opencode session import`.
-//! The codec and native types are pure JSON and compile without the `opencode`
-//! feature; only the store pulls in `rusqlite`.
-//!
-//! 1.x: a `part` of type `tool` splits into a [`Block::ToolUse`] on an
-//! assistant message and a [`Block::ToolResult`] on the following user message,
-//! matching the Anthropic shape. Synthetic text parts and internal bookkeeping
-//! (step-start/finish, snapshot, patch, …) are dropped from the conversation
-//! but preserved in the native body.
-//!
-//! 2.x: an `assistant` message carries its tool calls (result included) in
-//! `content`; the same split applies. `idle`, `synthetic`, `system`,
-//! `compaction`, and the `*-switched` messages are not conversation.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -32,7 +10,6 @@ use crate::common::{Block, ImageSource, Message, Meta, Role, StopReason, Tool, T
 use crate::error::{Error, Result};
 use crate::transcript::{Codec, Common, Harness, TextCodec, Transcript};
 
-/// The `OpenCode` harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenCode;
 
@@ -41,18 +18,17 @@ impl Harness for OpenCode {
     type Body = Export;
 }
 
-/// `OpenCode`'s export document: a session header plus its messages, in the
-/// 1.x or the 2.x shape. Only the 2.x shape is ever written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, from = "Shape")]
 pub enum Export {
-    /// 1.x: each message carries its parts.
     V1 {
         info: Value,
         messages: Vec<MessageRecord>,
     },
-    /// 2.x: flat messages tagged by `type` (user, assistant, idle, …).
-    V2 { info: Value, messages: Vec<Value> },
+    V2 {
+        info: Value,
+        messages: Vec<Value>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -71,8 +47,6 @@ enum Shape {
 impl From<Shape> for Export {
     fn from(shape: Shape) -> Self {
         match shape {
-            // With no messages both shapes match; the 2.x header has
-            // `location` where the 1.x one has `directory`.
             Shape::V1 { info, messages }
                 if messages.is_empty() && info.get("location").is_some() =>
             {
@@ -95,16 +69,12 @@ impl Export {
     }
 }
 
-/// One message and its parts, as `opencode export` emits them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageRecord {
     pub info: Value,
     pub parts: Vec<Value>,
 }
 
-/// A model as 2.x names it. The writer only knows the target model when it
-/// saves, so `from_common` marks the source model with an `unknown` provider
-/// and `save` stamps the real one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRef {
     pub id: String,
@@ -120,8 +90,6 @@ fn unconvertible(detail: impl Into<String>) -> Error {
         detail: detail.into(),
     }
 }
-
-// ── codec: to_common ───────────────────────────────────────────────────
 
 impl Codec for OpenCode {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
@@ -143,8 +111,6 @@ impl Codec for OpenCode {
                                 &mut messages,
                             );
                         }
-                        // Any other role (or a missing one) carries no
-                        // conversational turn.
                         _ => {}
                     }
                 }
@@ -167,7 +133,6 @@ impl Codec for OpenCode {
 }
 
 impl TextCodec for OpenCode {
-    /// The text form is the `OpenCode` export JSON document (1.x or 2.x).
     fn from_text(text: &str) -> Result<Transcript<Self>> {
         let export: Export = serde_json::from_str(text)?;
         let meta = meta_from_info(export.info());
@@ -179,8 +144,6 @@ impl TextCodec for OpenCode {
     }
 }
 
-/// Session metadata from an export's `info` object (the WASM/text path; the
-/// `SQLite` store derives the same fields from `session` columns).
 fn meta_from_info(info: &Value) -> Meta {
     let string = |key: &str| {
         info.get(key)
@@ -201,7 +164,6 @@ fn meta_from_info(info: &Value) -> Meta {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    // 1.x keeps the directory on `info`, 2.x on `info.location`.
     let cwd = string("directory").or_else(|| {
         info.get("location")
             .and_then(|l| l.get("directory"))
@@ -217,8 +179,6 @@ fn meta_from_info(info: &Value) -> Meta {
         title,
         cli_version: string("version"),
         model,
-        // OpenCode's parent-session signal is the SQLite `session.parent_id`
-        // column, not a field in the export/import JSON this path reads.
         lineage: None,
     }
 }
@@ -227,8 +187,6 @@ fn build_user_message(parts: &[Value], ts: DateTime<Utc>, out: &mut Vec<Message>
     let blocks: Vec<Block> = parts
         .iter()
         .filter_map(|part| match part.get("type").and_then(Value::as_str) {
-            // Synthetic text is harness bookkeeping, not something the user
-            // wrote.
             Some("text") if is_synthetic(part) => None,
             Some("text") => part
                 .get("text")
@@ -238,7 +196,6 @@ fn build_user_message(parts: &[Value], ts: DateTime<Utc>, out: &mut Vec<Message>
                     text: text.to_string(),
                 }),
             Some("file") => parse_file_image(part).map(|source| Block::Image { source }),
-            // Tool and bookkeeping parts don't occur on user messages.
             _ => None,
         })
         .collect();
@@ -254,8 +211,6 @@ fn build_user_message(parts: &[Value], ts: DateTime<Utc>, out: &mut Vec<Message>
     }
 }
 
-/// One step of an assistant turn: a content block, or a tool call with its
-/// result (when it has one).
 enum Piece {
     Block(Block),
     Tool(Block, Option<Block>),
@@ -276,7 +231,6 @@ fn build_assistant_messages(
     let pieces = parts
         .iter()
         .filter_map(|part| match part.get("type").and_then(Value::as_str) {
-            // Synthetic text is harness bookkeeping, not model output.
             Some("text") if !is_synthetic(part) => {
                 nonblank(part).map(|text| Piece::Block(Block::Text { text }))
             }
@@ -290,10 +244,7 @@ fn build_assistant_messages(
             Some("file") => {
                 parse_file_image(part).map(|source| Piece::Block(Block::Image { source }))
             }
-            // A part without a `tool` name has nothing to convert.
             Some("tool") => parse_tool(part).map(|(call, result)| Piece::Tool(call, result)),
-            // step-start/finish, snapshot, patch, … are bookkeeping, not
-            // conversation content.
             _ => None,
         });
     assemble_assistant(pieces, ts, model.as_ref(), usage, stop_reason, out);
@@ -306,8 +257,6 @@ fn nonblank(part: &Value) -> Option<String> {
         .map(String::from)
 }
 
-/// Cut one assistant turn at each tool call: prose before it, the call, and
-/// its result as the next user message.
 fn assemble_assistant(
     pieces: impl Iterator<Item = Piece>,
     ts: DateTime<Utc>,
@@ -348,7 +297,6 @@ fn assemble_assistant(
     }
     flush_assistant(&mut pending, out, &mut assistant_indices, ts, model);
 
-    // Usage and finish describe the whole turn; attach to its last assistant.
     if let Some(&last) = assistant_indices.last() {
         out[last].usage = usage;
         out[last].stop_reason = stop_reason;
@@ -426,18 +374,11 @@ fn parse_tool(part: &Value) -> Option<(Block, Option<Block>)> {
                 is_error: true,
             })
         }
-        // pending / running — still in flight; emit the call without a result.
         _ => None,
     };
     Some((use_block, result_block))
 }
 
-// ── codec: to_common (2.x) ─────────────────────────────────────────────
-
-/// A 2.x message, by `type`. Only user and assistant turns are conversation;
-/// an `idle` only says how the turn before it ended, and `synthetic`
-/// (`OpenCode`'s own notes), `system`, `compaction`, and the `*-switched`
-/// messages are not.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum MessageV2 {
@@ -563,7 +504,6 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
             tokens,
             time,
         } => {
-            // A part that does not parse is dropped; its message survives.
             let parts = content
                 .into_iter()
                 .filter_map(|part| serde_json::from_value::<ContentV2>(part).ok());
@@ -592,8 +532,6 @@ fn build_v2_messages(raw: &Value, out: &mut Vec<Message>) -> Result<()> {
                 out,
             );
         }
-        // A reply that stopped is `finish: "stop"`; the `idle` after it says
-        // whether the user interrupted it.
         MessageV2::Idle { outcome } => {
             if let Some(reply) = out.last_mut()
                 && outcome == "interrupted"
@@ -626,7 +564,6 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
                         .unwrap_or_else(|| (false, tool_text(&name, &texts)));
                     (is_error, ToolOutput::Text(text))
                 }
-                // A `file` item (an image read) has no text: keep the items.
                 None => (false, ToolOutput::Json(Value::Array(content))),
             };
             (unwrap_wrapped(input, metadata.wrapped), Some(result))
@@ -653,15 +590,12 @@ fn parse_tool_v2(tool: ToolV2) -> (Block, Option<Block>) {
     (call, result)
 }
 
-/// The text of a `{"type":"text"}` result item.
 fn text_item(item: &Value) -> Option<&str> {
     (item.get("type").and_then(Value::as_str) == Some("text"))
         .then(|| item.get("text").and_then(Value::as_str))
         .flatten()
 }
 
-/// A result item in the shape `OpenCode` 2.x accepts (`text`, or `file` with
-/// `uri` and `mime`); an Anthropic base64 `image` block becomes a `file`.
 fn content_item(item: &Value) -> Option<Value> {
     let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(String::from);
     match item.get("type")?.as_str()? {
@@ -685,9 +619,6 @@ fn content_item(item: &Value) -> Option<Value> {
     }
 }
 
-/// Canonical text of a successful result: a `read` result is `N\tline` per
-/// line, a shell's `(no output)` placeholder is empty. Anything else is
-/// the text as `OpenCode` stored it.
 fn tool_text(name: &str, texts: &[&str]) -> String {
     let text = texts.join("\n");
     match name {
@@ -697,9 +628,6 @@ fn tool_text(name: &str, texts: &[&str]) -> String {
     }
 }
 
-/// A shell command that ran and exited non-zero is still a `completed` call
-/// in 2.x (its content ends in an `Exited with code N` notice); canonically it
-/// is an error result, `Exit code N` then the output.
 fn shell_failure(name: &str, texts: &[&str], metadata: &StateMeta) -> Option<(bool, String)> {
     let exit = metadata
         .exit
@@ -714,11 +642,8 @@ fn shell_failure(name: &str, texts: &[&str], metadata: &StateMeta) -> Option<(bo
     Some((true, format!("Exit code {exit}\n{output}")))
 }
 
-/// `OpenCode`'s stand-in for a command that printed nothing.
 const NO_OUTPUT: &str = "(no output)";
 
-/// `Read file P, lines a-b` then `N: line` per line, as `N\tline` per line.
-/// `None` when the text is not exactly that shape.
 fn read_to_canonical(text: &str) -> Option<String> {
     let (header, body) = text.split_once('\n')?;
     let range = header
@@ -741,8 +666,6 @@ fn read_to_canonical(text: &str) -> Option<String> {
     Some(out.join("\n"))
 }
 
-/// The inverse of [`read_to_canonical`]; text that is not `N\tline` with
-/// consecutive numbers is returned unchanged.
 fn read_to_native(path: &str, text: &str) -> String {
     let numbered: Option<Vec<(u64, &str)>> = text
         .split('\n')
@@ -768,12 +691,6 @@ fn read_to_native(path: &str, text: &str) -> String {
     out.join("\n")
 }
 
-// ── codec: from_common ─────────────────────────────────────────────────
-
-/// `OpenCode`'s identifier shape (`packages/schema/src/identifier.ts`): 12 hex
-/// digits of time and counter, then 14 base62 characters. The tail is derived
-/// from the source session id, so converting a session again yields the same
-/// ids.
 struct Ids<'a> {
     source: &'a str,
     counts: HashMap<i64, u64>,
@@ -789,7 +706,6 @@ impl<'a> Ids<'a> {
         }
     }
 
-    /// Session ids sort newest first, so they count down.
     fn session(&mut self, ms: i64) -> String {
         format!("ses_{}", self.make(ms, true, "session"))
     }
@@ -818,7 +734,6 @@ impl<'a> Ids<'a> {
     }
 }
 
-/// Deterministic uuid for a seed, so `from_common` is a pure function.
 fn uuid5(seed: &str) -> Uuid {
     const NS: Uuid = Uuid::from_bytes([
         0x6f, 0x70, 0x65, 0x6e, 0x63, 0x6f, 0x64, 0x65, 0x2d, 0x69, 0x64, 0x2d, 0x6e, 0x73, 0x21,
@@ -827,9 +742,6 @@ fn uuid5(seed: &str) -> Uuid {
     Uuid::new_v5(&NS, seed.as_bytes())
 }
 
-/// `OpenCode`'s tool-call id shape, `call_` and 24 lowercase hex digits: kept
-/// when the source id already has it, otherwise derived from the session and
-/// the source id.
 fn tool_id(session: &str, id: &str) -> String {
     let shaped = id.strip_prefix("call_").is_some_and(|hex| {
         hex.len() == 24 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -842,7 +754,6 @@ fn tool_id(session: &str, id: &str) -> String {
     }
 }
 
-/// `OpenCode`'s default primary agent.
 const AGENT: &str = "build";
 
 fn idle(ids: &mut Ids<'_>, outcome: &str, ms: i64) -> Value {
@@ -853,23 +764,16 @@ fn message_type(message: &Value) -> Option<&str> {
     message.get("type").and_then(Value::as_str)
 }
 
-/// Codex notes a user interrupt on a user message; `OpenCode` records it as an
-/// interrupted `idle`.
 fn is_aborted_note(text: &str) -> bool {
     let text = text.trim();
     text.starts_with("<turn_aborted>") && text.ends_with("</turn_aborted>")
 }
 
-/// The 2.x document: one assistant message per canonical assistant message,
-/// each tool result folded into its call, and an `idle` where a turn ended (a
-/// later user message, or the end).
 fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
     let Some(last) = messages.last() else {
         return Err(unconvertible("the transcript has no messages"));
     };
     let created = meta.timestamp.timestamp_millis();
-    // An id already in `OpenCode`'s shape is kept (so a second conversion
-    // writes the same session); any other is derived from the source id.
     let session = if meta.id.starts_with("ses") {
         meta.id.clone()
     } else {
@@ -943,7 +847,6 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
             "created": created,
             "updated": last.timestamp.timestamp_millis().max(created),
         },
-        // `opencode session import --directory` overrides the location.
         "location": { "directory": cwd.unwrap_or_default() },
     });
     if let Value::Object(obj) = &mut info {
@@ -960,9 +863,6 @@ fn build_export(meta: &Meta, messages: &[Message]) -> Result<Export> {
     })
 }
 
-/// A user turn: its text and images as one `user` message, behind an `idle`
-/// that ends the turn before it (`interrupted` after an aborted reply). A
-/// Codex interrupt note is an interrupted `idle` instead.
 fn user_turn(
     ids: &mut Ids<'_>,
     msg: &Message,
@@ -985,9 +885,6 @@ fn user_turn(
                     source.source_type
                 )));
             }
-            // Tool calls on a user turn are slash commands, and their
-            // results belong to no assistant call: 2.x has no place
-            // for either.
             Block::Thinking { .. } | Block::ToolUse { .. } | Block::ToolResult { .. } => {}
         }
     }
@@ -1045,8 +942,6 @@ fn assistant_part(
     })
 }
 
-/// A tool call as a 2.x `tool` content part. The result is folded into its
-/// `state`; a call with no result is recorded as interrupted.
 fn tool_part(
     session: &str,
     cwd: Option<&str>,
@@ -1057,10 +952,6 @@ fn tool_part(
 ) -> Value {
     let (name, input) = tool.to_canonical();
     let (name, input) = to_native(&name, input);
-    // 2.x only accepts an object as the input, and Codex freeform calls
-    // (code-mode `exec`, `apply_patch`) carry a raw string. Keep the payload
-    // inside an object, flagged in `state.metadata` so the reader can undo
-    // exactly this wrap and never a genuine `{"input": ...}` input.
     let mut metadata = Map::new();
     let input = if input.is_object() {
         input
@@ -1117,7 +1008,6 @@ fn tool_part(
         } else {
             Some((text.as_str(), 0))
         } {
-            // The command never ran (refused): a tool failure, not an exit.
             None => failed(&text, metadata),
             Some((shown, exit)) => {
                 metadata.insert("truncated".into(), json!(false));
@@ -1131,8 +1021,6 @@ fn tool_part(
             }
         },
         _ if is_error => failed(&text, metadata),
-        // Edit and write results are harness boilerplate; `OpenCode` names the
-        // file relative to the session directory.
         Tool::Edit { file_path, .. } => completed(
             &[&format!(
                 "Edited {} (1 replacement)",
@@ -1157,7 +1045,6 @@ fn tool_part(
     })
 }
 
-/// `path` relative to the session directory when it is inside it.
 fn display_path<'p>(path: &'p str, cwd: Option<&str>) -> &'p str {
     cwd.and_then(|cwd| Path::new(path).strip_prefix(cwd).ok())
         .and_then(Path::to_str)
@@ -1165,20 +1052,13 @@ fn display_path<'p>(path: &'p str, cwd: Option<&str>) -> &'p str {
         .unwrap_or(path)
 }
 
-/// The result of a call, found after it.
 #[derive(Clone, Copy)]
 struct FoundResult<'m> {
     output: &'m ToolOutput,
     is_error: bool,
-    /// The millisecond the result arrived.
     at: i64,
 }
 
-/// The result of call `id` made in `messages[idx]`: the first matching
-/// `ToolResult` in the messages after it, up to the next user message that is
-/// more than tool results (the next prompt). Parallel calls can be recorded one
-/// per assistant message, with each result in its own later user message, so
-/// the result is not always in the very next message.
 fn following_result<'m>(messages: &'m [Message], idx: usize, id: &str) -> Option<FoundResult<'m>> {
     for message in messages.iter().skip(idx + 1) {
         if message.role != Role::User {
@@ -1208,8 +1088,6 @@ fn following_result<'m>(messages: &'m [Message], idx: usize, id: &str) -> Option
     }
     None
 }
-
-// ── tool normalization ─────────────────────────────────────────────────
 
 fn normalize_tool(tool: &str, input: Value) -> (String, Value) {
     match tool {
@@ -1252,8 +1130,6 @@ type ToolRow = (
     &'static [(&'static str, &'static str)],
 );
 
-/// Canonical (Claude) tool name, 2.x tool name, and the canonical-to-2.x
-/// argument names. An empty 2.x name drops the argument (2.x has no slot).
 const TOOLS: &[ToolRow] = &[
     (
         "Bash",
@@ -1308,8 +1184,6 @@ const TOOLS: &[ToolRow] = &[
     ("TodoWrite", "todowrite", &[("todos", "todos")]),
 ];
 
-/// A canonical call as 2.x names it. A call whose arguments don't all fit its
-/// row keeps its own name and arguments.
 fn to_native(name: &str, input: Value) -> (String, Value) {
     let Some(&(_, native, keys)) = TOOLS.iter().find(|(canonical, ..)| *canonical == name) else {
         return (name.to_string(), input);
@@ -1334,7 +1208,6 @@ fn to_native(name: &str, input: Value) -> (String, Value) {
     }
 }
 
-/// The inverse of [`to_native`].
 fn from_native(name: &str, input: Value) -> (String, Value) {
     let Some(&(canonical, _, keys)) = TOOLS.iter().find(|(_, native, _)| *native == name) else {
         return (name.to_string(), input);
@@ -1357,15 +1230,8 @@ fn from_native(name: &str, input: Value) -> (String, Value) {
     }
 }
 
-/// `state.metadata` flag set when the writer wrapped a non-object tool input
-/// (for example a Codex code-mode script) as `{"input": <value>}`, since
-/// 2.x only accepts object inputs.
 const WRAPPED_INPUT_KEY: &str = "txcriptWrappedInput";
 
-/// Undo the writer's `{"input": <value>}` wrap. Only parts that carry the
-/// metadata flag are unwrapped, and only when the input is still exactly
-/// that one-key object: a real tool whose input happens to be
-/// `{"input": ...}` has no flag and passes through untouched.
 fn unwrap_wrapped(input: Value, flagged: bool) -> Value {
     match input {
         Value::Object(mut obj) if flagged && obj.len() == 1 && obj.contains_key("input") => {
@@ -1374,8 +1240,6 @@ fn unwrap_wrapped(input: Value, flagged: bool) -> Value {
         other => other,
     }
 }
-
-// ── small helpers ──────────────────────────────────────────────────────
 
 fn is_synthetic(part: &Value) -> bool {
     part.get("synthetic")
@@ -1405,9 +1269,6 @@ fn parse_tokens(tokens: Option<&Value>) -> Option<Usage> {
     let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
     let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
     let cache = tokens.get("cache");
-    // A zero cache count means "no cache activity", which is the same fact
-    // `None` records; collapsing them keeps the codec a fixpoint now that
-    // `tokens_value` must always write the cache object out.
     let cache_read = cache
         .and_then(|c| c.get("read"))
         .and_then(Value::as_u64)
@@ -1416,7 +1277,6 @@ fn parse_tokens(tokens: Option<&Value>) -> Option<Usage> {
         .and_then(|c| c.get("write"))
         .and_then(Value::as_u64)
         .filter(|&n| n != 0);
-    // An all-zero token object means no usage was recorded.
     (input != 0 || output != 0 || cache_read.is_some() || cache_write.is_some()).then_some(Usage {
         input_tokens: input,
         output_tokens: output,
@@ -1426,8 +1286,6 @@ fn parse_tokens(tokens: Option<&Value>) -> Option<Usage> {
 }
 
 fn tokens_value(usage: Option<&Usage>) -> Value {
-    // `opencode session import` requires the full tokens object, cache included;
-    // absent counts are written as 0 (and read back as `Some(0)`).
     json!({
         "input": usage.map_or(0, |u| u.input_tokens),
         "output": usage.map_or(0, |u| u.output_tokens),
@@ -1454,8 +1312,6 @@ fn finish_str(calls: bool, r: Option<&StopReason>) -> &'static str {
         Some(StopReason::MaxTokens) => "length",
         Some(StopReason::Error) => "error",
         _ if calls => "tool-calls",
-        // OpenCode has no spelling for the other reasons; they all collapse to
-        // "stop".
         Some(
             StopReason::EndTurn
             | StopReason::ToolUse
@@ -1493,7 +1349,6 @@ fn rename_keys(input: Value, renames: &[(&str, &str)]) -> Value {
             }
             Value::Object(obj)
         }
-        // A non-object input has no keys to rename; pass it through untouched.
         other => other,
     }
 }
@@ -1505,8 +1360,6 @@ fn msg_timestamp(info: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
         .and_then(DateTime::from_timestamp_millis)
         .unwrap_or(fallback)
 }
-
-// ── store (SQLite) ─────────────────────────────────────────────────────
 
 #[cfg(feature = "opencode")]
 pub use store::{OpenCodeStore, import_model, stamp_import_model};
@@ -1526,10 +1379,6 @@ mod store {
     use crate::transcript::{Discovered, Saved, Store, Transcript};
     use chrono::{DateTime, Utc};
 
-    /// Reads and writes `OpenCode` sessions in a `SQLite` database. A [`Ref`] is a
-    /// session id, since every session shares the one database file.
-    ///
-    /// [`Ref`]: Store::Ref
     #[derive(Debug, Clone)]
     pub struct OpenCodeStore {
         pub db_path: PathBuf,
@@ -1542,8 +1391,6 @@ mod store {
             }
         }
 
-        /// The default database, honoring `OPENCODE_DB` / `XDG_DATA_HOME`,
-        /// falling back to `~/.local/share/opencode/opencode.db`.
         pub fn default_db() -> Option<Self> {
             std::env::var_os("OPENCODE_DB")
                 .filter(|v| !v.is_empty())
@@ -1618,7 +1465,6 @@ mod store {
                     )
                     .collect())
             } else {
-                // No database means OpenCode has no sessions yet, not an error.
                 Ok(Vec::new())
             }
         }
@@ -1660,8 +1506,6 @@ mod store {
             let mut parts_by_message: HashMap<String, Vec<Value>> = HashMap::new();
             for row in part_rows {
                 let (message_id, data) = row.map_err(sqlite_err)?;
-                // A part row whose JSON doesn't parse is dropped; the message
-                // survives without it.
                 if let Ok(value) = serde_json::from_str::<Value>(&data) {
                     parts_by_message.entry(message_id).or_default().push(value);
                 }
@@ -1671,8 +1515,6 @@ mod store {
             let mut messages = Vec::with_capacity(message_rows.len());
             for (message_id, data, time_created) in message_rows {
                 let mut msg_info: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-                // The export shape carries time on the message; the DB keeps it
-                // in a column. Inject it so the codec reads a uniform shape.
                 if let Value::Object(obj) = &mut msg_info {
                     obj.entry("time")
                         .or_insert_with(|| serde_json::json!({ "created": time_created, "completed": time_created }));
@@ -1687,9 +1529,6 @@ mod store {
         }
 
         fn save(&self, transcript: &Transcript<OpenCode>) -> Result<Saved<String>> {
-            // OpenCode owns its schema; hand it the 2.x document and let
-            // `opencode session import` persist it. Requires the `opencode`
-            // binary.
             use std::io::Write;
             use std::process::{Command, Stdio};
 
@@ -1700,10 +1539,6 @@ mod store {
             };
             require_v2()?;
             let export = serde_json::to_string(&transcript.body)?;
-            // A randomized name plus `create_new` keeps the staging file off
-            // any predictable, pre-plantable path (and never follows a
-            // symlink); 0600 keeps the exported transcript private in a
-            // world-shared temp dir.
             let tmp =
                 std::env::temp_dir().join(format!("opencode-import-{}.json", uuid::Uuid::new_v4()));
             let mut options = std::fs::OpenOptions::new();
@@ -1735,8 +1570,6 @@ mod store {
                     "running `opencode session import`: {e} (is OpenCode on PATH?)"
                 ))
             })?;
-            // The import file is left behind on failure, on purpose, for
-            // debugging.
             let stdout = String::from_utf8_lossy(&output.stdout);
             let imported = output
                 .status
@@ -1754,9 +1587,6 @@ mod store {
                     id: id.to_string(),
                 })
             } else {
-                // A session that already exists is reported on stderr with a
-                // zero exit, so a missing `Imported session:` line is a
-                // failure too.
                 Err(unconvertible(format!(
                     "`opencode session import` failed ({}): {}",
                     output.status,
@@ -1765,9 +1595,6 @@ mod store {
             }
         }
 
-        /// Archives the session in place — `OpenCode`'s own notion of
-        /// deletion. `discover` (here and in `OpenCode`'s UI) filters
-        /// archived sessions out; the rows stay, reversible from `OpenCode`.
         fn delete(&self, reference: &String) -> Result<()> {
             let conn = Connection::open(&self.db_path).map_err(sqlite_err)?;
             let table = session_table(has_v2(&conn)?);
@@ -1794,8 +1621,6 @@ mod store {
         fn fingerprints(&self, refs: &[String]) -> Result<HashMap<String, String>> {
             if self.db_path.is_file() {
                 let conn = self.open()?;
-                // 2.x updates a message in place as it streams, so its
-                // `time_updated` moves where `time_created` does not.
                 let query = if has_table(&conn, "session_part")? {
                     "SELECT session_id, MAX(time_updated) FROM \
                      (SELECT session_id, time_updated FROM session_message \
@@ -1823,7 +1648,6 @@ mod store {
                     .map(|s| (s.clone(), max_by.get(s).copied().unwrap_or(0).to_string()))
                     .collect())
             } else {
-                // No database yet: sessions have no fingerprints to report.
                 Ok(HashMap::new())
             }
         }
@@ -1876,8 +1700,6 @@ mod store {
         Ok((meta, info))
     }
 
-    /// Whether the database has the 2.x tables (it may still hold a 1.x
-    /// `session` table alongside, so this is the dispatch).
     fn has_v2(conn: &Connection) -> Result<bool> {
         has_table(conn, "session_v2")
     }
@@ -1918,10 +1740,6 @@ mod store {
         }
     }
 
-    /// A 2.x session: the `session_v2` row as the document's `info`, then its
-    /// `session_message` rows in `seq` order with `id` and `type` put back (the
-    /// table keeps them out of `data`). Newer 2.x databases keep an assistant's
-    /// content in `session_part`; those parts come before any inline content.
     fn load_v2(conn: &Connection, id: &str) -> Result<Transcript<OpenCode>> {
         let (meta, mut info, model_json) = conn
             .query_row(
@@ -2016,7 +1834,6 @@ mod store {
         Ok(Transcript::new(meta, Export::V2 { info, messages }))
     }
 
-    /// The session's `session_part` rows by message, in `ordinal` order.
     fn load_parts(conn: &Connection, id: &str) -> Result<HashMap<String, Vec<Value>>> {
         let mut parts: HashMap<String, Vec<Value>> = HashMap::new();
         if !has_table(conn, "session_part")? {
@@ -2044,10 +1861,6 @@ mod store {
         title.trim().is_empty() || title.starts_with("New session - ")
     }
 
-    /// `session.parent_id` names the session that spawned this one (`OpenCode`'s
-    /// subagent/task tool starts a child session with its own row). A non-empty
-    /// value is always a spawn — `OpenCode` has no fork/continue relation that
-    /// reuses this column.
     fn lineage_from_parent_id(parent_id: Option<String>) -> Option<Lineage> {
         parent_id.filter(|id| !id.is_empty()).map(|parent| Lineage {
             parent,
@@ -2063,24 +1876,13 @@ mod store {
             .map(String::from)
     }
 
-    /// The model to import a session from `directory` with: `picked`, else
-    /// the one this machine's `OpenCode` would use there (`session import`
-    /// needs one it can run).
-    ///
     /// # Errors
-    ///
-    /// When the installed `OpenCode` is not 2.x, or with nothing picked,
-    /// `opencode debug config` cannot run or fails or no model is configured.
     pub fn import_model(directory: Option<&str>, picked: Option<ModelRef>) -> Result<ModelRef> {
         require_v2()?;
         picked.map_or_else(|| target_model(directory), Ok)
     }
 
-    /// Give a converted session `model`.
-    ///
     /// # Errors
-    ///
-    /// When the document is not a 2.x export.
     pub fn stamp_import_model(
         transcript: &mut Transcript<OpenCode>,
         model: &ModelRef,
@@ -2088,8 +1890,6 @@ mod store {
         stamp_model(&mut transcript.body, model)
     }
 
-    /// seam writes 2.x only: 1.x has no `session import`, and its config is
-    /// one object. 2.1.4 prints `opencode v2.1.4`; 1.19.6 a bare `1.19.6`.
     fn require_v2() -> Result<()> {
         let output = crate::harness::with_cmd_shim("opencode", |program| {
             std::process::Command::new(program)
@@ -2113,10 +1913,6 @@ mod store {
         )))
     }
 
-    /// The model a converted session is stamped with: what `OpenCode` itself would
-    /// use. Its own config wins (`opencode debug config`, the last document
-    /// with a `model`, read in the directory the session is imported into),
-    /// then the model picked last in the UI.
     fn target_model(directory: Option<&str>) -> Result<ModelRef> {
         let output = crate::harness::with_cmd_shim("opencode", |program| {
             let mut command = std::process::Command::new(program);
@@ -2173,9 +1969,6 @@ mod store {
         model: Option<Value>,
     }
 
-    /// The `model` of the last config document that sets one as a
-    /// `provider/model` string (`opencode debug config`'s output order is
-    /// lowest to highest precedence).
     fn model_from_config(json: &str) -> Result<Option<ModelRef>> {
         let entries: Vec<ConfigEntry> = serde_json::from_str(json)?;
         entries
@@ -2184,7 +1977,6 @@ mod store {
             .find_map(|entry| entry.info?.model)
             .map(|model| match model {
                 Value::String(text) => parse_model_ref(&text),
-                // `OpenCode` 2.1.4 prints the parsed reference.
                 Value::Object(_) => {
                     let parsed: ConfigModel = serde_json::from_value(model)?;
                     Ok(ModelRef {
@@ -2208,7 +2000,6 @@ mod store {
         variant: Option<String>,
     }
 
-    /// `provider/model` or `provider/model#variant`, as `OpenCode` parses it.
     fn parse_model_ref(text: &str) -> Result<ModelRef> {
         let invalid = || {
             unconvertible(format!(
@@ -2250,7 +2041,6 @@ mod store {
         model_id: String,
     }
 
-    /// The most recent pick in `OpenCode`'s `model.json`, with its variant.
     fn model_from_state(json: &str) -> Result<Option<ModelRef>> {
         let state: ModelState = serde_json::from_str(json)?;
         Ok(state.recent.into_iter().next().map(|recent| ModelRef {
@@ -2263,8 +2053,6 @@ mod store {
         }))
     }
 
-    /// Stamp the target model on the document and on every assistant message
-    /// (2.x requires one on each).
     fn stamp_model(export: &mut Export, model: &ModelRef) -> Result<()> {
         let Export::V2 { info, messages } = export else {
             return Err(unconvertible(
@@ -2289,7 +2077,6 @@ mod store {
         Ok(())
     }
 
-    // Passed point-free to `map_err`, which hands over the error by value.
     #[allow(clippy::needless_pass_by_value)]
     fn sqlite_err(e: rusqlite::Error) -> Error {
         Error::Malformed {
@@ -2306,9 +2093,6 @@ mod store {
         use crate::transcript::{Codec, Store};
         use rusqlite::{Connection, params};
 
-        /// Build a minimal `OpenCode` database: a session with one user message
-        /// and one assistant message whose parts cover reasoning, text, a
-        /// completed edit tool, and trailing text.
         fn make_db() -> std::path::PathBuf {
             use std::sync::atomic::{AtomicU64, Ordering};
             static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -2380,7 +2164,6 @@ mod store {
 
             let native = store.load(&d.reference).unwrap();
             let msgs = OpenCode::to_common(&native).unwrap().body;
-            // user | assistant(reasoning+text) | assistant(tool) | user(result) | assistant(text)
             assert_eq!(msgs.len(), 5);
             assert_eq!(msgs[0].role, Role::User);
             assert!(matches!(
@@ -2410,9 +2193,6 @@ mod store {
             assert!(found.iter().all(|d| d.reference != "ses_2"));
         }
 
-        /// `session.parent_id` names a spawning session; the signal is a
-        /// bare column read, so both `discover` and `load` surface it
-        /// without any extra query.
         #[test]
         fn parent_id_column_becomes_spawn_lineage() {
             let path = make_db();
@@ -2440,8 +2220,6 @@ mod store {
             assert_eq!(lineage.relation, Relation::Spawn);
         }
 
-        /// A 2.x database: `session_v2` and `session_message`, next to the
-        /// 1.x `session` table `OpenCode` leaves behind, which must be ignored.
         fn make_db_v2() -> std::path::PathBuf {
             let path = make_db();
             let conn = Connection::open(&path).unwrap();
@@ -2460,7 +2238,6 @@ mod store {
                    1778834704600,1778834704600,1778834704700);",
             )
             .unwrap();
-            // Neither insertion order nor id order is `seq` order.
             for (id, kind, seq, data) in [
                 (
                     "msg_a",

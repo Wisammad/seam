@@ -1,7 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for Hermes Agent's exported session and `SQLite` store.
-
 use chrono::{DateTime, Utc};
 #[cfg(feature = "hermes")]
 use seam_lib::Store;

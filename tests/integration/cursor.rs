@@ -1,8 +1,25 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the Cursor `SQLite` chat-store harness.
-
 use chrono::{DateTime, Utc};
+#[cfg(feature = "opencode")]
+#[test]
+fn a_failed_save_leaves_the_session_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = cursor::CursorStore::new(dir.path());
+    let native = cursor::Cursor::from_common(&sample_common()).unwrap();
+    let saved = store.save(&native).unwrap();
+    let before = store.load(&saved.reference).unwrap();
+    rusqlite::Connection::open(&saved.reference)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON blobs BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+
+    assert!(store.save(&native).is_err());
+    assert_eq!(store.load(&saved.reference).unwrap().body, before.body);
+}
+
 #[cfg(feature = "opencode")]
 use seam_lib::Store;
 use seam_lib::common;
@@ -554,10 +571,7 @@ fn first_tool_call(body: &cursor::CursorDb) -> Option<Vec<u8>> {
         .find_map(|turn_ref| {
             let turn_id = hex_encode_test(&turn_ref);
             match body.blobs.iter().find(|blob| blob.id == turn_id) {
-                // A dangling turn ref ends the walk with no result.
                 None => Some(None),
-                // Otherwise the turn either yields the first call (stop)
-                // or has none (keep walking).
                 Some(turn_blob) => turn_tool_call(body, turn_blob).map(Some),
             }
         })
@@ -570,7 +584,6 @@ fn turn_tool_call(body: &cursor::CursorDb, turn_blob: &cursor::CursorBlob) -> Op
         .flat_map(|agent_turn| len_fields(&agent_turn, 2))
         .find_map(|step_ref| {
             let step_id = hex_encode_test(&step_ref);
-            // A step blob may be absent: it simply offers no tool call.
             body.blobs
                 .iter()
                 .find(|blob| blob.id == step_id)
@@ -617,8 +630,6 @@ fn varint_fields(data: &[u8], wanted_field: u64) -> Vec<u64> {
                 i = end;
             }
             5 => i = i.saturating_add(4),
-            // Wire types 3/4 (groups) and 6/7 don't occur in this format:
-            // the buffer is malformed, stop parsing.
             _ => break,
         }
     }
@@ -656,8 +667,6 @@ fn len_fields(data: &[u8], wanted_field: u64) -> Vec<Vec<u8>> {
                 i = end;
             }
             5 => i = i.saturating_add(4),
-            // Wire types 3/4 (groups) and 6/7 don't occur in this format:
-            // the buffer is malformed, stop parsing.
             _ => break,
         }
     }
@@ -668,7 +677,6 @@ fn read_varint(data: &[u8], i: &mut usize) -> Option<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
     loop {
-        // Ran off the buffer or past 64 bits: not a valid varint.
         if *i >= data.len() || shift >= 64 {
             break None;
         }

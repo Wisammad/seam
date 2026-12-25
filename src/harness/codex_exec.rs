@@ -1,64 +1,28 @@
-//! Codex "code mode": the `exec` tool.
-//!
-//! Codex 0.17x exposes one model-facing tool, a `custom_tool_call` named
-//! `exec` whose input is JavaScript. Every real tool is reached through it:
-//! `text(await tools.exec_command({cmd:"git status"}))`. The output is a list
-//! of content items: a status header (`Script completed\nWall time 0.1
-//! seconds\nOutput:\n`), then one item per `text()` call. `exec_command`
-//! answers with a JSON chunk `{chunk_id, wall_time_seconds, exit_code,
-//! original_token_count, output}` (`session_id` in place of `exit_code` while
-//! the command still runs); `apply_patch` answers `{}`. A script that prints
-//! only a chunk's `.output`, or a command still running, stays whole: the
-//! exit status is not in the output, or the session id has no slot.
-//!
-//! [`split`] reads a script back into the tool calls it made, each with its
-//! own result, when that can be done exactly: a plain sequence of
-//! `text(await tools.X(literal))` statements, or one
-//! `text(await Promise.allSettled([...]))` over literal `exec_command` calls,
-//! whose printed array is in call order. Anything else (variables, loops
-//! over computed commands, template strings with `${}`) is left as the
-//! `exec` call it is.
-//!
-//! The writer side ([`script`], [`header`], [`chunk`]) renders calls the way
-//! Codex itself writes them.
-
 use serde_json::{Map, Number, Value, json};
 use std::fmt::Write as _;
 
-/// One nested tool call recovered from a script, with its outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Decoded {
-    /// The nested tool, as named on `tools` (`exec_command`, `apply_patch`).
     pub name: String,
-    /// Its argument: an object, or a string (`apply_patch`).
     pub args: Value,
     pub outcome: Outcome,
 }
 
-/// What one nested call returned.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
-    /// A command that finished with this exit code.
     Exited { code: i64, output: String },
-    /// Any other tool's text result.
     Text(String),
-    /// The script raised: the error text.
     Failed(String),
 }
 
-/// The status header Codex puts first in every `exec` output.
 const COMPLETED: &str = "Script completed\nWall time ";
 const FAILED: &str = "Script failed\nWall time ";
 
-/// Recover the tool calls an `exec` script made, each with its own result.
-/// `None` when the script is not one of the shapes that maps exactly.
 pub(crate) fn split(script: &str, items: &[Value]) -> Option<Vec<Decoded>> {
     let (first, rest) = items.split_first()?;
     let texts: Vec<&str> = rest.iter().map(item_text).collect::<Option<_>>()?;
     let header = item_text(first)?;
     if header.starts_with(FAILED) {
-        // A raised script names no call: only a script that is one call
-        // statement and nothing else raised from that call.
         let [call] = <[Call; 1]>::try_from(sequence(script)?).ok()?;
         return Some(vec![Decoded {
             name: call.name,
@@ -101,9 +65,6 @@ fn decode_statement(call: Call, text: &str) -> Option<Decoded> {
     })
 }
 
-/// `text(await Promise.allSettled([tools.exec_command(literal), ...]))`: the
-/// one fan-out shape whose printed array is in call order. A script that
-/// prints the chunks itself can print them in any order.
 fn fan_out(script: &str, texts: &[&str]) -> Option<Vec<Decoded>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
     let mut js = Js {
@@ -177,7 +138,6 @@ struct Call {
     args: Value,
 }
 
-/// A script that is nothing but `text(await tools.X(literal))` statements.
 fn sequence(script: &str) -> Option<Vec<Call>> {
     let chars: Vec<char> = without_pragma(script).chars().collect();
     let mut js = Js {
@@ -211,17 +171,12 @@ fn without_pragma(script: &str) -> &str {
     }
 }
 
-/// A cursor over a JavaScript source, reading the literal subset Codex
-/// scripts pass to tools.
 struct Js<'a> {
     src: &'a [char],
     at: usize,
-    /// Open `{`/`[` literals, capped at [`MAX_DEPTH`].
     depth: usize,
 }
 
-/// `serde_json`'s own nesting limit: deeper literals are left unread rather
-/// than recursed into.
 const MAX_DEPTH: usize = 128;
 
 impl Js<'_> {
@@ -257,7 +212,6 @@ impl Js<'_> {
         (self.at > start).then(|| self.src[start..self.at].iter().collect())
     }
 
-    /// `tools.NAME(literal?)`.
     fn call(&mut self) -> Option<Call> {
         self.keyword("tools.")?;
         let name = self.ident()?;
@@ -299,7 +253,6 @@ impl Js<'_> {
                 "true" => Some(Value::Bool(true)),
                 "false" => Some(Value::Bool(false)),
                 "null" => Some(Value::Null),
-                // A variable or expression: its value is not in the source.
                 _ => None,
             },
         }
@@ -376,8 +329,6 @@ impl Js<'_> {
         }
     }
 
-    /// The body of a string literal opened by `quote` (already consumed).
-    /// A template literal with a `${}` substitution has no fixed value.
     fn string(&mut self, quote: char) -> Option<String> {
         let mut out = String::new();
         loop {
@@ -397,7 +348,6 @@ impl Js<'_> {
                         'f' => out.push('\u{c}'),
                         'v' => out.push('\u{b}'),
                         '0' => out.push('\0'),
-                        // A line continuation contributes nothing.
                         '\r' if self.peek() == Some('\n') => self.at += 1,
                         '\n' | '\r' | '\u{2028}' | '\u{2029}' => {}
                         'x' => out.push(self.hex(2)?),
@@ -428,7 +378,6 @@ impl Js<'_> {
         self.at += 4;
         let unit = u32::from_str_radix(&text, 16).ok()?;
         if (0xD800..0xDC00).contains(&unit) {
-            // A surrogate pair: the low half follows as its own escape.
             self.keyword("\\u")?;
             let low: String = self.src.get(self.at..self.at + 4)?.iter().collect();
             self.at += 4;
@@ -444,8 +393,6 @@ fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
 
-/// The `exec` input for these nested calls, one statement each, as Codex
-/// writes them: `text(await tools.exec_command({cmd:"ls"}))`.
 pub(crate) fn script(calls: &[(&str, &Value)]) -> String {
     match calls {
         [(name, args)] => format!("text(await tools.{name}({}))\n", literal(args)),
@@ -456,8 +403,6 @@ pub(crate) fn script(calls: &[(&str, &Value)]) -> String {
     }
 }
 
-/// A JSON value as a JavaScript literal: identifier keys go bare, the way
-/// Codex writes its arguments (`{cmd:"ls",max_output_tokens:2000}`).
 pub(crate) fn literal(value: &Value) -> String {
     match value {
         Value::Object(map) => {
@@ -480,20 +425,15 @@ pub(crate) fn literal(value: &Value) -> String {
             "[{}]",
             items.iter().map(literal).collect::<Vec<_>>().join(",")
         ),
-        // JSON strings, numbers and keywords are valid JavaScript as-is.
         other => other.to_string(),
     }
 }
 
-/// The status header item: completed or failed, with the wall time.
 pub(crate) fn header(failed: bool, wall_seconds: f64) -> Value {
     let status = if failed { FAILED } else { COMPLETED };
     json!({ "type": "input_text", "text": format!("{status}{wall_seconds:.1} seconds\nOutput:\n") })
 }
 
-/// An `exec_command` result chunk. `chunk_id` is six hex digits, as Codex
-/// mints them; the token count is the output's length in 4-byte tokens,
-/// the approximation Codex's own truncation uses.
 pub(crate) fn chunk(chunk_id: &str, wall_seconds: f64, exit_code: i64, output: &str) -> Value {
     let text = json!({
         "chunk_id": chunk_id,
@@ -506,7 +446,6 @@ pub(crate) fn chunk(chunk_id: &str, wall_seconds: f64, exit_code: i64, output: &
     json!({ "type": "input_text", "text": text })
 }
 
-/// A plain text item.
 pub(crate) fn text_item(text: &str) -> Value {
     json!({ "type": "input_text", "text": text })
 }
@@ -625,6 +564,13 @@ mod tests {
             r#"{"chunk_id":"1","wall_time_seconds":10.0,"session_id":7,"original_token_count":0,"output":"serving"}"#,
         ]);
         let script = "text(await tools.exec_command({cmd:\"npm run dev\"}))";
+        assert_eq!(split(script, &out), None);
+    }
+
+    #[test]
+    fn a_failed_script_with_two_calls_does_not_split() {
+        let out = items(&["Script failed\nWall time 0.1 seconds\nOutput:\n", "boom"]);
+        let script = "text(await tools.exec_command({cmd:\"a\"}))\ntext(await tools.exec_command({cmd:\"b\"}))";
         assert_eq!(split(script, &out), None);
     }
 

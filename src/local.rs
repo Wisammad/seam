@@ -1,20 +1,3 @@
-//! Local sessions across every harness.
-//!
-//! The seven operations, in terms of this module:
-//!
-//! | op        | call |
-//! |-----------|------|
-//! | list      | [`discover`] |
-//! | read      | [`Session::read`] |
-//! | write     | [`write()`] |
-//! | open      | [`resume_command`] (caller execs it) |
-//! | translate | [`Session::read`] + [`write()`] |
-//! | continue  | [`Session::read`] + [`write()`] + [`resume_command`] |
-//! | delete    | [`Session::delete`] |
-//!
-//! Everything here uses each harness's default on-disk location. For custom
-//! roots, use the per-harness [`Store`]s directly.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -43,14 +26,9 @@ use crate::{Codec, Common, Error, Harness, HarnessId, Result, Store, Transcript}
 #[cfg(feature = "opencode")]
 use crate::harness::opencode;
 
-/// One session found on this machine.
 pub struct Session {
     pub harness: HarnessId,
     pub meta: Meta,
-    /// When the session's backing store last changed — the file mtime for
-    /// file-backed sessions. Unlike [`Meta::timestamp`] (when the session
-    /// *started*), this moves as the session grows. `None` when the backend
-    /// doesn't expose it.
     pub updated_at: Option<DateTime<Utc>>,
     locator: Locator,
 }
@@ -67,18 +45,11 @@ enum Locator {
     Id(String),
 }
 
-/// Every local session, newest first. Unreadable stores and sessions are
-/// skipped. Sessions that started at the same instant (such as copies of one
-/// id) are ordered by [`Session::updated_at`], newest first.
 #[must_use]
 pub fn discover() -> Vec<Session> {
     discover_with(|_, _| {})
 }
 
-/// [`discover`], reporting progress: `on_store(harness, sessions_so_far)` is
-/// called before each store is scanned.
-///
-/// One dispatch arm per harness; length grows with the harness count.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session> {
@@ -86,7 +57,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
     where
         S: Store<Ref = PathBuf>,
     {
-        // No store (no home directory) or an unreadable one lists nothing.
         let discovered = store.map_or_else(Vec::new, |s| s.discover().unwrap_or_default());
         out.extend(discovered.into_iter().map(|d| Session {
             harness,
@@ -103,7 +73,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
         claude_code::ClaudeStore::default_root(),
         &mut out,
     );
-    // Live web harnesses are deliberately excluded from aggregate discovery.
     on_store(HarnessId::Codex, out.len());
     scan(
         HarnessId::Codex,
@@ -157,7 +126,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
                 out.push(Session {
                     harness: HarnessId::Hermes,
                     meta: d.meta,
-                    // The database doesn't surface a per-session mtime.
                     updated_at: None,
                     locator: Locator::Id(d.reference),
                 });
@@ -173,7 +141,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
                 out.push(Session {
                     harness: HarnessId::CursorDesktop,
                     meta: d.meta,
-                    // The database doesn't surface a per-session mtime.
                     updated_at: None,
                     locator: Locator::Id(d.reference),
                 });
@@ -185,7 +152,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
                 out.push(Session {
                     harness: HarnessId::OpenCode,
                     meta: d.meta,
-                    // The database doesn't surface a per-session mtime.
                     updated_at: None,
                     locator: Locator::Id(d.reference),
                 });
@@ -197,11 +163,6 @@ pub fn discover_with(mut on_store: impl FnMut(HarnessId, usize)) -> Vec<Session>
     out
 }
 
-/// Newest start time first. Copies of one session (Claude Code writes a
-/// second store when a session is resumed from another cwd) share a start
-/// time, so ties go to the most recently modified file: the first copy of an
-/// id is the newest. A missing `updated_at` sorts after a known one; remaining
-/// ties keep discovery order (the sort is stable).
 fn sort_newest_first(sessions: &mut [Session]) {
     sessions.sort_by_key(|s| {
         (
@@ -211,9 +172,6 @@ fn sort_newest_first(sessions: &mut [Session]) {
     });
 }
 
-/// Discover one harness, surfacing remote errors when a live source is
-/// explicitly requested. Other harnesses retain the tolerant aggregate scan.
-///
 /// # Errors
 /// When the explicitly selected live backend rejects access or changes shape.
 pub fn discover_harness(harness: HarnessId) -> Result<Vec<Session>> {
@@ -270,11 +228,6 @@ pub fn discover_harness(harness: HarnessId) -> Result<Vec<Session>> {
         .collect())
 }
 
-/// The sessions a `--from` selection names: every local harness when
-/// `from` is `None`, else that one harness. This is the only path that
-/// reaches a live web source, and only when it is named explicitly — an omitted
-/// `from` never contacts a live source.
-///
 /// # Errors
 /// When the explicitly selected live backend rejects access or changes shape.
 pub fn discover_scoped(from: Option<HarnessId>) -> Result<Vec<Session>> {
@@ -332,7 +285,6 @@ fn file_mtime(path: &Path) -> Option<DateTime<Utc>> {
 }
 
 impl Session {
-    /// Where the session lives, for display: a path, or a database id.
     #[must_use]
     pub fn location(&self) -> String {
         match &self.locator {
@@ -354,8 +306,6 @@ impl Session {
         }
     }
 
-    /// Load and convert to the canonical model.
-    ///
     /// # Errors
     /// When the session no longer exists, doesn't parse, or its store's
     /// backend is unavailable.
@@ -417,9 +367,6 @@ impl Session {
         }
     }
 
-    /// Remove the session from its harness (see [`Store::delete`] for what
-    /// removal means per backend).
-    ///
     /// # Errors
     /// When the session no longer exists or the backend rejects the removal.
     pub fn delete(&self) -> Result<()> {
@@ -459,7 +406,6 @@ impl Session {
                 go(antigravity::AntigravityStore::default_root(), p)
             }
             (HarnessId::Cowork, Locator::Path(p)) => go(cowork::CoworkStore::default_root(), p),
-            // Errors: the Hermes store is read-only.
             #[cfg(feature = "hermes")]
             (HarnessId::Hermes, Locator::Id(id)) => {
                 required(hermes::HermesStore::default_root())?.delete(id)
@@ -476,22 +422,12 @@ impl Session {
         }
     }
 
-    /// The command that resumes this session in its own harness.
     #[must_use]
     pub fn resume_command(&self) -> (String, Vec<String>) {
         resume_command(self.harness, &self.meta.id)
     }
 }
 
-/// Per-session change cursors, positionally aligned with `sessions` — the
-/// batched form of [`Store::fingerprints`] across every harness, for callers
-/// that cache parsed transcripts and want to know which ones to re-read.
-/// A cursor is an opaque string that changes whenever the session's backing
-/// data does; an empty string means the backend could not establish one, and
-/// a cache should treat the session as changed.
-///
-/// File-backed sessions fall back to the file's mtime and size when their
-/// store reports nothing. Stores are queried once per harness.
 #[must_use]
 pub fn fingerprints(sessions: &[Session]) -> Vec<String> {
     let mut by_harness: HashMap<HarnessId, Vec<usize>> = HashMap::new();
@@ -534,15 +470,12 @@ pub fn fingerprints(sessions: &[Session]) -> Vec<String> {
             }
             #[cfg(feature = "opencode")]
             HarnessId::OpenCode => group.ids(opencode::OpenCodeStore::default_db()),
-            // Not discovered (no store), or compiled out: no cursor.
             _ => {}
         }
     }
     out
 }
 
-/// One harness's slice of a [`fingerprints`] call: which sessions, and where
-/// their cursors go.
 struct Group<'a> {
     at: &'a [usize],
     sessions: &'a [Session],
@@ -635,9 +568,6 @@ impl Group<'_> {
 }
 
 impl Session {
-    /// The file behind a file-backed session.
-    // Option for symmetry with `id`: without the SQLite features every
-    // session is file-backed and the None arm compiles out.
     #[allow(clippy::unnecessary_wraps)]
     fn path(&self) -> Option<&PathBuf> {
         match &self.locator {
@@ -681,7 +611,6 @@ impl Session {
         }
     }
 
-    /// The database id behind an id-backed session.
     #[cfg(any(feature = "opencode", feature = "hermes"))]
     fn id(&self) -> Option<&String> {
         match &self.locator {
@@ -697,34 +626,18 @@ impl Session {
     }
 }
 
-/// The outcome of [`write()`]: the id the target harness resumes by, and a
-/// human-readable location.
 pub struct Written {
     pub id: String,
     pub location: String,
 }
 
-/// Optional knobs for [`write_with`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WriteOpts<'a> {
-    /// Override the harness's default on-disk root (file-backed stores).
     pub root: Option<&'a Path>,
-    /// Harness-specific mint / import metadata (JSON object). Unknown keys are
-    /// ignored by harnesses that do not consume them yet; `OpenCode` imports
-    /// with `model` (`{id, providerID, variant}`) when given.
     pub metadata: Option<&'a serde_json::Value>,
-    /// Claude Code: add the record of the instruction files Claude Code
-    /// loads when a session starts, read from this machine's files, as for
-    /// a copy from another harness that has none.
     pub startup_instructions: bool,
 }
 
-/// Persist a canonical transcript in `target`'s native, resumable format.
-/// `root` overrides the harness's default on-disk root (file-backed stores
-/// only; `OpenCode` always goes through `opencode session import` into the live
-/// database, so a root override for it is refused rather than silently
-/// redirected).
-///
 /// # Errors
 /// When conversion to the target fails or its store rejects the write.
 pub fn write(
@@ -743,12 +656,8 @@ pub fn write(
     )
 }
 
-/// [`write`] with optional harness-specific [`WriteOpts::metadata`].
-///
 /// # Errors
 /// When conversion to the target fails or its store rejects the write.
-// One dispatch arm per harness; length grows with the harness count, not
-// with complexity.
 #[allow(clippy::too_many_lines)]
 pub fn write_with(
     target: HarnessId,
@@ -784,9 +693,6 @@ pub fn write_with(
     let root = opts.root;
     match target {
         HarnessId::ClaudeCode => write_claude_code(common, root, opts.startup_instructions),
-        // Live web sources are server-authoritative and have no import. Their
-        // additional in-place-resume refusals live in the CLI because that
-        // path deliberately bypasses `write` for existing sessions.
         HarnessId::CoworkRemote => Err(crate::harness::cowork_remote::read_only_error()),
         HarnessId::ClaudeChat => Err(Error::Unconvertible {
             harness: "claude_chat",
@@ -833,10 +739,6 @@ pub fn write_with(
             common,
             |s| s.sessions_dir,
         ),
-        // Live continue-into mints a box-harness agent via the local gateway
-        // and seeds `store.db` transcript_entries (plus agent-transcripts
-        // JSONL). A root override writes JSONL only — useful for tests and
-        // offline conversion, but the UI will not show that history.
         HarnessId::GrokBot => {
             if let Some(dir) = root {
                 let store = grok_bot::GrokBotStore::new(dir);
@@ -864,9 +766,6 @@ pub fn write_with(
             common,
             |s| s.sessions_dir,
         ),
-        // Hermes's state.db is read-only in seam and Hermes has no
-        // session-import command. Sessions convert *from* Hermes, never
-        // into it.
         HarnessId::Hermes => Err(Error::Unconvertible {
             harness: "hermes",
             detail: "Hermes state.db is read-only and Hermes has no session \
@@ -874,9 +773,6 @@ pub fn write_with(
                      but not continued into it"
                 .to_string(),
         }),
-        // Amp is server-authoritative: threads live on ampcode.com and the
-        // CLI has no import, so a locally written thread can never be
-        // resumed. Sessions convert *from* amp, never into it.
         HarnessId::Amp => Err(Error::Unconvertible {
             harness: "amp",
             detail: "amp has no thread import (threads are server-side); \
@@ -893,7 +789,6 @@ pub fn write_with(
         ),
         HarnessId::Cowork => {
             let store = match root { Some(dir) => cowork::CoworkStore::new(dir), None => required(cowork::CoworkStore::default_root())? };
-            // Resolve the active account before writing any files.
             let account = store.active_account_dir()?;
             let native = cowork::Cowork::from_common(common)?;
             let mut common = common.clone();
@@ -903,18 +798,12 @@ pub fn write_with(
             let saved = store.save(&native)?;
             Ok(Written { id: saved.id, location: saved.reference.display().to_string() })
         }
-        // Simple is an interchange *input*: documents are handed to seam
-        // directly (a file, stdin, the WASM text API) rather than managed in
-        // a directory of its own, so there is nowhere to write one back to.
         HarnessId::Simple => Err(Error::Unconvertible {
             harness: "simple",
             detail: "simple is an interchange input; sessions are continued \
                      from Simple documents, not written into them"
                 .to_string(),
         }),
-        // `opencode session import` writes into the live database wherever it lives;
-        // honoring a root override is impossible, and ignoring it would send
-        // an "export" into the user's real store.
         HarnessId::OpenCode if root.is_some() => Err(Error::Unconvertible {
             harness: "opencode",
             detail: "opencode sessions can only be imported into the live \
@@ -923,8 +812,6 @@ pub fn write_with(
                 .to_string(),
         }),
         HarnessId::OpenCode => write_opencode(common, opts.metadata),
-        // The desktop app reads one fixed database; a root override names an
-        // alternate `User` directory rather than a session directory.
         HarnessId::CursorDesktop => write_cursor_desktop(common, root),
     }
 }
@@ -972,8 +859,6 @@ fn materialize_artifacts(common: &Transcript<Common>, root: &Path) -> Result<Tra
     use std::io::Write;
     const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
     crate::harness::checked_id_component("artifact", &common.meta.id)?;
-    // A fresh directory prevents a repeated continuation from replacing files
-    // used by an earlier session, including when two files share a name.
     let artifact_root = root.join(format!("{}-{}", common.meta.id, uuid::Uuid::new_v4()));
     let mut created = false;
     let mut prepared = common.clone();
@@ -1105,7 +990,6 @@ fn write_opencode(
         .and_then(|m| m.get("model"))
         .map(|model| serde_json::from_value(model.clone()))
         .transpose()?;
-    // Settled before any attachment is written, so a refused copy leaves none.
     let model = opencode::import_model(common.meta.cwd.as_deref(), picked)?;
     let parent = store
         .db_path
@@ -1129,10 +1013,6 @@ fn write_opencode(_: &Transcript<Common>, _: Option<&serde_json::Value>) -> Resu
     })
 }
 
-/// The command that resumes session `id` in `harness` — `(binary, args)`,
-/// for the caller to exec or spawn. Overridable per harness with
-/// `TRANSCRIPT_<HARNESS>_RESUME_CMD`, a template where `{id}` is substituted
-/// (e.g. `TRANSCRIPT_CODEX_RESUME_CMD="codex resume {id}"`).
 #[must_use]
 pub fn resume_command(harness: HarnessId, id: &str) -> (String, Vec<String>) {
     let key = format!(
@@ -1146,7 +1026,6 @@ pub fn resume_command(harness: HarnessId, id: &str) -> (String, Vec<String>) {
         let id = id.to_string();
         match harness {
             HarnessId::ClaudeCode => ("claude".into(), vec!["--resume".into(), id]),
-            // Source-only harnesses: the CLI refuses before this fallback.
             HarnessId::ClaudeChat
             | HarnessId::CoworkRemote
             | HarnessId::ChatGpt
@@ -1157,16 +1036,12 @@ pub fn resume_command(harness: HarnessId, id: &str) -> (String, Vec<String>) {
             HarnessId::Pi => ("pi".into(), vec!["--session".into(), id]),
             HarnessId::Campfire => ("campfire".into(), vec!["--session".into(), id]),
             HarnessId::Cursor => ("agent".into(), vec![format!("--resume={id}")]),
-            // No per-session CLI entry point: `cursor` opens the IDE, where
-            // the session is in the Agents sidebar.
             HarnessId::CursorDesktop => ("cursor".into(), Vec::new()),
             HarnessId::Grok => ("grok".into(), vec!["--resume".into(), id]),
             HarnessId::Fx => ("fx".into(), vec!["--resume".into(), id]),
             HarnessId::Hermes => ("hermes".into(), vec!["--resume".into(), id]),
             HarnessId::Amp => ("amp".into(), vec!["threads".into(), "continue".into(), id]),
             HarnessId::Antigravity => ("agy".into(), vec![format!("--conversation={id}")]),
-            // No per-session entry point: the Claude desktop app lists the
-            // session under Cowork once it restarts or rescans.
             HarnessId::Cowork if cfg!(target_os = "macos") => {
                 ("open".into(), vec!["-a".into(), "Claude".into()])
             }
@@ -1175,12 +1050,6 @@ pub fn resume_command(harness: HarnessId, id: &str) -> (String, Vec<String>) {
     })
 }
 
-/// Expand a `TRANSCRIPT_<HARNESS>_RESUME_CMD` template into `(binary, args)`.
-///
-/// The template is split into argv entries *before* `{id}` is substituted:
-/// the id comes from the session file, so an id containing whitespace must
-/// stay a single argument rather than becoming extra flags. Empty templates
-/// expand to nothing (the override is ignored).
 fn apply_resume_template(template: &str, id: &str) -> Option<(String, Vec<String>)> {
     let mut parts = template
         .split_whitespace()
@@ -1254,7 +1123,6 @@ mod resume_template_tests {
             apply_resume_template("claude --resume {id}", "abc --dangerously-skip-permissions")
                 .unwrap_or_else(|| panic!("template expands"));
         assert_eq!(bin, "claude");
-        // The whole id — spaces, injected flag and all — is one argument.
         assert_eq!(
             args,
             vec![
@@ -1308,7 +1176,6 @@ mod sort_tests {
         s.parse().unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// A file-backed session; `tag` marks the copy in its path.
     fn session(id: &str, started: &str, updated: Option<&str>, tag: &str) -> Session {
         Session {
             harness: HarnessId::ClaudeCode,

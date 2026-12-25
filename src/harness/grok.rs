@@ -1,38 +1,3 @@
-//! Grok CLI (Grok Build): `~/.grok/sessions/<urlencoded-cwd>/<session-uuid>/`.
-//!
-//! A Grok session is a *directory* of files, three of which matter here:
-//!
-//! - `chat_history.jsonl` — the model-protocol log, one record per line typed
-//!   by `type`: `system`, `user`, `assistant` (text + `tool_calls`),
-//!   `reasoning` (summary + `encrypted_content`), `tool_result`. This is what
-//!   the model sees on continuation.
-//! - `updates.jsonl` — the ACP display log (`session/update` notifications:
-//!   `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`,
-//!   `tool_call`, `tool_call_update`, `turn_completed`, …). This is what
-//!   `grok --resume` and `grok export` actually replay; a session without it
-//!   is invisible to Grok.
-//! - `summary.json` — session metadata (id, cwd, title, model, git info).
-//!
-//! The remaining sidecars (`events.jsonl` telemetry, `signals.json`,
-//! `prompt_context.json`, `resources_state.json`, `rewind_points.jsonl`,
-//! `system_prompt.txt`) are carried verbatim in the [`GrokSession`] body so a
-//! native load → save round-trips them; `from_common` leaves them empty and
-//! Grok regenerates what it needs.
-//!
-//! `to_common` reads the conversation from `chat_history.jsonl` and backfills
-//! what that log lacks from `updates.jsonl`: per-message timestamps, tool-result
-//! error status, and per-turn stop reasons. `from_common` regenerates
-//! `chat_history.jsonl`, `updates.jsonl`, and `summary.json`.
-//!
-//! User images follow Grok's own split: the display log carries the bytes
-//! (an ACP `{"type": "image", data, mimeType}` chunk of the prompt), while
-//! the model log holds only text — natively a Grok-generated description;
-//! `from_common` writes an `[image]` placeholder there.
-//!
-//! `from_common` cannot preserve per-turn usage, non-turn stop reasons,
-//! reasoning signatures, structured tool-result JSON, reasoning record ids, or
-//! system prompt records.
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,7 +12,6 @@ use crate::error::{Error, Result};
 use crate::harness::jsonl;
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Grok CLI harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grok;
 
@@ -56,14 +20,6 @@ impl Harness for Grok {
     type Body = GrokSession;
 }
 
-// ── native records ─────────────────────────────────────────────────────
-
-/// Faithful in-memory representation of one Grok session directory.
-///
-/// `chat_history` is typed per record kind; everything else is raw JSON so
-/// native ↔ disk stays lossless without modeling Grok's internals. The
-/// `terminal/` output logs and `*.lock` files are intentionally not carried
-/// (ephemeral tool-output scratch, not session state).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrokSession {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,8 +42,6 @@ pub struct GrokSession {
     pub system_prompt: Option<String>,
 }
 
-/// One `chat_history.jsonl` line. Known kinds are typed; anything else (or a
-/// malformed known kind) is kept whole in [`ChatRecord::Other`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatRecord {
     System(SystemLine),
@@ -98,7 +52,6 @@ pub enum ChatRecord {
     Other(Value),
 }
 
-/// A `system` line: the injected system prompt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemLine {
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -107,8 +60,6 @@ pub struct SystemLine {
     pub extra: Map<String, Value>,
 }
 
-/// A `user` line: content blocks, plus `prior_turn_interrupt` when the
-/// previous turn was aborted mid-flight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserLine {
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -119,8 +70,6 @@ pub struct UserLine {
     pub extra: Map<String, Value>,
 }
 
-/// An `assistant` line: response text plus any `tool_calls` (whose
-/// `arguments` are JSON-in-a-string).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssistantLine {
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -135,7 +84,6 @@ pub struct AssistantLine {
     pub extra: Map<String, Value>,
 }
 
-/// A `reasoning` line: summary text plus the opaque provider reasoning token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,7 +98,6 @@ pub struct ReasoningLine {
     pub extra: Map<String, Value>,
 }
 
-/// A `tool_result` line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultLine {
     pub tool_call_id: String,
@@ -162,10 +109,6 @@ pub struct ToolResultLine {
 
 impl From<Value> for ChatRecord {
     fn from(v: Value) -> Self {
-        // Deserializing from `&v` copies each retained field once — no
-        // whole-tree clone — and leaves `v` intact for the fallback. The
-        // `type` tag lives outside the typed structs, so the flatten sweeps
-        // it into `extra`; it is dropped there to keep it from duplicating.
         fn typed<T: for<'de> Deserialize<'de>>(
             v: &Value,
             extra: impl Fn(&mut T) -> &mut Map<String, Value>,
@@ -194,7 +137,6 @@ impl From<Value> for ChatRecord {
                 |l: &mut ToolResultLine| &mut l.extra,
                 ChatRecord::ToolResult,
             ),
-            // Unknown or untagged kinds stay whole in `Other` below.
             _ => None,
         };
         record.unwrap_or(ChatRecord::Other(v))
@@ -233,8 +175,6 @@ impl<'de> Deserialize<'de> for ChatRecord {
     }
 }
 
-// ── codec: to_common ───────────────────────────────────────────────────
-
 impl Codec for Grok {
     fn to_common(transcript: &Transcript<Self>) -> Result<Transcript<Common>> {
         Ok(Transcript::new(
@@ -263,10 +203,6 @@ impl TextCodec for Grok {
     }
 }
 
-/// What the display log contributes to the conversation: timestamps (the chat
-/// log carries none), user images (which live ONLY here — the model log gets
-/// a textual description Grok generates), tool failure status, and per-turn
-/// stop reasons.
 #[derive(Default)]
 struct DisplayIndex {
     prompts: Vec<PromptChunks>,
@@ -278,8 +214,6 @@ struct DisplayIndex {
     stop_reasons: Vec<StopReason>,
 }
 
-/// One prompt's `user_message_chunk`s, grouped by `_meta.promptIndex`: its
-/// first timestamp and any attached images.
 #[derive(Default)]
 struct PromptChunks {
     ts: Option<DateTime<Utc>>,
@@ -288,7 +222,6 @@ struct PromptChunks {
 
 fn index_updates(updates: &[Value]) -> DisplayIndex {
     let mut idx = DisplayIndex::default();
-    // Lines without an update payload or a timestamp index nothing.
     let dated = updates
         .iter()
         .filter_map(|line| line.pointer("/params/update").zip(update_ts(line)));
@@ -303,11 +236,6 @@ fn index_updates(updates: &[Value]) -> DisplayIndex {
             Some("user_message_chunk") => {
                 let content = update.get("content").unwrap_or(&Value::Null);
                 let is_image = content.get("type").and_then(Value::as_str) == Some("image");
-                // Chunks of one prompt share a promptIndex; without one, a
-                // text chunk opens a new prompt and an image joins the last.
-                // The index is untrusted input and sizes a Vec below, so a
-                // value no real log can reach (each prompt occupies at least
-                // one update line) is treated as absent, not allocated.
                 let slot = update
                     .pointer("/_meta/promptIndex")
                     .and_then(Value::as_u64)
@@ -348,8 +276,6 @@ fn index_updates(updates: &[Value]) -> DisplayIndex {
                             idx.result_ts.insert(id.clone(), ts);
                             idx.failed.insert(id);
                         }
-                        // Interim statuses (pending, in_progress) carry no
-                        // result timestamp or failure verdict yet.
                         _ => {}
                     }
                 }
@@ -361,17 +287,12 @@ fn index_updates(updates: &[Value]) -> DisplayIndex {
                     .unwrap_or("end_turn");
                 idx.stop_reasons.push(parse_stop_reason(reason));
             }
-            // Other update kinds (plans, command lists, …) don't touch the
-            // conversation.
             _ => {}
         }
     }
     idx
 }
 
-/// Streaming chunks are consecutive within one message; only the first chunk's
-/// timestamp per logical message matters, but Grok writes whole messages as
-/// single chunks, so consuming one per message is faithful.
 fn update_ts(line: &Value) -> Option<DateTime<Utc>> {
     line.pointer("/params/_meta/agentTimestampMs")
         .and_then(Value::as_i64)
@@ -390,9 +311,6 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
     let mut agent_ts = idx.agent_ts.iter();
 
     let mut messages: Vec<Message> = Vec::new();
-    // Per prompt turn: the index of its last assistant message, for stop-reason
-    // backfill from `turn_completed`, and whether the *next* prompt flagged the
-    // turn as interrupted.
     let mut turn_last_assistant: Vec<Option<usize>> = Vec::new();
     let mut interrupted_turns: HashSet<usize> = HashSet::new();
     let mut current_last_assistant: Option<usize> = None;
@@ -400,11 +318,9 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
 
     for record in &body.chat_history {
         match record {
-            // Grok's injected `<user_info>` preamble is context, not a prompt.
             ChatRecord::User(line) if is_user_info(&line.content) => {}
             ChatRecord::User(line) => {
                 let mut content = parse_user_blocks(&line.content);
-                // A prompt whose blocks parse to nothing carries no turn.
                 if !content.is_empty() {
                     if in_turn {
                         turn_last_assistant.push(current_last_assistant.take());
@@ -413,7 +329,6 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
                         interrupted_turns.insert(turn_last_assistant.len() - 1);
                     }
                     in_turn = true;
-                    // The prompt's images live only in the display log.
                     let prompt = prompts.next();
                     let images = prompt.map(|p| p.images.as_slice()).unwrap_or_default();
                     content.extend(images.iter().cloned().map(|source| Block::Image { source }));
@@ -423,10 +338,7 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
             }
             ChatRecord::Assistant(line) => {
                 let (content, first_call_id) = assistant_blocks(line);
-                // A line with no text and no tool calls renders nothing.
                 if !content.is_empty() {
-                    // A text-bearing message streamed as an agent_message_chunk;
-                    // a tool-only message's time is its first tool_call.
                     let timestamp =
                         if line.content.as_str().is_some_and(|t| !t.trim().is_empty()) {
                             agent_ts.next().copied()
@@ -446,7 +358,6 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
                 }
             }
             ChatRecord::Reasoning(line) => {
-                // A reasoning line whose summary holds no text renders nothing.
                 if let Some(text) = reasoning_summary_text(&line.summary) {
                     messages.push(plain_message(
                         Role::Assistant,
@@ -478,7 +389,6 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
                         .unwrap_or(fallback_ts),
                 ));
             }
-            // The system prompt and unmodeled records carry no conversation.
             ChatRecord::System(_) | ChatRecord::Other(_) => {}
         }
     }
@@ -494,16 +404,12 @@ fn body_to_messages(body: &GrokSession, fallback_ts: DateTime<Utc>) -> Vec<Messa
     messages
 }
 
-/// `turn_completed` events arrive one per prompt turn, in order; apply each
-/// turn's stop reason to its last assistant message. `prior_turn_interrupt`
-/// flags are the fallback for turns whose `turn_completed` never landed.
 fn backfill_stop_reasons(
     messages: &mut [Message],
     turn_last_assistant: &[Option<usize>],
     interrupted_turns: &HashSet<usize>,
     idx: &DisplayIndex,
 ) {
-    // Turns that produced no assistant message have nothing to stamp.
     let stamped = turn_last_assistant
         .iter()
         .enumerate()
@@ -528,8 +434,6 @@ fn plain_message(role: Role, content: Vec<Block>, timestamp: DateTime<Utc>) -> M
     }
 }
 
-/// The typed blocks of one assistant record, plus the first tool-call id
-/// (used to date tool-only messages from the display log).
 fn assistant_blocks(line: &AssistantLine) -> (Vec<Block>, Option<String>) {
     let mut content = Vec::new();
     if let Some(text) = line.content.as_str().filter(|t| !t.trim().is_empty()) {
@@ -538,7 +442,6 @@ fn assistant_blocks(line: &AssistantLine) -> (Vec<Block>, Option<String>) {
         });
     }
     let mut first_call_id = None;
-    // A call missing its id cannot be paired with a result.
     let calls = line
         .tool_calls
         .as_ref()
@@ -569,7 +472,6 @@ fn user_texts(content: &Value) -> impl Iterator<Item = &str> {
             .iter()
             .filter_map(|block| block.get("text").and_then(Value::as_str))
             .collect(),
-        // Other JSON shapes carry no user text.
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
     };
     out.into_iter()
@@ -582,12 +484,9 @@ fn parse_user_blocks(content: &Value) -> Vec<Block> {
             .iter()
             .filter_map(|v| match v.get("type").and_then(Value::as_str) {
                 Some("text") => text_block(v.get("text").and_then(Value::as_str).unwrap_or("")),
-                // Non-text chunk kinds (images live in the display log)
-                // parse to nothing.
                 _ => None,
             })
             .collect(),
-        // Other JSON shapes hold no prompt blocks.
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
     }
 }
@@ -597,8 +496,6 @@ fn text_block(raw: &str) -> Option<Block> {
     (!text.trim().is_empty()).then_some(Block::Text { text })
 }
 
-/// An ACP image content block from a `user_message_chunk`:
-/// `{"type": "image", "data": <base64>, "mimeType": …}`.
 fn image_from_chunk(content: &Value) -> Option<ImageSource> {
     Some(ImageSource {
         source_type: "base64".to_string(),
@@ -640,8 +537,6 @@ fn reasoning_summary_text(summary: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-/// Tool-call `arguments` are JSON-in-a-string; keep the raw string when it
-/// isn't valid JSON so nothing is dropped.
 fn parse_arguments(arguments: Option<&Value>) -> Value {
     match arguments {
         Some(Value::String(raw)) => {
@@ -676,12 +571,6 @@ fn stop_reason_str(r: &StopReason) -> String {
     }
 }
 
-// ── tool normalization (grok native ↔ canonical) ───────────────────────
-
-/// Grok's toolset is Cursor's (`agent_name: "cursor"` in its own summary):
-/// `Shell`/`StrReplace`/`Write`/`Read` with `path`-style keys. Map names and
-/// keys onto the Claude convention, then let `Tool::from_canonical`'s
-/// `deny_unknown_fields` fallback keep anything unexpected lossless.
 fn normalize_tool(name: &str, input: Value) -> Tool {
     let canonical = match name {
         "Shell" => "Bash",
@@ -708,12 +597,10 @@ fn normalize_args(tool: &str, args: Value) -> Value {
                 })
                 .collect(),
         ),
-        // Non-object arguments have no keys to rename; pass through.
         other => other,
     }
 }
 
-/// The inverse of [`normalize_tool`], for `from_common`.
 fn denormalize_tool(tool: &Tool) -> (String, Value) {
     let (name, input) = tool.to_canonical();
     let grok_name = match name.as_str() {
@@ -742,14 +629,11 @@ fn denormalize_args(tool: &str, input: Value) -> Value {
                 })
                 .collect(),
         ),
-        // Non-object input has no keys to rename; pass through.
         other => other,
     }
 }
 
-/// Grok writes `block_until_ms` as a float (`120000.0`); canonical
-/// `timeout_ms` is integral. Only convert when nothing would be lost.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guarded: integral, in range
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn integral(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| {
         v.as_f64()
@@ -757,8 +641,6 @@ fn integral(v: &Value) -> Option<u64> {
             .map(|f| f as u64)
     })
 }
-
-// ── codec: from_common ─────────────────────────────────────────────────
 
 fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
     let session_id = if meta.id.is_empty() {
@@ -769,8 +651,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
 
     let mut chat: Vec<ChatRecord> = Vec::new();
     let mut updates = UpdateLog::new(&session_id, meta.model.as_deref());
-    // Turn bookkeeping: a prompt turn opens at each text-bearing user message
-    // and closes (with a turn_completed) just before the next one, or at EOF.
     let mut turn_open = false;
     let mut last_stop: Option<StopReason> = None;
 
@@ -782,9 +662,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
                 for block in &msg.content {
                     match block {
                         Block::Text { text } => prompt_texts.push(text.clone()),
-                        // Images live in the display log only; the model log
-                        // natively carries a Grok-generated description we
-                        // cannot synthesize.
                         Block::Image { source } => prompt_images.push(source),
                         Block::Artifact { artifact } => {
                             prompt_texts.push(artifact.display_text());
@@ -796,14 +673,11 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
                         } => {
                             chat.push(ChatRecord::ToolResult(ToolResultLine {
                                 tool_call_id: tool_use_id.clone(),
-                                // Grok's tool_result content is a plain
-                                // string; structured outputs are flattened.
                                 content: Value::String(tool_output_string(content)),
                                 extra: Map::new(),
                             }));
                             updates.tool_result(msg.timestamp, tool_use_id, content, *is_error);
                         }
-                        // Assistant-side blocks have no slot in a user record.
                         Block::Thinking { .. } | Block::ToolUse { .. } => {}
                     }
                 }
@@ -814,7 +688,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
                     let interrupted = turn_open && matches!(last_stop, Some(StopReason::Aborted));
                     turn_open = true;
                     last_stop = None;
-                    // An image-only prompt still needs a model-log record.
                     if prompt_texts.is_empty() {
                         prompt_texts.push("[image]".to_string());
                     }
@@ -855,10 +728,6 @@ fn body_from_messages(meta: &Meta, messages: &[Message]) -> GrokSession {
     }
 }
 
-/// Emit one Common assistant message as native records: thinking blocks as
-/// `reasoning` lines, text and tool calls as one `assistant` line, mirrored
-/// into the display log. Returns whether an `assistant` line was written
-/// (thinking-only messages don't end a turn).
 fn push_assistant(
     chat: &mut Vec<ChatRecord>,
     updates: &mut UpdateLog,
@@ -898,12 +767,10 @@ fn push_assistant(
                 }));
                 pending_calls.push((id.clone(), name, input));
             }
-            // User-side blocks have no slot in an assistant record.
             Block::Image { .. } | Block::ToolResult { .. } => {}
         }
     }
     if texts.is_empty() && tool_calls.is_empty() {
-        // Thinking-only: the reasoning lines above are all there is to write.
         false
     } else {
         let text = texts.join("\n\n");
@@ -928,7 +795,6 @@ fn push_assistant(
     }
 }
 
-/// Builder for `updates.jsonl` — the display log `grok --resume` replays.
 struct UpdateLog {
     session_id: String,
     model: Option<String>,
@@ -980,8 +846,6 @@ impl UpdateLog {
                 "_meta": meta(self),
             }),
         );
-        // Images are separate chunks of the same prompt (Grok's own layout);
-        // this is their only home — the model log never holds image bytes.
         for image in images {
             self.push(
                 ts,
@@ -1069,8 +933,6 @@ impl UpdateLog {
     }
 }
 
-/// Grok stores tool results as plain strings. Anthropic-style block arrays
-/// flatten to their text; anything else structured becomes compact JSON.
 fn tool_output_string(content: &ToolOutput) -> String {
     match content {
         ToolOutput::Text(s) => s.clone(),
@@ -1086,14 +948,12 @@ fn tool_output_string(content: &ToolOutput) -> String {
             });
             match block_texts {
                 Some(texts) if !texts.is_empty() => texts.join("\n\n"),
-                // Not a text-block array (or an empty one): compact JSON.
                 Some(_) | None => v.to_string(),
             }
         }
     }
 }
 
-/// Display kind for a native tool name, mirroring Grok's own labels.
 fn tool_kind(name: &str) -> &'static str {
     match name {
         "Read" => "read",
@@ -1142,7 +1002,6 @@ fn summary_value(meta: &Meta, session_id: &str, num_chat: usize, num_updates: us
     summary
 }
 
-/// Deterministic ids, so `from_common` is a pure function of the transcript.
 const NS: Uuid = Uuid::from_bytes([
     0x6b, 0x2e, 0x41, 0x7d, 0x35, 0x0a, 0x4f, 0x91, 0x8c, 0x27, 0xd4, 0x5b, 0x9e, 0x63, 0x18, 0x2f,
 ]);
@@ -1154,8 +1013,6 @@ fn grok_uuid(session_id: &str, i: usize, j: usize) -> String {
 fn grok_prompt_uuid(session_id: &str, turn: u64) -> String {
     Uuid::new_v5(&NS, format!("{session_id}:prompt:{turn}").as_bytes()).to_string()
 }
-
-// ── metadata ───────────────────────────────────────────────────────────
 
 fn meta_from_body(body: &GrokSession) -> Meta {
     let summary = body.summary.as_ref();
@@ -1185,7 +1042,6 @@ fn meta_from_body(body: &GrokSession) -> Meta {
     let model = get("current_model_id").or_else(|| {
         body.chat_history.iter().find_map(|r| match r {
             ChatRecord::Assistant(line) => line.model_id.clone(),
-            // Only assistant lines carry a model id.
             ChatRecord::System(_)
             | ChatRecord::User(_)
             | ChatRecord::Reasoning(_)
@@ -1202,20 +1058,16 @@ fn meta_from_body(body: &GrokSession) -> Meta {
         title: get("generated_title").or_else(|| get("session_summary")),
         cli_version: None,
         model,
-        // Grok's session body carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
 
-/// Grok injects a `<user_info>` preamble carrying the workspace path; mine it
-/// when `summary.json` is absent.
 fn workspace_from_chat(records: &[ChatRecord]) -> Option<String> {
     records.iter().find_map(|record| match record {
         ChatRecord::User(line) => user_texts(&line.content).find_map(|text| {
             text.lines()
                 .find_map(|l| l.strip_prefix("Workspace Path: ").map(String::from))
         }),
-        // Only user lines carry the injected preamble.
         ChatRecord::System(_)
         | ChatRecord::Assistant(_)
         | ChatRecord::Reasoning(_)
@@ -1224,10 +1076,6 @@ fn workspace_from_chat(records: &[ChatRecord]) -> Option<String> {
     })
 }
 
-// ── store ──────────────────────────────────────────────────────────────
-
-/// Reads and writes Grok session directories under a sessions root (default
-/// `~/.grok/sessions`, or `$GROK_HOME/sessions`).
 #[derive(Debug, Clone)]
 pub struct GrokStore {
     pub sessions_dir: PathBuf,
@@ -1240,8 +1088,6 @@ impl GrokStore {
         }
     }
 
-    /// The default sessions root: `$GROK_HOME/sessions` when set, else
-    /// `~/.grok/sessions`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("GROK_HOME")
@@ -1252,11 +1098,6 @@ impl GrokStore {
 }
 
 impl GrokStore {
-    /// Discovery metadata for one session directory. When `summary.json`
-    /// alone answers everything [`meta_from_body`] would ask of it, the
-    /// conversation logs are never read; otherwise the fallbacks need them,
-    /// so it comes from a full load. A directory that neither path can read
-    /// as a session discovers nothing.
     fn discover_meta(&self, dir: &Path) -> Option<Meta> {
         let summary: Option<Value> = fs::read_to_string(dir.join("summary.json"))
             .ok()
@@ -1283,11 +1124,6 @@ impl GrokStore {
     }
 }
 
-/// Whether `summary.json` alone pins every [`meta_from_body`] field that has
-/// a conversation-log fallback: timestamp (`created_at`), cwd (`info/cwd`),
-/// and model (`current_model_id`). The remaining fields never look past the
-/// summary, so a summary passing this check yields the same [`Meta`] as a
-/// full load.
 fn summary_answers_meta(summary: &Value) -> bool {
     summary
         .get("created_at")
@@ -1309,19 +1145,14 @@ impl Store for GrokStore {
 
     fn discover(&self) -> Result<Vec<Discovered<PathBuf>>> {
         match fs::read_dir(&self.sessions_dir) {
-            // No sessions root (Grok never ran here) means no sessions.
             Err(_) => Ok(Vec::new()),
             Ok(projects) => Ok(projects
                 .flatten()
                 .map(|project| project.path())
-                // Stray files at the project level aren't project dirs.
                 .filter(|project_dir| project_dir.is_dir())
-                // An unreadable project dir contributes nothing.
                 .filter_map(|project_dir| fs::read_dir(project_dir).ok())
                 .flat_map(Iterator::flatten)
                 .map(|session| session.path())
-                // Sniff: a Grok session directory carries at least one of its
-                // two conversation logs.
                 .filter(|dir| {
                     dir.join("updates.jsonl").is_file() || dir.join("chat_history.jsonl").is_file()
                 })
@@ -1422,11 +1253,6 @@ impl Store for GrokStore {
         Ok(Saved { id, reference: dir })
     }
 
-    /// A grok session is a self-contained directory; delete removes it whole.
-    /// Guarded on shape and containment: the directory must carry a
-    /// conversation log (the same sniff as `discover`) and resolve (symlinks
-    /// and all) to `<sessions_dir>/<project>/<id>`, so a stale or foreign
-    /// reference never removes an unrelated tree.
     fn delete(&self, reference: &PathBuf) -> Result<()> {
         if !(reference.join("updates.jsonl").is_file()
             || reference.join("chat_history.jsonl").is_file())
@@ -1467,8 +1293,6 @@ impl Store for GrokStore {
     }
 }
 
-/// Grok's project-dir encoding: URL percent-encoding of the workspace path
-/// (RFC 3986 unreserved characters kept, everything else `%XX` per byte).
 fn encode_cwd(cwd: &str) -> String {
     let mut out = String::with_capacity(cwd.len() * 3);
     for byte in cwd.bytes() {

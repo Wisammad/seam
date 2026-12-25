@@ -1,9 +1,5 @@
 name: build-binaries
 
-# Builds the CLI for every supported target and uploads one archive per
-# target as a workflow artifact. release.yml calls it and attaches the
-# archives to the GitHub Release; the matrix also runs on PRs that touch
-# this file so a broken target is caught before a tag depends on it.
 on:
   workflow_call:
   workflow_dispatch:
@@ -25,9 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux links glibc; the 22.04 runners set the floor at glibc 2.35.
-          # musl is out: the live harnesses build BoringSSL, which needs a
-          # C++ toolchain the musl tools do not provide.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu

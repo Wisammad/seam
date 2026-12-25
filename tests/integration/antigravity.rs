@@ -1,7 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the Antigravity (`agy`) `SQLite` trajectory harness.
-
 use chrono::{DateTime, Utc};
 #[cfg(feature = "opencode")]
 use seam_lib::Store;
@@ -13,8 +11,6 @@ use serde_json::json;
 fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
-
-// -- a tiny protobuf writer mirroring the real on-disk step encoding --------
 
 fn pb_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -45,8 +41,6 @@ fn pb_ts(out: &mut Vec<u8>, field: u64, when: DateTime<Utc>) {
     pb_bytes(out, field, &inner);
 }
 
-/// `CortexStepMetadata` as the CLI writes it: `created_at`, source, an optional
-/// tool call, model usage and generator model, and the trajectory step info.
 fn step_metadata(
     when: DateTime<Utc>,
     source: u64,
@@ -111,17 +105,12 @@ fn step_row(
 const SESSION: &str = "3dc412af-b91a-4d9d-82f0-6cd3f991ce2c";
 const TRAJECTORY: &str = "fe61a3f1-c177-49aa-ab0b-e266e7ec5be6";
 
-/// A native fixture built from the real sample session's shapes: user input,
-/// a planner turn calling `list_dir`, the `LIST_DIRECTORY` result step, a
-/// checkpoint, a conversation-history marker, a final planner text turn — and
-/// one unmodeled step kind (`TASK_BOUNDARY`, 81) that must survive untouched.
 #[allow(clippy::too_many_lines)]
 fn native_fixture() -> antigravity::AntigravityDb {
     let t0 = ts("2026-07-07T23:25:41Z");
     let t1 = ts("2026-07-07T23:25:42Z");
     let t2 = ts("2026-07-07T23:25:53Z");
 
-    // steps[0]: USER_INPUT — clean text in user_response (2) and items (3.1).
     let mut user = Vec::new();
     pb_str(&mut user, 2, "hey ag, what's up?");
     let mut item = Vec::new();
@@ -129,10 +118,8 @@ fn native_fixture() -> antigravity::AntigravityDb {
     pb_bytes(&mut user, 3, &item);
     let user_step = step_row(0, 14, 3, step_metadata(t0, 4, None, false), 19, &user);
 
-    // steps[1]: CONVERSATION_HISTORY — bookkeeping, payload 111 empty.
     let history_step = step_row(1, 98, 3, step_metadata(t0, 5, None, false), 111, &[]);
 
-    // steps[2]: PLANNER_RESPONSE with a list_dir call.
     let call = chat_tool_call(
         "uu95xuqb",
         "list_dir",
@@ -146,7 +133,6 @@ fn native_fixture() -> antigravity::AntigravityDb {
     pb_field(&mut planner, 12, 2);
     let planner_step = step_row(2, 15, 3, step_metadata(t0, 2, None, true), 20, &planner);
 
-    // steps[3]: LIST_DIRECTORY result carrying the same call in its metadata.
     let mut listing = Vec::new();
     pb_str(&mut listing, 1, "file:///repo");
     for (name, is_dir, size) in [("src", true, 0u64), ("Cargo.toml", false, 2632)] {
@@ -168,20 +154,17 @@ fn native_fixture() -> antigravity::AntigravityDb {
         &listing,
     );
 
-    // steps[4]: CHECKPOINT — bookkeeping; its user_intent seeds the title.
     let mut checkpoint = Vec::new();
     pb_str(&mut checkpoint, 4, "Casual Friendly Greeting");
     pb_field(&mut checkpoint, 9, 1);
     let checkpoint_step = step_row(4, 23, 3, step_metadata(t1, 5, None, false), 30, &checkpoint);
 
-    // steps[5]: final PLANNER_RESPONSE, text only.
     let mut closing = Vec::new();
     pb_str(&mut closing, 1, "This repo converts transcripts.");
     pb_str(&mut closing, 8, "This repo converts transcripts.");
     pb_field(&mut closing, 12, 2);
     let closing_step = step_row(5, 15, 3, step_metadata(t2, 2, None, true), 20, &closing);
 
-    // steps[6]: unmodeled TASK_BOUNDARY (81) with opaque payload bytes.
     let unmodeled = step_row(
         6,
         81,
@@ -191,7 +174,6 @@ fn native_fixture() -> antigravity::AntigravityDb {
         &[0x08, 0x01],
     );
 
-    // The trajectory metadata blob: workspace, created_at, conversation id.
     let mut workspace = Vec::new();
     pb_str(&mut workspace, 1, "file:///repo");
     pb_str(&mut workspace, 2, "file:///repo");
@@ -244,8 +226,6 @@ fn native_transcript() -> Transcript<antigravity::Antigravity> {
     antigravity::Antigravity::from_text(&text).unwrap()
 }
 
-// -- store ------------------------------------------------------------------
-
 #[cfg(feature = "opencode")]
 #[test]
 fn store_round_trip_is_lossless_on_disk() {
@@ -270,7 +250,6 @@ fn store_round_trip_is_lossless_on_disk() {
     assert_eq!(loaded.body, native_fixture());
     assert_eq!(loaded.meta.id, SESSION);
 
-    // Save the loaded copy again: identical records both times.
     let resaved = store.save(&loaded).unwrap();
     let reloaded = store.load(&resaved.reference).unwrap();
     assert_eq!(reloaded.body, loaded.body);
@@ -283,8 +262,6 @@ fn discover_extracts_metadata_and_sniffs_format() {
     let store = antigravity::AntigravityStore::new(dir.path());
     store.save(&native_transcript()).unwrap();
 
-    // Neighbors that must be skipped: an old-format .pb file and a foreign
-    // SQLite database under .db.
     let conversations = dir.path().join("conversations");
     std::fs::write(conversations.join("old-format.pb"), b"\x0a\x02\x08\x01").unwrap();
     let foreign = rusqlite::Connection::open(conversations.join("foreign.db")).unwrap();
@@ -306,6 +283,24 @@ fn discover_extracts_metadata_and_sniffs_format() {
 
 #[cfg(feature = "opencode")]
 #[test]
+fn a_failed_save_leaves_the_conversation_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = antigravity::AntigravityStore::new(dir.path());
+    let saved = store.save(&native_transcript()).unwrap();
+    let before = store.load(&saved.reference).unwrap();
+    rusqlite::Connection::open(&saved.reference)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON steps BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+
+    assert!(store.save(&native_transcript()).is_err());
+    assert_eq!(store.load(&saved.reference).unwrap().body, before.body);
+}
+
+#[cfg(feature = "opencode")]
+#[test]
 fn delete_removes_db_and_brain_dir() {
     let dir = tempfile::tempdir().unwrap();
     let store = antigravity::AntigravityStore::new(dir.path());
@@ -318,13 +313,9 @@ fn delete_removes_db_and_brain_dir() {
     assert!(store.discover().unwrap().is_empty());
 }
 
-// -- to_common ---------------------------------------------------------------
-
 #[test]
 fn to_common_extracts_conversation_and_skips_bookkeeping() {
     let common = antigravity::Antigravity::to_common(&native_transcript()).unwrap();
-    // user, planner, list_dir result, final planner — history/checkpoint/
-    // unmodeled steps are bookkeeping.
     assert_eq!(common.body.len(), 4);
 
     let user = &common.body[0];
@@ -357,7 +348,6 @@ fn to_common_extracts_conversation_and_skips_bookkeeping() {
             text: "Let me look around.".into()
         }
     );
-    // list_dir has no canonical equivalent: Raw with untouched native args.
     match &planner.content[1] {
         common::Block::ToolUse { id, tool } => {
             assert_eq!(id, "uu95xuqb");
@@ -401,8 +391,6 @@ fn to_common_extracts_conversation_and_skips_bookkeeping() {
 
 #[test]
 fn to_common_types_native_tools_and_strips_display_keys() {
-    // A run_command call as the CLI writes it maps to a typed Bash with the
-    // fixed WaitMsBeforeAsync default and display keys stripped.
     let t0 = ts("2026-07-07T23:25:41Z");
     let call = chat_tool_call(
         "qnt5r63x",
@@ -413,7 +401,6 @@ fn to_common_types_native_tools_and_strips_display_keys() {
     pb_bytes(&mut planner, 7, &call);
     let planner_step = step_row(0, 15, 3, step_metadata(t0, 2, None, false), 20, &planner);
 
-    // The failed command: nonzero exit code, output in combined_output.full.
     let mut run = Vec::new();
     pb_str(&mut run, 2, "/scratch");
     pb_field(&mut run, 6, 1);
@@ -475,11 +462,6 @@ fn empty_db() -> antigravity::AntigravityDb {
     }
 }
 
-// -- fixpoint ----------------------------------------------------------------
-
-/// A Common transcript shaped at Antigravity's native granularity: per-step
-/// messages, `model-<id>` model strings, derived edit results, text command
-/// output.
 #[allow(clippy::too_many_lines)]
 fn fixpoint_common() -> Transcript<Common> {
     let meta = common::Meta {
@@ -579,8 +561,6 @@ fn fixpoint_common() -> Transcript<Common> {
         },
         common::Message {
             role: common::Role::User,
-            // The canonical derived form — the only edit result the native
-            // CODE_ACTION step can represent.
             content: vec![common::Block::ToolResult {
                 tool_use_id: "call-edit".into(),
                 content: common::ToolOutput::Json(json!({"file": "/repo/a.rs", "edited": true})),
@@ -644,7 +624,6 @@ fn fixpoint_common() -> Transcript<Common> {
             stop_reason: None,
             usage: None,
         },
-        // A final turn with an in-flight call: no result step content.
         common::Message {
             role: common::Role::Assistant,
             content: vec![common::Block::ToolUse {
@@ -677,8 +656,6 @@ fn codec_fixpoint_through_common_loses_nothing() {
 
 #[test]
 fn free_form_edit_results_survive_via_the_generic_carrier() {
-    // Foreign harnesses report edits with free-form text; CODE_ACTION cannot
-    // carry it, so the pair rides CortexStepGeneric and must round trip.
     let mut transcript = fixpoint_common();
     transcript.body[4].content = vec![common::Block::ToolResult {
         tool_use_id: "call-edit".into(),

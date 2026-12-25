@@ -1,7 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! The shell scripts the `seam` binary prints name the `seam` command.
-
 use std::process::Command;
 
 fn printed(args: &[&str]) -> String {
@@ -29,8 +27,6 @@ fn completions_and_the_picker_call_seam() {
     }
 }
 
-/// Commands a reader would type: `txcript <subcommand>` names the old binary.
-/// The crate and npm package keep the name; the changelog keeps its history.
 #[test]
 fn docs_and_sources_run_seam() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

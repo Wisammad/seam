@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Cross-harness conversion preserves block-level conversation content while
-//! allowing harness-specific grouping and metadata differences.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::{
@@ -15,8 +12,6 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// [`super::properties::signature`], comparing a shell call by its command
-/// and a raw call by its name.
 fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
     super::properties::signature(t, blind_edit_results, |tool| match tool {
         common::Tool::Bash { command, .. } => format!("Bash:{command}"),
@@ -25,8 +20,6 @@ fn signature(t: &Transcript<Common>, blind_edit_results: bool) -> Vec<String> {
     })
 }
 
-/// Single-block-per-turn so every harness's grouping agrees: a user ask, an
-/// assistant Edit, the tool result, and a closing line.
 fn sample() -> Transcript<Common> {
     let meta = common::Meta {
         id: "x1".into(),
@@ -159,7 +152,6 @@ fn sample_with_raw_tool(tool_name: &str) -> Transcript<Common> {
 fn assert_cycle(common: &Transcript<Common>, context: &str) {
     let expected = signature(common, false);
 
-    // Land it in Claude, then walk it across every harness via the hub.
     let claude = claude_code::ClaudeCode::from_common(common).unwrap();
     assert_eq!(
         signature(&claude_code::ClaudeCode::to_common(&claude).unwrap(), false),
@@ -174,8 +166,6 @@ fn assert_cycle(common: &Transcript<Common>, context: &str) {
         signature(common, true),
         "{context}: codex"
     );
-    // Codex rewrote the edit result and OpenCode then writes its own, so edit
-    // results are blind from here on.
     let expected = signature(&from_codex, true);
 
     let opencode = convert::<codex::Codex, opencode::OpenCode>(&codex).unwrap();
@@ -275,7 +265,6 @@ fn assert_cycle(common: &Transcript<Common>, context: &str) {
         "{context}: cowork"
     );
 
-    // And all the way back to Claude.
     let round = convert::<cowork::Cowork, claude_code::ClaudeCode>(&cowork).unwrap();
     assert_eq!(
         signature(&claude_code::ClaudeCode::to_common(&round).unwrap(), true),

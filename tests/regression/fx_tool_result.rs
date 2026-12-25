@@ -5,9 +5,6 @@ use seam_lib::harness::{claude_code::ClaudeCode, fx::Fx};
 use seam_lib::{Codec, TextCodec};
 use serde_json::json;
 
-/// A user message can hold a tool result and text together. The fx writer
-/// took it for a new prompt and read only its text, so the call reached fx
-/// with no result.
 #[test]
 fn a_tool_result_sharing_a_user_message_with_text_reaches_fx() {
     let line = |kind: &str, uuid: &str, secs: u32, content: serde_json::Value| {

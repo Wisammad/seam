@@ -1,16 +1,3 @@
-//! Parallel tool calls recorded one call per message (Codex `function_call`
-//! items; Claude Code's one-line-per-block JSONL) reach Common as
-//! consecutive assistant messages with every result after them. The pi and
-//! Claude Code writers replayed each call as its own assistant message, so
-//! the first call was no longer followed by its result:
-//! - pi paired it with a synthetic "No result provided" error and orphaned
-//!   the real result;
-//! - Claude Code replaced its result with "[Tool result missing due to
-//!   internal error]".
-//!
-//! Each target's own replay rule is modelled below and checked on the
-//! written session.
-
 use std::collections::HashSet;
 
 use seam_lib::common::{Block, Role};
@@ -52,8 +39,6 @@ fn codex_session(parallel: bool) -> String {
         .join("\n")
 }
 
-/// Claude Code's own JSONL for the same parallel batch: one line per block,
-/// each result on its own user line.
 fn claude_session() -> String {
     let line = |uuid: &str, parent: Option<&str>, kind: &str, content: Value| {
         json!({"type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "parallel-cc",
@@ -84,10 +69,6 @@ fn from_claude() -> Transcript<seam_lib::Common> {
     .unwrap()
 }
 
-/// pi's replay rule: an assistant message's tool calls must be answered by
-/// the `toolResult` messages that directly follow it; anything else first
-/// fills the open calls with "No result provided". Returns the synthetic
-/// errors pi would add and the results it would find unmatched.
 fn pi_replay_violations(text: &str) -> (Vec<String>, Vec<String>) {
     let mut missing = Vec::new();
     let mut orphaned = Vec::new();
@@ -121,13 +102,7 @@ fn pi_replay_violations(text: &str) -> (Vec<String>, Vec<String>) {
     (missing, orphaned)
 }
 
-/// Claude Code's replay rule: consecutive assistant lines with the same
-/// `message.id` are one API message, consecutive user lines are one API
-/// message, and every `tool_use` must be answered in the very next user
-/// message; otherwise its result is replaced with "[Tool result missing due
-/// to internal error]". Returns the ids that would be replaced.
 fn claude_replay_violations(text: &str) -> Vec<String> {
-    /// One API message: role, message id, `tool_use` ids, `tool_result` ids.
     type ApiMessage = (String, Option<String>, Vec<String>, HashSet<String>);
     let mut api: Vec<ApiMessage> = Vec::new();
     for line in text.lines() {
@@ -180,8 +155,6 @@ fn claude_replay_violations(text: &str) -> Vec<String> {
 #[test]
 fn parallel_calls_from_codex_and_claude_code_replay_with_their_results_in_pi() {
     for (source, common) in [("codex", from_codex(true)), ("claude_code", from_claude())] {
-        // The source shape that triggers it: the calls in separate assistant
-        // messages, the results after both.
         let roles: Vec<Role> = common.body.iter().map(|m| m.role).collect();
         assert_eq!(
             roles,
@@ -204,7 +177,6 @@ fn parallel_calls_from_codex_and_claude_code_replay_with_their_results_in_pi() {
             "{source}: {text}"
         );
 
-        // Nothing is lost: both calls and both results, in order.
         let back = pi::Pi::to_common(&pi::Pi::from_text(&text).unwrap()).unwrap();
         let blocks: Vec<String> = back
             .body
@@ -246,8 +218,6 @@ fn parallel_calls_from_codex_and_claude_code_replay_with_their_results_in_claude
             "{source}: {text}"
         );
 
-        // The response's lines share one id, as Claude Code writes them; the
-        // later, separate response does not.
         let assistant_ids: Vec<Option<String>> = text
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -264,7 +234,6 @@ fn parallel_calls_from_codex_and_claude_code_replay_with_their_results_in_claude
         assert_eq!(assistant_ids[1], assistant_ids[2], "{source}");
         assert_eq!(assistant_ids[3], None, "{source}");
 
-        // Reading the file back gives the same conversation.
         let back =
             claude_code::ClaudeCode::to_common(&claude_code::ClaudeCode::from_text(&text).unwrap())
                 .unwrap();
@@ -272,8 +241,6 @@ fn parallel_calls_from_codex_and_claude_code_replay_with_their_results_in_claude
     }
 }
 
-/// Sequential calls (call, result, call, result) were already fine and must
-/// be written exactly as before: separate pi messages, no Claude Code ids.
 #[test]
 fn sequential_calls_are_written_unchanged() {
     let common = from_codex(false);

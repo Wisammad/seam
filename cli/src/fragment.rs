@@ -1,43 +1,18 @@
-//! Fragment refs — `<source>#<range>` — pointing at part of a session.
-//!
-//! The `#` suffix names a **1-based, inclusive** message range in the
-//! session's canonical (`Transcript<Common>`) body: `#7` is message 7,
-//! `#1-10` the first ten, `#5-` from 5 to the end, `#-10` start through 10.
-//! It composes with the id-or-title sources `continue` and `view` accept.
-//!
-//! Internally ranges become [`Span`] (0-based, half-open), the same indices
-//! `view`'s printed `── #N ──` ordinals are minted against, so a ref seen in
-//! one command's output resolves to the same messages everywhere.
-
 use seam_lib::{Common, Span, Transcript};
 
-/// A parsed `#range` suffix: 1-based inclusive bounds, either end open.
-/// Resolution against a concrete session length happens in [`SpanReq::resolve`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpanReq {
     start: Option<usize>,
     end: Option<usize>,
 }
 
-/// Split a session ref into its source and optional fragment range. The
-/// suffix after the *last* `#` is treated as a range only when it matches
-/// the range grammar — so titles carrying a real `#anchor`, or any
-/// non-numeric suffix, fall through as plain sources.
-///
-/// Ambiguity guard: callers that can cheaply check "does the *whole* input
-/// name a session?" (a title literally containing `#12`) should do so first
-/// and skip the fragment interpretation on a hit.
 #[must_use]
 pub fn parse_ref(input: &str) -> (&str, Option<SpanReq>) {
     match input.rfind('#') {
-        // No `#` at all: the input is a plain source.
         None => (input, None),
         Some(pos) => {
             let (source, suffix) = (&input[..pos], &input[pos + 1..]);
             match (source.is_empty(), parse_range(suffix)) {
-                // A leading `#` (`#7`) leaves no source to attach the range
-                // to; a suffix that isn't a range (`#anchor`) leaves the `#`
-                // to the source itself.
                 (true, _) | (false, None) => (input, None),
                 (false, Some(req)) => (source, Some(req)),
             }
@@ -45,26 +20,21 @@ pub fn parse_ref(input: &str) -> (&str, Option<SpanReq>) {
     }
 }
 
-/// `N`, `N-M`, `N-`, or `-M` — digits only, at least one bound.
 pub(crate) fn parse_range(s: &str) -> Option<SpanReq> {
-    #[allow(clippy::option_option)] // Some(None) is an open bound; None, not a range
+    #[allow(clippy::option_option)]
     fn bound(t: &str) -> Option<Option<usize>> {
         match t {
             "" => Some(None),
             digits if digits.bytes().all(|b| b.is_ascii_digit()) => digits.parse().ok().map(Some),
-            // Anything non-numeric is not a bound.
             _ => None,
         }
     }
 
     match s.split_once('-') {
-        // No dash: a single number names a one-message range (and an empty
-        // suffix falls out as `None` through the empty bound).
         None => bound(s)?.map(|n| SpanReq {
             start: Some(n),
             end: Some(n),
         }),
-        // A bare `-` carries no bound at all.
         Some(("", "")) => None,
         Some((a, b)) => Some(SpanReq {
             start: bound(a)?,
@@ -74,8 +44,6 @@ pub(crate) fn parse_range(s: &str) -> Option<SpanReq> {
 }
 
 impl SpanReq {
-    /// Convert to a concrete [`Span`] against a session of `len` messages.
-    ///
     /// # Errors
     /// When the range is empty, inverted, or past `len`; the message carries
     /// the user-facing 1-based numbers.
@@ -117,7 +85,6 @@ impl std::fmt::Display for SpanReq {
     }
 }
 
-/// Human-facing `#a-b` (`#a` for a single message) for a resolved [`Span`].
 #[must_use]
 pub fn format_span(span: &Span) -> String {
     match span.0.len() {
@@ -126,14 +93,11 @@ pub fn format_span(span: &Span) -> String {
     }
 }
 
-/// The kept runs of a crop, joined: `#1-2, #11-40`.
 #[must_use]
 pub fn format_spans(spans: &[Span]) -> String {
     spans.iter().map(format_span).collect::<Vec<_>>().join(", ")
 }
 
-/// The transcript restricted to `req`: same meta, only the spanned messages.
-///
 /// # Errors
 /// When `req` doesn't resolve against the transcript, or the range cuts a
 /// tool call away from its result — the sliced session would confuse the
@@ -247,7 +211,6 @@ mod tests {
         Block::Text { text: t.into() }
     }
 
-    /// 0:user 1:assistant(tool a) 2:user(result a) 3:assistant 4:user
     fn body() -> Vec<Message> {
         vec![
             message(Role::User, vec![text("q")]),
@@ -289,17 +252,14 @@ mod tests {
         assert!(crop(&body, &Span(3..5)).is_ok());
         assert!(crop(&body, &Span(1..3)).is_ok());
 
-        // Cuts the result off the call (messages 1..2) → suggest #1-3.
         let err = crop(&body, &Span(0..2)).unwrap_err();
         assert!(err.contains("#1-3"), "got: {err}");
-        // Starts on an orphaned result → expand backwards.
         let err = crop(&body, &Span(2..5)).unwrap_err();
         assert!(err.contains("#2-5"), "got: {err}");
     }
 
     #[test]
     fn pairing_ignores_dangling_calls_in_the_source_session() {
-        // Session ends on an unanswered tool_use — not the crop's fault.
         let mut body = body();
         body.push(message(Role::Assistant, vec![tool_use("b")]));
         assert!(crop(&body, &Span(3..6)).is_ok());

@@ -1,6 +1,4 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! `Store::delete` round-trips: save into a temp root, discover finds it,
-//! delete, discover no longer does — per store, against real backends.
 
 use chrono::{TimeZone, Utc};
 use seam_lib::common::{Block, Message, Meta, Role};
@@ -37,8 +35,6 @@ fn small_common(id: &str) -> Transcript<Common> {
     Transcript::new(meta, vec![message])
 }
 
-/// Save, then discover finds one; delete, then discover finds none — for any
-/// file-backed store.
 fn roundtrip<C, S>(store: &S)
 where
     C: Codec,
@@ -168,7 +164,6 @@ fn grok_delete_removes_the_session_directory() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
     let store = grok::GrokStore::new(dir.path().to_path_buf());
     roundtrip(&store);
-    // The project directory may remain, but no session directory does.
     let leftover_sessions: Vec<_> = walk_files(dir.path());
     assert!(
         leftover_sessions.is_empty(),
@@ -210,7 +205,6 @@ fn walk_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        // A directory that vanished mid-walk has nothing to list.
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -225,8 +219,6 @@ fn walk_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// The opencode "delete" archives in place: the row survives with
-/// `time_archived` set, and discover stops listing it.
 #[cfg(feature = "opencode")]
 mod opencode_archive {
     use seam_lib::Store;
@@ -260,7 +252,6 @@ mod opencode_archive {
             .unwrap_or_else(|e| panic!("delete: {e}"));
         assert_eq!(store.discover().map_or(99, |v| v.len()), 0);
 
-        // The row survives, archived.
         let archived: Option<i64> = conn
             .query_row(
                 "SELECT time_archived FROM session WHERE id = 'ses_1'",
@@ -270,7 +261,6 @@ mod opencode_archive {
             .unwrap_or_else(|e| panic!("row gone: {e}"));
         assert!(archived.is_some());
 
-        // Archiving an already-archived (or unknown) session errors.
         assert!(store.delete(&"ses_1".to_string()).is_err());
         assert!(store.delete(&"nope".to_string()).is_err());
     }
@@ -309,8 +299,6 @@ fn codex_delete_archived_session_with_or_without_active_directory() {
     }
 }
 
-/// A session Codex has compressed is still the user's to delete, and no
-/// other `.zst` file is a session.
 #[cfg(feature = "codex_zstd")]
 #[test]
 fn codex_delete_removes_a_compressed_rollout() {
@@ -319,7 +307,6 @@ fn codex_delete_removes_a_compressed_rollout() {
     let native = codex::Codex::from_common(&small_common("cold-session")).unwrap();
     let saved = store.save(&native).unwrap();
 
-    // What Codex leaves behind: `<name>.jsonl.zst`, the plain file gone.
     let mut name = saved.reference.clone().into_os_string();
     name.push(".zst");
     let reference = std::path::PathBuf::from(name);

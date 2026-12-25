@@ -1,6 +1,4 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! Behavior of `seam_lib::search`: cold/hot parity, origin labeling and
-//! filtering, ranking, replacement, and span math.
 
 use chrono::{TimeZone, Utc};
 use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
@@ -43,7 +41,6 @@ fn text(t: &str) -> Block {
     }
 }
 
-/// A transcript exercising every origin.
 fn rich_transcript(id: &str, secs: i64) -> Transcript<Common> {
     Transcript::new(
         meta(id, secs),
@@ -93,9 +90,6 @@ fn key(harness: HarnessId, id: &str) -> DocKey {
     }
 }
 
-/// Two sessions sharing a `(harness, id)` — Claude Code writes the same
-/// sessionId into more than one project directory — must both stay indexed
-/// when their `source` differs, while a same-source re-insert still replaces.
 #[test]
 fn sessions_sharing_an_id_are_distinct_documents_by_source() {
     let sourced = |source: &str| DocKey {
@@ -170,7 +164,6 @@ fn hits_are_labeled_by_origin() {
 fn tool_result_needs_opt_in() {
     let t = rich_transcript("a", 0);
 
-    // Default origins exclude tool output.
     assert_eq!(
         search(&t, &Query::substring("websocket_reconnect ... FAILED")),
         [] as [Hit; 0]
@@ -189,7 +182,6 @@ fn meta_fields_are_searchable() {
     let hits = search(&t, &Query::substring("relay-protocol-v6"));
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].origin, Origin::Meta);
-    // Meta lines come from the session header, not a message: an empty span.
     assert_eq!((hits[0].span.clone(), hits[0].block), (Span(0..0), 0));
 }
 
@@ -201,7 +193,6 @@ fn spans_cover_the_substring_in_characters() {
     );
     let hits = search(&t, &Query::substring("needle"));
     assert_eq!(hits.len(), 1);
-    // "naïve " is 6 characters; the span is char-indexed, not byte-indexed.
     assert_eq!(hits[0].highlights, vec![6..12]);
     let chars: Vec<char> = hits[0].line.chars().collect();
     let matched: String = chars[6..12].iter().collect();
@@ -215,16 +206,13 @@ fn smart_case_is_insensitive_until_uppercase() {
         vec![message(Role::User, vec![text("read the README first")])],
     );
     assert_ne!(search(&t, &Query::substring("readme")), [] as [Hit; 0]);
-    // Uppercase in the pattern demands a case match: no "REadme" text exists.
     assert_eq!(search(&t, &Query::substring("REadme")), [] as [Hit; 0]);
 }
 
 #[test]
 fn fuzzy_uses_fzf_pattern_syntax() {
     let t = rich_transcript("a", 0);
-    // Two atoms, both must match somewhere on the line.
     assert_ne!(search(&t, &Query::fuzzy("cargo websocket")), [] as [Hit; 0]);
-    // Negation atom rejects lines containing the term.
     let hits = search(&t, &Query::fuzzy("reconnect !handshake"));
     assert!(hits.iter().all(|h| !h.line.contains("handshake")));
     assert_ne!(hits, [] as [Hit; 0]);
@@ -265,7 +253,6 @@ fn insert_replaces_and_remove_keeps_the_map_consistent() {
     index.insert(key(HarnessId::Codex, "b"), &rich_transcript("b", 0));
     index.insert(key(HarnessId::Pi, "c"), &rich_transcript("c", 0));
 
-    // Replace: same key, new content; the old content must be gone.
     let replacement = Transcript::new(
         meta("a", 0),
         vec![message(Role::User, vec![text("entirely different topic")])],
@@ -275,7 +262,6 @@ fn insert_replaces_and_remove_keeps_the_map_consistent() {
     let mut q = Query::substring("reconnect");
     assert_eq!(index.query(&q).len(), 2);
 
-    // Remove the first doc; the swap-moved doc must still be reachable.
     assert!(index.remove(&key(HarnessId::ClaudeCode, "a")));
     assert!(!index.remove(&key(HarnessId::ClaudeCode, "a")));
     assert_eq!(index.len(), 2);
@@ -321,13 +307,10 @@ fn ranking_prefers_the_better_match() {
 
     let matches = index.query(&Query::fuzzy("relay protocol"));
     assert_eq!(matches.len(), 2, "both fuzzy-match");
-    // The contiguous match must outrank the scattered one despite being older.
     assert_eq!(matches[0].key.id, "tight");
     assert!(matches[0].score > matches[1].score);
 }
 
-/// Literal substring occurrences outrank gapped fuzzy alignments and highlight
-/// as one contiguous span.
 #[test]
 fn exact_occurrence_outranks_gappy_fuzzy() {
     let gappy = Transcript::new(
@@ -359,8 +342,6 @@ fn exact_occurrence_outranks_gappy_fuzzy() {
     );
 }
 
-/// Substring mode is one literal needle: spaces are part of it, and matches
-/// in uppercase text are found case-insensitively.
 #[test]
 fn substring_is_literal_and_folds_case() {
     let t = Transcript::new(
@@ -368,7 +349,6 @@ fn substring_is_literal_and_folds_case() {
         vec![message(Role::User, vec![text("RUN --NOCAPTURE NOW")])],
     );
     assert_eq!(search(&t, &Query::substring("--nocapture now")).len(), 1);
-    // A literal with a space only matches the contiguous text.
     assert_eq!(search(&t, &Query::substring("run now")), [] as [Hit; 0]);
 }
 
@@ -394,7 +374,6 @@ fn hit_span_resolves_to_the_matched_message() {
     assert_eq!(hits.len(), 1);
     let fragment = t.fragment(&hits[0].span).expect("span is in bounds");
     assert_eq!(fragment.len(), 1);
-    // The fragment borrows the message whose block produced the matched line.
     match &fragment[0].content[hits[0].block] {
         Block::Text { text } => assert!(text.contains(&hits[0].line)),
         other => panic!("expected the matched text block, got {other:?}"),
@@ -417,10 +396,6 @@ fn fragment_covers_ranges_and_rejects_out_of_bounds() {
     assert_eq!(t.fragment(&Span(0..t.body.len() + 1)), None);
 }
 
-// ── multi-criteria filter tests ─────────────────────────────────────────────
-
-/// Build a two-document index: "alpha" on branch `main`, "beta" on `dev`.
-/// The common search pattern "needle" appears in both.
 fn two_doc_index() -> Index {
     let make = |id: &str, branch: &str, model: Option<&str>, secs: i64| {
         let mut m = meta(id, secs);
@@ -450,11 +425,9 @@ fn query_filter_git_branch_exact_match() {
     assert_eq!(hits.len(), 1, "only the 'main' branch session");
     assert_eq!(hits[0].key.id, "alpha");
 
-    // Unknown branch → no hits.
     q.git_branch = Some("nonexistent".to_string());
     assert!(index.query(&q).is_empty());
 
-    // No filter → both sessions.
     q.git_branch = None;
     assert_eq!(index.query(&q).len(), 2);
 }
@@ -463,20 +436,17 @@ fn query_filter_git_branch_exact_match() {
 fn query_filter_model_case_insensitive_substring() {
     let index = two_doc_index();
 
-    // "sonnet" is a substring of "claude-3-5-sonnet".
     let mut q = Query::substring("needle");
     q.model = Some("SONNET".to_string());
     let hits = index.query(&q);
     assert_eq!(hits.len(), 1, "only the claude sonnet session");
     assert_eq!(hits[0].key.id, "alpha");
 
-    // "gpt" matches the beta session.
     q.model = Some("gpt".to_string());
     let hits = index.query(&q);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].key.id, "beta");
 
-    // No filter → both.
     q.model = None;
     assert_eq!(index.query(&q).len(), 2);
 }
@@ -485,32 +455,27 @@ fn query_filter_model_case_insensitive_substring() {
 fn query_filter_since_and_until() {
     let index = two_doc_index();
 
-    // Base timestamp is 1_780_000_000; beta is +3600 s later.
     let base = Utc.timestamp_opt(1_780_000_000, 0).single().unwrap();
     let after_alpha = Utc.timestamp_opt(1_780_001_000, 0).single().unwrap();
     let after_beta = Utc.timestamp_opt(1_780_010_000, 0).single().unwrap();
 
     let mut q = Query::substring("needle");
 
-    // since=after_alpha only includes beta.
     q.since = Some(after_alpha);
     let hits = index.query(&q);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].key.id, "beta");
 
-    // until=base only includes alpha (beta is strictly after).
     q.since = None;
     q.until = Some(base);
     let hits = index.query(&q);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].key.id, "alpha");
 
-    // since and until together can produce zero results.
     q.since = Some(after_beta);
     q.until = Some(after_beta);
     assert!(index.query(&q).is_empty());
 
-    // No filter → both.
     q.since = None;
     q.until = None;
     assert_eq!(index.query(&q).len(), 2);
@@ -518,7 +483,6 @@ fn query_filter_since_and_until() {
 
 #[test]
 fn query_filter_cwd_path_prefix() {
-    // The meta helper sets cwd = "/work/replay"; make a second with a sibling dir.
     let t_a = Transcript::new(
         meta("a", 0),
         vec![message(Role::User, vec![text("needle content")])],
@@ -531,33 +495,19 @@ fn query_filter_cwd_path_prefix() {
     index.insert(key(HarnessId::ClaudeCode, "a"), &t_a);
     index.insert(key(HarnessId::ClaudeCode, "b"), &t_b);
 
-    // "/work/replay" prefix: only session a.
     let mut q = Query::substring("needle");
     q.cwd = Some("/work/replay".to_string());
     let hits = index.query(&q);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].key.id, "a");
 
-    // "/work" is a parent: both sessions are under it.
     q.cwd = Some("/work".to_string());
     assert_eq!(index.query(&q).len(), 2);
 
-    // No filter → both.
     q.cwd = None;
     assert_eq!(index.query(&q).len(), 2);
 }
 
-// ── tool output ─────────────────────────────────────────────────────────────
-//
-// Tool output is indexed like every other origin but searched only when a
-// query selects `Origin::ToolResult` — what `seam query --tool-output` and
-// the MCP `tool_output` argument do. These pin that the wider scope finds
-// tool output with the same literal, case-insensitive semantics as message
-// text, and changes nothing else.
-
-/// The query `seam query` and the MCP search tool build (the CLI crate's
-/// `user_query`): one literal needle, case-insensitive, tool output searched
-/// only when asked.
 fn cli_query(pattern: &str, tool_output: bool) -> Query {
     let mut q = Query::substring(pattern);
     q.case = seam_lib::search::Case::Insensitive;
@@ -588,8 +538,6 @@ fn output(id: &str, out: &str) -> Block {
     }
 }
 
-/// A session with `needle` in exactly one place: the user's words, the
-/// assistant's, or a tool's output.
 fn session_with(id: &str, secs: i64, place: Origin, needle: &str) -> Transcript<Common> {
     let in_place = |origin: Origin, filler: &str| {
         if origin == place {
@@ -630,7 +578,6 @@ fn message_text_matches_are_the_same_with_tool_output() {
         assert_eq!(narrow[0].origin, place);
         assert_eq!(wide, narrow, "{place:?}");
     }
-    // The other non-tool-output origins, from the shared fixture.
     let t = rich_transcript("a", 0);
     for pattern in [
         "flaky websocket",
@@ -655,7 +602,6 @@ fn text_only_in_tool_output_needs_tool_output() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].origin, Origin::ToolResult);
     assert_eq!(hits[0].line, "ok quokka-7 ok");
-    // Hot and cold agree under the wider scope too.
     let mut index = Index::new();
     index.insert(key(HarnessId::ClaudeCode, "a"), &t);
     let hot = index.query(&cli_query("quokka-7", true));
@@ -717,7 +663,6 @@ fn tool_output_matches_inside_surrounding_text() {
     );
     let hits = search(&t, &cli_query("lexer.rs:42", true));
     assert_eq!(hits.len(), 1);
-    // The matched line, trailing whitespace trimmed, as for message text.
     assert_eq!(hits[0].line, "  at parser::step (src/lexer.rs:42)");
     assert_eq!(hits[0].highlights, vec![23..34]);
 }
@@ -752,8 +697,6 @@ fn sessions_matching_by_tool_output_and_by_text_are_all_found() {
     let ids =
         |q: &Query| -> Vec<String> { index.query(q).iter().map(|m| m.key.id.clone()).collect() };
 
-    // A literal needle scores the same wherever it sits, so ties rank
-    // newest-first under either scope.
     assert_eq!(
         ids(&cli_query("kestrel-9", false)),
         ["both", "asst", "text"]
@@ -762,7 +705,6 @@ fn sessions_matching_by_tool_output_and_by_text_are_all_found() {
         ids(&cli_query("kestrel-9", true)),
         ["both", "tool", "asst", "text"]
     );
-    // A session matching both ways shows both lines, in transcript order.
     let wide = index.query(&cli_query("kestrel-9", true));
     let origins: Vec<Origin> = wide[0].hits.iter().map(|h| h.origin).collect();
     assert_eq!(origins, [Origin::User, Origin::ToolResult]);
@@ -788,8 +730,6 @@ fn absent_text_and_empty_patterns_are_unchanged_by_tool_output() {
             Vec::new()
         );
 
-        // An empty pattern lists every document, newest first, with no hits;
-        // the one-shot search matches nothing.
         let q = cli_query("   ", tool_output);
         let listed = index.query(&q);
         let ids: Vec<&str> = listed.iter().map(|m| m.key.id.as_str()).collect();
@@ -802,9 +742,6 @@ fn absent_text_and_empty_patterns_are_unchanged_by_tool_output() {
     }
 }
 
-/// Case folding and Unicode in tool output follow the rules for message
-/// text, whatever those are: one per-character case fold, no diacritic
-/// folding in substring mode, character-indexed highlights.
 #[test]
 fn tool_output_case_and_unicode_follow_message_text() {
     let line = "Naïve ÉCHEC: 日本語 Überprüfung failed";
@@ -818,7 +755,6 @@ fn tool_output_case_and_unicode_follow_message_text() {
         ("NAÏVE", true),
         ("überprüfung", true),
         ("日本語", true),
-        // Substring mode does not fold diacritics, in any origin.
         ("naive", false),
         ("echec", false),
         ("ÜBERPRUFUNG", false),
@@ -834,12 +770,9 @@ fn tool_output_case_and_unicode_follow_message_text() {
     }
     let hits = search(&as_output, &cli_query("日本語 überprüfung", true));
     assert_eq!(hits.len(), 1);
-    // "Naïve ÉCHEC: " is 13 characters; highlights count characters.
     assert_eq!(hits[0].highlights, vec![13..28]);
 }
 
-/// Tool outputs that are empty, blank, JSON rather than text, or answer no
-/// known tool call neither panic nor produce stray hits.
 #[test]
 fn odd_tool_outputs_are_searched_safely() {
     let result = |id: &str, content: ToolOutput, is_error: bool| Block::ToolResult {
@@ -864,7 +797,6 @@ fn odd_tool_outputs_are_searched_safely() {
                     ),
                 ],
             ),
-            // A tool result where a harness put it on the assistant turn.
             message(
                 Role::Assistant,
                 vec![result(
@@ -891,15 +823,9 @@ fn odd_tool_outputs_are_searched_safely() {
     assert_eq!(index.query(&cli_query("ibis-3", true))[0].hits, hits);
 }
 
-/// Several dozen generated sessions with large, uneven tool outputs —
-/// enough lines that `Index::query` shards scoring across threads and
-/// enough matches that it shards highlighting too. A third of the sessions
-/// mention the needle only in tool output, a third only in user text.
 #[test]
 fn many_sessions_with_large_tool_outputs() {
     const SESSIONS: u64 = 96;
-    // Fixed-seed xorshift: output sizes and needle positions vary, the same
-    // way on every run.
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move |bound: u64| {
         seed ^= seed << 13;
@@ -940,7 +866,6 @@ fn many_sessions_with_large_tool_outputs() {
 
     let ids =
         |q: &Query| -> Vec<String> { index.query(q).iter().map(|m| m.key.id.clone()).collect() };
-    // Equal literal scores: newest (highest-numbered) first.
     let expect = |keep: &dyn Fn(u64) -> bool| -> Vec<String> {
         (0..SESSIONS)
             .rev()
@@ -967,14 +892,11 @@ fn many_sessions_with_large_tool_outputs() {
         assert_eq!(m.hits[0].origin, origin, "{}", m.key.id);
     }
 
-    // The CLI's 20-document cap keeps the top of the same ranking.
     let mut capped = wide.clone();
     capped.limit = Some(20);
     assert_eq!(ids(&capped), all[..20]);
 }
 
-/// [`Scan`] answers as [`Index::query`] does, one document at a time: it is
-/// what a single query runs on when no index is worth building.
 #[test]
 fn a_scan_agrees_with_the_index() {
     let said = |id: &str, secs: i64, body: &str| {
@@ -1019,8 +941,6 @@ fn a_scan_agrees_with_the_index() {
             .iter()
             .filter_map(|(key, transcript)| scan.search(&Extracted::new(key.clone(), transcript)))
             .collect();
-        // The index's order: best score, then newest, then insertion,
-        // which a stable sort of documents in insertion order keeps.
         found.sort_by(|a, b| {
             b.score
                 .cmp(&a.score)

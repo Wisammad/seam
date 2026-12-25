@@ -1,26 +1,3 @@
-//! Cursor desktop (IDE app) sessions: rows in the app's global
-//! `state.vscdb` (`<User dir>/globalStorage/state.vscdb`).
-//!
-//! The desktop app keeps one `composerHeaders` table row per session (the
-//! discovery index) and, in the `cursorDiskKV` key-value table, a
-//! `composerData:<composerId>` state document plus one
-//! `bubbleId:<composerId>:<bubbleId>` JSON document per message ("bubble").
-//! Bubble `type` 1 is the user, 2 the assistant; assistant bubbles carry
-//! `text`, `thinking`, or a `toolFormerData` tool call+result. The display
-//! log is authoritative: the app lists, renders, and offers to continue a
-//! session from these rows alone (verified against Cursor 3.16 by loading a
-//! profile with every `agentKv` blob deleted).
-//!
-//! Deliberately not carried: the `agentKv:blob:*` content-addressed cache
-//! (the model-side request log). Its blobs are commingled across sessions
-//! with no session-scoped root pointer on disk, and the app regenerates what
-//! it needs from the bubbles.
-//!
-//! Known representational losses through [`Common`]: image blocks, stop
-//! reasons, `Block::Thinking::encrypted`, `Tool::Bash`
-//! `description`/`run_in_background`, and text tool results that themselves
-//! parse as JSON (they come back as [`ToolOutput::Json`]).
-
 use std::collections::HashMap;
 #[cfg(feature = "opencode")]
 use std::path::Path;
@@ -38,7 +15,6 @@ use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCo
 #[cfg(feature = "opencode")]
 use rusqlite::{Connection, OpenFlags, params};
 
-/// The Cursor desktop harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorDesktop;
 
@@ -47,12 +23,8 @@ impl Harness for CursorDesktop {
     type Body = DesktopSession;
 }
 
-/// Faithful representation of one desktop session: its `composerHeaders`
-/// row and every `cursorDiskKV` row keyed by its composer id. Cell values
-/// are kept as the raw TEXT the app wrote, byte-lossless.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopSession {
-    /// `composerHeaders.value` — the `{"type":"head",...}` JSON document.
     pub header: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
@@ -68,19 +40,13 @@ pub struct DesktopSession {
     pub recency: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_at: Option<i64>,
-    /// The `composerData:<id>` row, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer_data: Option<String>,
-    /// `bubbleId:<id>:<bubbleId>` rows in database order.
     pub bubbles: Vec<DesktopRow>,
-    /// Any other `cursorDiskKV` row mentioning the composer id
-    /// (`checkpointId:…`, `composerVirtualRowHeights:…`, future kinds) —
-    /// preserved so unmodeled record kinds survive a round trip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aux: Vec<DesktopRow>,
 }
 
-/// One raw `cursorDiskKV` row: full key and verbatim TEXT value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopRow {
     pub key: String,
@@ -115,9 +81,6 @@ impl TextCodec for CursorDesktop {
     }
 }
 
-// -- meta ----------------------------------------------------------------
-
-/// The composer id recorded in the header document, if any.
 #[cfg(feature = "opencode")]
 fn header_composer_id(body: &DesktopSession) -> Option<String> {
     let header: Value = serde_json::from_str(&body.header).ok()?;
@@ -137,8 +100,6 @@ fn meta_from_session(body: &DesktopSession, id: Option<&str>) -> Meta {
     )
 }
 
-/// Session metadata from the head document and `composerData:` cell alone —
-/// everything discovery needs without touching the bubble rows.
 fn meta_from_parts(
     header: &str,
     composer_data: Option<&str>,
@@ -161,7 +122,6 @@ fn meta_from_parts(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    // "default" is the model-picker placeholder, not a model identity.
     let model = composer_data
         .as_ref()
         .and_then(|d| d.pointer("/modelConfig/modelName"))
@@ -188,12 +148,9 @@ fn meta_from_parts(
         title,
         cli_version: None,
         model,
-        // Cursor desktop's composer data carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
-
-// -- to_common -----------------------------------------------------------
 
 fn parse_bubble_timestamp(bubble: &Value, fallback: DateTime<Utc>) -> DateTime<Utc> {
     bubble
@@ -203,14 +160,10 @@ fn parse_bubble_timestamp(bubble: &Value, fallback: DateTime<Utc>) -> DateTime<U
         .map_or(fallback, |t| t.with_timezone(&Utc))
 }
 
-/// Bubble documents in conversation order: the order recorded in
-/// `composerData.fullConversationHeadersOnly` when present, database order
-/// otherwise.
 fn ordered_bubbles(body: &DesktopSession) -> Vec<Value> {
     let mut by_id: HashMap<String, Value> = HashMap::new();
     let mut natural = Vec::new();
     for row in &body.bubbles {
-        // A corrupt bubble drops from Common; it still survives natively.
         let Ok(value) = serde_json::from_str::<Value>(&row.value) else {
             continue;
         };
@@ -340,7 +293,6 @@ fn bubble_usage(bubble: &Value) -> Option<Usage> {
         .pointer("/tokenCount/outputTokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    // All-zero counts are the serializer default, not an observation.
     (input > 0 || output > 0).then_some(Usage {
         input_tokens: input,
         output_tokens: output,
@@ -349,8 +301,6 @@ fn bubble_usage(bubble: &Value) -> Option<Usage> {
     })
 }
 
-/// Emit the `ToolUse` on the assistant message and its paired result on the
-/// following user message, per the Anthropic convention.
 fn push_tool_call(
     messages: &mut Vec<Message>,
     assistant: &mut Option<Message>,
@@ -367,9 +317,6 @@ fn push_tool_call(
         .and_then(Value::as_str)
         .and_then(|p| serde_json::from_str(p).ok())
         .unwrap_or_else(|| json!({}));
-    // Cursor call ids can carry characters (a literal newline between the
-    // call and function-call halves) that other harnesses' id grammars
-    // refuse; fold them into the canonical-safe alphabet.
     let id = tool_call
         .get("toolCallId")
         .and_then(Value::as_str)
@@ -396,7 +343,6 @@ fn push_tool_call(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // An in-flight call has no result to pair.
     if status != "completed" && status != "error" {
         return;
     }
@@ -428,8 +374,6 @@ fn push_tool_call(
     });
 }
 
-/// Map a native call id onto `[A-Za-z0-9_-]`, the strictest id grammar any
-/// target harness enforces (Anthropic's `tool_use` pattern).
 fn sanitize_call_id(raw: &str) -> String {
     raw.chars()
         .map(|c| {
@@ -442,13 +386,6 @@ fn sanitize_call_id(raw: &str) -> String {
         .collect()
 }
 
-// -- tool mapping --------------------------------------------------------
-
-/// Map a desktop-native tool call onto the Claude-canonical convention.
-/// Only the shapes verified against real sessions are renamed; everything
-/// else goes through [`Tool::from_canonical`], which types canonical names
-/// and keeps unknown ones (`ripgrep_raw_search`, `ask_question`, MCP tools)
-/// losslessly in [`Tool::Raw`].
 fn normalize_tool(name: &str, params: Value) -> Tool {
     match name {
         "run_terminal_command_v2" => {
@@ -530,8 +467,6 @@ fn normalize_tool(name: &str, params: Value) -> Tool {
     }
 }
 
-/// Inverse of [`normalize_tool`]: the desktop name, params, and (when known)
-/// Cursor's numeric tool id.
 fn denormalize_tool(tool: &Tool) -> (String, Value, Option<u64>) {
     match tool {
         Tool::Bash {
@@ -601,11 +536,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value, Option<u64>) {
     }
 }
 
-// -- from_common ---------------------------------------------------------
-
-/// The complete default-state `composerData` document a fresh Cursor 3.16
-/// composer carries (captured from a real draft, instance fields stripped).
-/// The app's loader requires the full shape.
 const COMPOSER_DATA_TEMPLATE: &str = r#"{"_v":17,"activeCustomMode":null,"activeTabsShouldBeReactive":true,"addedFiles":0,"agentBackend":"cursor-agent","allAttachedFileCodeChunksUris":[],"applied":false,"applyAgentBackendTypeRestrictions":false,"browserChipManuallyDisabled":false,"browserChipManuallyEnabled":false,"canvasPillCollapsed":false,"capabilities":[{"data":{"bubbleDataMap":"{}"},"type":15},{"data":{},"type":19},{"data":{},"type":33},{"data":{},"type":32},{"data":{},"type":23},{"data":{},"type":16},{"data":{},"type":24}],"capabilityContexts":[],"codeBlockData":{},"context":{"browserSelections":[],"composers":[],"cursorCommands":[],"cursorRules":[],"externalLinks":[],"extraContext":[],"fileSelections":[],"folderSelections":[],"gitPRDiffSelections":[],"mentions":{"browserSelections":{},"composers":{},"consoleLogs":[],"cursorCommands":{},"cursorRules":{},"diffHistory":[],"externalLinks":{},"fileSelections":{},"folderSelections":{},"gitDiff":[],"gitDiffFromBranchToMain":[],"gitPRDiffSelections":{},"ideEditorsState":[],"selectedCommits":{},"selectedDocs":{},"selectedDocuments":{},"selectedImages":{},"selectedPullRequests":{},"selectedVideos":{},"selections":{},"subagentSelections":{},"terminalFiles":{},"terminalSelections":{},"uiElementSelections":[]},"selectedCommits":[],"selectedDocs":[],"selectedDocuments":[],"selectedImages":[],"selectedPullRequests":[],"selectedVideos":[],"selections":[],"subagentSelections":[],"terminalSelections":[]},"conversationMap":{},"conversationState":"~","debugModeSuggestionUsed":false,"forceMode":"edit","generatingBubbleIds":[],"gitHubPromptDismissed":false,"hasChangedContext":true,"hasLoaded":true,"hasUnreadMessages":false,"isAgentic":true,"isApplyingWorktree":false,"isBestOfNParent":false,"isBestOfNSubcomposer":false,"isContinuationInProgress":false,"isCreatingWorktree":false,"isDraft":false,"isFileListExpanded":false,"isNAL":true,"isProject":false,"isQueueExpanded":true,"isReadingLongFile":false,"isSpec":false,"isSpecSubagentDone":false,"isUndoingWorktree":false,"modelConfig":{"maxMode":true,"modelName":"default","selectedModels":[{"modelId":"default","parameters":[]}]},"newlyCreatedFiles":[],"newlyCreatedFolders":[],"originalFileStates":{},"pendingCreateWorktree":false,"pendingExitedCustomMode":null,"planModeSuggestionUsed":false,"queueItems":[],"removedFiles":0,"richText":"","status":"none","stopHookLoopCount":0,"subComposerIds":[],"subagentComposerIds":[],"text":"","todos":[],"totalLinesAdded":0,"totalLinesRemoved":0,"trackedGitRepos":[],"unifiedMode":"agent","usageData":{},"workspaceIdentifier":{"id":"empty-window"},"worktreeStartedReadOnly":false}"#;
 
 const NS: Uuid = Uuid::from_bytes([
@@ -620,8 +550,6 @@ fn iso_millis(ts: DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// The empty-collection skeleton Cursor's serializer writes on every bubble.
-/// Matching it keeps synthesized bubbles shaped like native ones.
 fn bubble_skeleton() -> Map<String, Value> {
     let mut m = Map::new();
     for key in [
@@ -667,8 +595,6 @@ fn bubble_skeleton() -> Map<String, Value> {
     m.insert("requestId".into(), json!(""));
     m.insert("conversationState".into(), json!("~"));
     m.insert("unifiedMode".into(), json!(2));
-    // The bubble reviver calls `text.replace` unconditionally on assistant
-    // bubbles; `text` must exist (empty) even on thinking/tool bubbles.
     m.insert("text".into(), json!(""));
     m.insert("richText".into(), json!(""));
     m
@@ -694,8 +620,6 @@ fn new_bubble(
 }
 
 fn session_from_messages(meta: &Meta, messages: &[Message]) -> DesktopSession {
-    // Deterministic session identity: the sole non-deterministic exception
-    // (a fresh v4) is avoided by deriving from the meta the caller fixed.
     let cid = if meta.id.is_empty() {
         Uuid::new_v5(
             &NS,
@@ -713,8 +637,6 @@ fn session_from_messages(meta: &Meta, messages: &[Message]) -> DesktopSession {
     let bubbles = bubbles_from_messages(&cid, messages);
     let created = meta.timestamp.timestamp_millis();
     let headers: Vec<Value> = bubbles.iter().map(header_entry).collect();
-    // The app hides untitled sessions from the Agents sidebar; fall back to
-    // the first user turn the way Cursor itself titles sessions.
     let name = meta
         .title
         .clone()
@@ -733,9 +655,6 @@ fn session_from_messages(meta: &Meta, messages: &[Message]) -> DesktopSession {
         })
         .unwrap_or_else(|| "Imported session".into());
     let model_name = meta.model.clone().unwrap_or_else(|| "default".into());
-    // Start from the full default-state document the app writes for a fresh
-    // composer — the loader rejects sparser documents ("Failed to load
-    // composer data") — then fill the per-session fields.
     let mut composer_data: Map<String, Value> =
         serde_json::from_str(COMPOSER_DATA_TEMPLATE).unwrap_or_default();
     composer_data.insert("composerId".into(), Value::from(cid.clone()));
@@ -783,7 +702,6 @@ fn session_from_messages(meta: &Meta, messages: &[Message]) -> DesktopSession {
 
 fn bubbles_from_messages(cid: &str, messages: &[Message]) -> Vec<Map<String, Value>> {
     let mut bubbles: Vec<Map<String, Value>> = Vec::new();
-    // tool_use_id -> bubble index, for pairing results back onto the call.
     let mut pending: HashMap<String, usize> = HashMap::new();
 
     for (i, msg) in messages.iter().enumerate() {
@@ -808,8 +726,6 @@ fn bubbles_from_messages(cid: &str, messages: &[Message]) -> Vec<Map<String, Val
                 let joined = texts.join("\n\n");
                 if !joined.is_empty() {
                     let mut b = new_bubble(cid, i, 0, 1, msg.timestamp);
-                    // The renderer expects the user turn's ProseMirror doc
-                    // and (empty) context alongside the plain text.
                     b.insert(
                         "richText".into(),
                         Value::from(compact(&rich_text_doc(&joined))),
@@ -859,7 +775,6 @@ fn bubbles_from_messages(cid: &str, messages: &[Message]) -> Vec<Map<String, Val
                             b.insert("toolFormerData".into(), Value::Object(call));
                             pending.insert(id.clone(), bubbles.len());
                         }
-                        // No native slot: images and unknown blocks drop.
                         _ => continue,
                     }
                     if let Some(usage) = msg.usage {
@@ -880,7 +795,6 @@ fn bubbles_from_messages(cid: &str, messages: &[Message]) -> Vec<Map<String, Val
     bubbles
 }
 
-/// The `ProseMirror` document Cursor stores alongside a user turn's text.
 fn rich_text_doc(text: &str) -> Value {
     json!({
         "type": "doc",
@@ -891,7 +805,6 @@ fn rich_text_doc(text: &str) -> Value {
     })
 }
 
-/// The empty attachment-context object every native user bubble carries.
 fn empty_user_context() -> Value {
     let mut ctx = Map::new();
     for key in [
@@ -958,8 +871,6 @@ fn preview(text: &str) -> String {
     text.chars().take(120).collect()
 }
 
-/// The sidebar/renderer index entry for one bubble. Without `grouping`
-/// (notably `isRenderable`) the app refuses to open the conversation.
 fn header_entry(b: &Map<String, Value>) -> Value {
     let mut grouping = Map::new();
     grouping.insert("isRenderable".into(), json!(true));
@@ -1024,8 +935,6 @@ fn head_json(meta: &Meta, cid: &str, created: i64, name: &str) -> String {
             "path": cwd,
             "scheme": "file",
         });
-        // The workspace hash is the app's own; the store fills the real one
-        // from `workspaceStorage/*/workspace.json` when it can.
         header.insert(
             "workspaceIdentifier".into(),
             json!({ "id": "", "uri": uri }),
@@ -1056,8 +965,6 @@ fn attach_result(
             Value::from(if is_error { "error" } else { "completed" }),
         );
     }
-    // Natively the result rides the call's bubble, whose `createdAt` is the
-    // result time — restamp so the result's timestamp survives the fixpoint.
     bubble.insert("createdAt".into(), Value::from(iso_millis(ts)));
 }
 
@@ -1065,10 +972,6 @@ fn compact(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
-// -- store ---------------------------------------------------------------
-
-/// Reads and writes desktop sessions in a Cursor `User` directory
-/// (default `~/Library/Application Support/Cursor/User` on macOS).
 #[derive(Debug, Clone)]
 pub struct CursorDesktopStore {
     pub user_dir: PathBuf,
@@ -1081,8 +984,6 @@ impl CursorDesktopStore {
         }
     }
 
-    /// The platform-default Cursor `User` directory, honoring
-    /// `CURSOR_DESKTOP_USER_DIR`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         if let Ok(dir) = std::env::var("CURSOR_DESKTOP_USER_DIR")
@@ -1108,14 +1009,11 @@ impl CursorDesktopStore {
         self.user_dir.join("globalStorage").join("state.vscdb")
     }
 
-    /// The backing database path, for human-facing messages.
     #[must_use]
     pub fn db_display(&self) -> String {
         self.db_path().display().to_string()
     }
 
-    /// Resolve the app's workspace hash for `cwd` by scanning
-    /// `workspaceStorage/*/workspace.json`.
     #[cfg(feature = "opencode")]
     fn workspace_id_for(&self, cwd: &str) -> Option<String> {
         let root = self.user_dir.join("workspaceStorage");
@@ -1227,13 +1125,11 @@ impl Store for CursorDesktopStore {
         if has_table(&conn, "composerHeaders")? {
             return discover_from_headers(&conn);
         }
-        // Pre-table databases: walk composerData keys and read each session.
         Ok(list_headers(&conn)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|cid| {
                 let body = read_session(&conn, &cid).ok()?;
-                // Drafts and empty composers are not sessions.
                 if body.bubbles.is_empty() {
                     return None;
                 }
@@ -1361,8 +1257,6 @@ fn open_ro(db_path: &Path) -> Result<Connection> {
     .map_err(sqlite_err)
 }
 
-/// Session ids from the `composerHeaders` table, falling back to scanning
-/// `composerData:` keys on older databases without the table.
 #[cfg(feature = "opencode")]
 fn list_headers(conn: &Connection) -> Result<Vec<String>> {
     let from_table = conn
@@ -1397,10 +1291,6 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     .map_err(sqlite_err)
 }
 
-/// Discovery over `composerHeaders` alone: one pass over the header table,
-/// an indexed point lookup for each `composerData:` cell, and an indexed
-/// range probe for "has at least one bubble". Never reads bubble bodies and
-/// never scans the key-value table, so it stays flat as the store grows.
 #[cfg(feature = "opencode")]
 fn discover_from_headers(conn: &Connection) -> Result<Vec<Discovered<String>>> {
     let mut stmt = conn
@@ -1439,12 +1329,6 @@ fn discover_from_headers(conn: &Connection) -> Result<Vec<Discovered<String>>> {
         .collect())
 }
 
-/// Half-open key range covering every key that starts with `prefix`: the
-/// upper bound is the prefix with its last character stepped up by one
-/// code point, which sorts after every extension of the prefix under
-/// the default byte-wise `BINARY` collation. A range probe walks the key index;
-/// the equivalent `LIKE 'prefix%'` cannot, because `LIKE` is
-/// case-insensitive by default, and scans the whole table instead.
 #[cfg(feature = "opencode")]
 fn prefix_range(prefix: &str) -> (String, String) {
     let mut hi = prefix.to_string();
@@ -1457,17 +1341,11 @@ fn prefix_range(prefix: &str) -> (String, String) {
     (prefix.to_string(), hi)
 }
 
-/// Every bubble row of one session.
 #[cfg(feature = "opencode")]
 fn bubble_range(cid: &str) -> (String, String) {
     prefix_range(&format!("bubbleId:{cid}:"))
 }
 
-/// The distinct `<kind>:` key prefixes in the key-value table, found by
-/// skipping through the key index one prefix at a time: each step seeks to
-/// the smallest key past the previous prefix's range, so the cost is a
-/// handful of index seeks regardless of table size. Keys without a colon
-/// name no session and are stepped over individually.
 #[cfg(feature = "opencode")]
 fn key_kinds(conn: &Connection) -> Result<Vec<String>> {
     let mut from = conn
@@ -1495,10 +1373,6 @@ fn key_kinds(conn: &Connection) -> Result<Vec<String>> {
     Ok(kinds)
 }
 
-/// Rows of unmodeled kinds keyed by the session — `checkpointId:<cid>…`,
-/// `composerVirtualRowHeights:<cid>`, and whatever the app adds next — in
-/// database order. One indexed range probe per kind, so a session's cost
-/// does not grow with the size of the store.
 #[cfg(feature = "opencode")]
 fn read_aux(conn: &Connection, cid: &str) -> Result<Vec<DesktopRow>> {
     let mut stmt = conn
@@ -1566,7 +1440,6 @@ fn read_session(conn: &Connection, cid: &str) -> Result<DesktopSession> {
         if let Some(row) = header_row {
             row
         } else {
-            // Pre-table databases: synthesize a head from composerData.
             let value = composer_data.clone().ok_or_else(|| Error::Malformed {
                 harness: CursorDesktop::NAME,
                 detail: format!("no such session: {cid}"),
@@ -1609,12 +1482,6 @@ fn read_session(conn: &Connection, cid: &str) -> Result<DesktopSession> {
     })
 }
 
-/// Register the session in the Agents-home sidebar index: the app lists
-/// local agent sessions through `glass.localAgentProjects.v1` (projects by
-/// workspace) and `glass.localAgentProjectMembership.v1` (composer →
-/// project), both in `ItemTable`. A session absent from the membership map
-/// never appears in the sidebar (found by deletion bisection against
-/// Cursor 3.16).
 #[cfg(feature = "opencode")]
 fn register_in_sidebar(
     conn: &Connection,
@@ -1719,7 +1586,6 @@ fn write_session(conn: &mut Connection, cid: &str, body: &DesktopSession) -> Res
              recency INTEGER, checkpointAt INTEGER, value TEXT)",
     )
     .map_err(sqlite_err)?;
-    // Replace the session wholesale so removed bubbles don't linger.
     tx.execute(
         "DELETE FROM cursorDiskKV WHERE key LIKE ?1",
         params![format!("bubbleId:{cid}:%")],
@@ -1760,7 +1626,6 @@ fn write_session(conn: &mut Connection, cid: &str, body: &DesktopSession) -> Res
     tx.commit().map_err(sqlite_err)
 }
 
-// Passed point-free to `map_err`, which hands over the error by value.
 #[allow(clippy::needless_pass_by_value)]
 #[cfg(feature = "opencode")]
 fn sqlite_err(e: rusqlite::Error) -> Error {
@@ -1785,56 +1650,48 @@ mod tests {
 
     #[test]
     fn workspace_matching_platform_rules() {
-        // POSIX spaces in path
         assert!(matches_workspace_folder_platform(
             "file:///Users/me/My%20Project",
             "/Users/me/My Project",
             false
         ));
 
-        // POSIX Unicode path
         assert!(matches_workspace_folder_platform(
             "file:///home/user/caf%C3%A9",
             "/home/user/café",
             false
         ));
 
-        // Windows drive path with %3A and %20
         assert!(matches_workspace_folder_platform(
             "file:///c%3A/Users/me/My%20Project",
             r"C:\Users\me\My Project",
             true
         ));
 
-        // Windows case-insensitivity
         assert!(matches_workspace_folder_platform(
             "file:///C:/Users/Me/PROJECT",
             r"c:\users\me\project",
             true
         ));
 
-        // Negative test: POSIX absolute /repo does NOT match relative repo
         assert!(!matches_workspace_folder_platform(
             "file:///repo",
             "repo",
             false
         ));
 
-        // Non-file URI does not match
         assert!(!matches_workspace_folder_platform(
             "vscode-vfs://remote/repo",
             "/repo",
             false
         ));
 
-        // Invalid percent escapes do not panic and pass through
         assert!(matches_workspace_folder_platform(
             "file:///path/%zz/name",
             "/path/%zz/name",
             false
         ));
 
-        // POSIX backslash is preserved and not converted to slash
         assert!(matches_workspace_folder_platform(
             "file:///repo/dir\\file",
             "/repo/dir\\file",

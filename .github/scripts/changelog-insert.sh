@@ -1,6 +1,4 @@
 #!/usr/bin/env sh
-# Insert a generated release section into CHANGELOG.md, directly above the
-# newest existing section. Usage: changelog-insert.sh section.md
 set -eu
 section="$1"
 awk -v f="$section" '

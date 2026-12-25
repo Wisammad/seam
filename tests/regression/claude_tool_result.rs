@@ -5,10 +5,6 @@ use seam_lib::harness::{claude_chat::ClaudeChat, claude_code::ClaudeCode};
 use seam_lib::{Codec, TextCodec};
 use serde_json::{Value, json};
 
-/// Claude.ai adds UUIDs to tool-result content blocks. Passing them through
-/// to Claude Code caused HTTP 400 on resume: `tool_result.content.0.text.uuid:
-/// Extra inputs are not permitted`. Strip block UUIDs only when exporting;
-/// keep native records, Common payloads, tool pairing, and the actual output.
 #[test]
 fn claude_chat_tool_result_block_uuids_do_not_reach_claude_code() {
     let cases = [
@@ -40,7 +36,6 @@ fn claude_chat_tool_result_block_uuids_do_not_reach_claude_code() {
                 "source":{"type":"content","content":[{"type":"text","text":"notes"}]}
             }]),
         ),
-        // Supported fields and media must survive without being flattened.
         (
             json!([
                 {"type":"text","text":"{\"uuid\":\"payload-id\"}","cache_control":{"type":"ephemeral"},"citations":[]},
@@ -53,7 +48,6 @@ fn claude_chat_tool_result_block_uuids_do_not_reach_claude_code() {
                 {"type":"tool_reference","tool_name":"Read"}
             ]),
         ),
-        // UUIDs in arbitrary tool data are output, not block metadata.
         (
             json!({"uuid":"payload-id","content":[{"uuid":"child-id"}]}),
             json!(json!({"uuid":"payload-id","content":[{"uuid":"child-id"}]}).to_string()),
@@ -113,7 +107,6 @@ fn assert_conversion(input: Value, expected: &Value) {
         source
     );
 
-    // Native Claude Code load/save must still preserve source metadata.
     let mut original = lines;
     original[1]["message"]["content"][0]["content"] =
         source["chat_messages"][0]["content"][1]["content"].clone();

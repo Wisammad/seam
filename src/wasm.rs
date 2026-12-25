@@ -1,14 +1,3 @@
-//! WebAssembly bindings (feature `wasm`).
-//!
-//! The boundary is text-in / text-out: the JS host (Bun, a browser, Node) owns
-//! all I/O — reading session files, writing the result — and calls these pure
-//! functions for the transformation. Only the codec crosses into WASM; the
-//! `Store` layer (filesystem, `SQLite`, subprocess) stays native.
-//!
-//! Build: `wasm-pack build --target nodejs --no-default-features --features wasm`
-//! (Bun imports the generated ES module directly), or
-//! `cargo build --lib --target wasm32-unknown-unknown --no-default-features --features wasm`.
-
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -82,8 +71,6 @@ pub fn harnesses() -> Vec<String> {
         .map(|h| h.as_str().to_string())
         .collect()
 }
-
-// ── search (features `wasm` + `search`) ────────────────────────────────
 
 /// One-shot search of a single session. `input`/`from` as in [`convert`];
 /// `query_json` deserializes into [`crate::search::Query`] (only `pattern`
@@ -185,9 +172,6 @@ impl Default for Searcher {
     }
 }
 
-// ── dispatch ───────────────────────────────────────────────────────────
-
-/// Canonical model on the wire: a flat `{ meta, messages }` object.
 #[derive(Serialize, Deserialize)]
 struct CommonJson {
     meta: common::Meta,

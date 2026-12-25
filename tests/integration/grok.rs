@@ -1,8 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Grok CLI harness tests: Store round trip, metadata discovery, Common
-//! extraction, codec fixpoints, and format-specific behavior.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common::{Block, Message, Meta, Role, StopReason, Tool, ToolOutput};
 use seam_lib::harness::grok::{ChatRecord, Grok, GrokStore};
@@ -26,8 +23,6 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// One display-log line, the shape Grok writes: an ACP `session/update`
-/// notification with `_meta.eventId` / `_meta.agentTimestampMs`.
 fn update_line(seq: u64, ts_ms: i64, method: &str, update: &Value) -> String {
     json!({
         "timestamp": ts_ms / 1000,
@@ -44,10 +39,6 @@ fn update_line(seq: u64, ts_ms: i64, method: &str, update: &Value) -> String {
     .to_string()
 }
 
-/// The model-protocol log, mirroring the real sample session's shapes:
-/// a system prompt, the `<user_info>` injection, `<user_query>`-wrapped
-/// prompts, reasoning with `encrypted_content`, tool calls with string
-/// `arguments`, and one unmodeled record that must survive untouched.
 fn chat_history_jsonl() -> String {
     [
         json!({"type": "system", "content": "You are an AI coding assistant."}),
@@ -75,7 +66,6 @@ fn chat_history_jsonl() -> String {
             "content": [{"type": "text", "text": "<user_query>\nwhat's up?\n</user_query>"}]}),
         json!({"type": "assistant", "content": "All done.",
             "model_id": "grok-composer-2.5-fast"}),
-        // Unmodeled bookkeeping: must pass through as ChatRecord::Other.
         json!({"type": "compaction", "snapshot": {"tokens": 12345}}),
     ]
     .iter()
@@ -161,8 +151,6 @@ fn summary_json() -> String {
     .to_string()
 }
 
-/// Write the native fixture under `<root>/<encoded-cwd>/<id>/` the way Grok
-/// itself lays sessions out, and return the session directory.
 fn write_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let dir = root.join("%2Frepo").join(SESSION_ID);
     std::fs::create_dir_all(&dir).unwrap();
@@ -189,7 +177,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let store = GrokStore::new(src.path());
     let first = store.load(&session_dir).unwrap();
 
-    // The unmodeled record is carried, untouched.
     assert!(first.body.chat_history.iter().any(|r| matches!(
         r,
         ChatRecord::Other(v) if v.get("type").and_then(Value::as_str) == Some("compaction")
@@ -199,7 +186,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let dst_store = GrokStore::new(dst.path());
     let saved = dst_store.save(&first).unwrap();
 
-    // Grok's directory encoding: percent-encoded cwd, then the session id.
     assert_eq!(saved.id, SESSION_ID);
     assert_eq!(saved.reference, dst.path().join("%2Frepo").join(SESSION_ID));
 
@@ -231,10 +217,8 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
     let common = Grok::to_common(&store.load(&dir).unwrap()).unwrap();
     let msgs = &common.body;
 
-    // system + user_info + compaction are skipped; everything else lands.
     assert_eq!(msgs.len(), 8);
 
-    // Scaffolding stripped, timestamp from the display log.
     assert_eq!(msgs[0].role, Role::User);
     assert_eq!(
         msgs[0].content,
@@ -244,7 +228,6 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
     );
     assert_eq!(msgs[0].timestamp.timestamp_millis(), 1_000_000_001_000);
 
-    // Reasoning becomes Thinking, keeping the provider token.
     assert_eq!(
         msgs[1].content,
         vec![Block::Thinking {
@@ -254,7 +237,6 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
         }]
     );
 
-    // The tool-bearing assistant message: typed tools with renamed keys.
     assert_eq!(msgs[2].model.as_deref(), Some("grok-composer-2.5-fast"));
     assert_eq!(msgs[2].content.len(), 4);
     assert_eq!(
@@ -281,7 +263,6 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
             },
         }
     );
-    // Glob has no typed variant: Raw, with keys canonicalized.
     assert_eq!(
         msgs[2].content[3],
         Block::ToolUse {
@@ -292,10 +273,8 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
             },
         }
     );
-    // The first turn was cancelled: its last assistant message says so.
     assert_eq!(msgs[2].stop_reason, Some(StopReason::Aborted));
 
-    // Results pair by call id; the failed status marks is_error.
     assert_eq!(
         msgs[3].content,
         vec![Block::ToolResult {
@@ -314,8 +293,6 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
     );
     assert_eq!(msgs[4].timestamp.timestamp_millis(), 1_000_000_006_000);
 
-    // The second prompt's image lives only in the display log and is
-    // re-attached to the user message.
     assert_eq!(
         msgs[6].content,
         vec![
@@ -326,15 +303,10 @@ fn to_common_extracts_conversation_with_display_log_backfill() {
         ]
     );
 
-    // Second turn completed normally.
     assert_eq!(msgs[7].role, Role::Assistant);
     assert_eq!(msgs[7].stop_reason, Some(StopReason::EndTurn));
 }
 
-/// A Common transcript shaped at Grok's native granularity: text blocks and
-/// tool calls grouped per assistant record, thinking as its own message,
-/// results one per message, stop reasons only on each turn's last assistant
-/// message, millisecond timestamps.
 #[allow(clippy::too_many_lines)]
 fn representable_common() -> Transcript<seam_lib::Common> {
     let meta = Meta {
@@ -351,8 +323,6 @@ fn representable_common() -> Transcript<seam_lib::Common> {
     let body = vec![
         Message {
             role: Role::User,
-            // Images ride the display log; text-then-images is Grok's
-            // native prompt granularity.
             content: vec![
                 Block::Text {
                     text: "rename the helper".into(),
@@ -463,14 +433,12 @@ fn from_common_is_deterministic() {
 fn from_common_regenerates_both_logs_and_summary() {
     let native = Grok::from_common(&representable_common()).unwrap();
 
-    // The model log: user + assistant records wrap/collect natively.
     let first_user = native
         .body
         .chat_history
         .iter()
         .find_map(|r| match r {
             ChatRecord::User(l) => Some(l),
-            // Only user records carry the re-wrapped prompt.
             ChatRecord::System(_)
             | ChatRecord::Assistant(_)
             | ChatRecord::Reasoning(_)
@@ -484,7 +452,6 @@ fn from_common_regenerates_both_logs_and_summary() {
         "user prompts are re-wrapped for Grok: {text}"
     );
 
-    // Display log required for resume UI.
     let kinds: Vec<&str> = native
         .body
         .updates
@@ -495,7 +462,7 @@ fn from_common_regenerates_both_logs_and_summary() {
         kinds,
         vec![
             "user_message_chunk",
-            "user_message_chunk", // the prompt's image, as its own chunk
+            "user_message_chunk",
             "agent_thought_chunk",
             "agent_message_chunk",
             "tool_call",
@@ -507,7 +474,6 @@ fn from_common_regenerates_both_logs_and_summary() {
         ]
     );
 
-    // Native tool naming in the display log.
     let call = native
         .body
         .updates
@@ -529,7 +495,6 @@ fn from_common_regenerates_both_logs_and_summary() {
         Some("edit")
     );
 
-    // summary.json: what `grok sessions` and discovery read.
     let summary = native.body.summary.as_ref().unwrap();
     assert_eq!(
         summary.pointer("/info/id").and_then(Value::as_str),
@@ -548,7 +513,6 @@ fn from_common_regenerates_both_logs_and_summary() {
 #[test]
 fn aborted_turn_round_trips_via_turn_completed_and_interrupt_flag() {
     let mut common = representable_common();
-    // Abort the (only) turn, then open a second one.
     common.body[5].stop_reason = Some(StopReason::Aborted);
     common.body.push(Message {
         role: Role::User,
@@ -572,7 +536,6 @@ fn aborted_turn_round_trips_via_turn_completed_and_interrupt_flag() {
     });
 
     let native = Grok::from_common(&common).unwrap();
-    // The second prompt carries Grok's own interrupt marker.
     let interrupted = native.body.chat_history.iter().any(|r| matches!(
         r,
         ChatRecord::User(l) if l.prior_turn_interrupt == Some(Value::String("mid_turn_abort".into()))
@@ -606,7 +569,6 @@ fn unparseable_tool_arguments_fall_back_to_raw_string() {
         }
     );
 
-    // And it renders back out as the same raw string.
     let native = Grok::from_common(&common).unwrap();
     let call = native
         .body
@@ -614,7 +576,6 @@ fn unparseable_tool_arguments_fall_back_to_raw_string() {
         .iter()
         .find_map(|r| match r {
             ChatRecord::Assistant(l) => l.tool_calls.as_ref(),
-            // Tool calls hang off assistant records only.
             ChatRecord::System(_)
             | ChatRecord::User(_)
             | ChatRecord::Reasoning(_)
@@ -625,9 +586,6 @@ fn unparseable_tool_arguments_fall_back_to_raw_string() {
     assert_eq!(call[0]["arguments"].as_str(), Some("not json {"),);
 }
 
-/// Grok's `tool_result.content` is a plain string; a structured result (e.g.
-/// Claude's block-array outputs) must be flattened, or Grok refuses to load
-/// the whole session ("invalid type: sequence, expected a string").
 #[test]
 fn structured_tool_outputs_flatten_to_strings_in_the_model_log() {
     let mut common = representable_common();
@@ -652,7 +610,6 @@ fn structured_tool_outputs_flatten_to_strings_in_the_model_log() {
         .iter()
         .filter_map(|r| match r {
             ChatRecord::ToolResult(l) => Some(&l.content),
-            // Every other record kind carries no tool output.
             ChatRecord::System(_)
             | ChatRecord::User(_)
             | ChatRecord::Assistant(_)

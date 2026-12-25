@@ -1,9 +1,5 @@
 name: pr-title
 
-# Every PR title must be a conventional commit. Squash merges make the title
-# the commit on main, and the changelog and version bump are computed from
-# those commits, so an off-format title means a missing changelog line or a
-# wrong version.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]

@@ -1,8 +1,3 @@
-//! The generic [`Transcript<H>`] and the three traits that act on it:
-//! [`Harness`] (what representation a transcript is in), [`Codec`] (mapping a
-//! native representation to and from [`Common`]), and [`Store`] (procuring and
-//! persisting native transcripts against a real backend).
-
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops::Range;
@@ -13,12 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::common::{Message, Meta};
 use crate::error::Result;
 
-/// A transcript in some representation `H`.
-///
-/// `H` selects the body type: [`Common`] holds `Vec<Message>`, the canonical
-/// model; a harness marker holds that harness's faithful native records. `meta`
-/// is always the cross-harness [`Meta`]; harness-specific header detail lives
-/// inside `body`.
 pub struct Transcript<H: Harness = Common> {
     pub meta: Meta,
     pub body: H::Body,
@@ -30,8 +19,6 @@ impl<H: Harness> Transcript<H> {
     }
 }
 
-// Hand-written because deriving would wrongly demand `H: Clone`/`Debug`/`Eq`;
-// the bounds belong on the associated `Body`, not the marker `H`.
 impl<H: Harness> Clone for Transcript<H>
 where
     H::Body: Clone,
@@ -66,19 +53,12 @@ where
     }
 }
 
-/// A transcript representation. Implemented by [`Common`] and by each harness
-/// marker. The marker is a zero-size type; the representation is its `Body`.
 pub trait Harness {
-    /// Stable lowercase identifier, e.g. `"common"`, `"claude_code"`, `"codex"`.
     const NAME: &'static str;
 
-    /// The body representation for this harness. `Common::Body = Vec<Message>`;
-    /// a harness's `Body` is its faithful native record set.
     type Body;
 }
 
-/// The canonical hub representation. Every cross-harness conversion routes
-/// through `Transcript<Common>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Common;
 
@@ -87,14 +67,6 @@ impl Harness for Common {
     type Body = Vec<Message>;
 }
 
-/// A half-open range of message indices: the primitive for pointing at part
-/// of a session. Owned and serializable, so it crosses process and wire
-/// boundaries (search results, CLI arguments, MCP responses); resolution
-/// against a loaded transcript is [`Transcript::fragment`].
-///
-/// Indices are positions in the parsed snapshot the span was minted against.
-/// They stay valid as a live session appends; they are not stable across
-/// cross-harness conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span(pub Range<usize>);
 
@@ -104,26 +76,19 @@ impl fmt::Display for Span {
     }
 }
 
-/// Why a [`Transcript<Common>`] could not be cropped to a requested [`Span`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CropError {
-    /// The span is empty, inverted, or reaches outside the transcript body.
     #[error("invalid crop range {span} for a transcript with {message_count} messages")]
     InvalidRange { span: Span, message_count: usize },
-    /// The span contains only one side of a complete tool call/result pair.
     #[error(
         "crop range {span} cuts a tool call away from its result; nearest valid range is {nearest}"
     )]
     SplitToolPair { span: Span, nearest: Span },
-    /// A tool id is reused before its previous call resolves, or resolves more
-    /// than once, so there is no safe way to infer call/result ownership.
     #[error("transcript contains an ambiguous tool id")]
     AmbiguousToolId { tool_id: String },
 }
 
 impl CropError {
-    /// The smallest outward expansion that keeps complete tool pairs together.
-    /// Only present for [`CropError::SplitToolPair`].
     #[must_use]
     pub fn nearest_valid_span(&self) -> Option<&Span> {
         match self {
@@ -134,36 +99,17 @@ impl CropError {
 }
 
 impl Transcript<Common> {
-    /// Resolve a [`Span`] to its messages, borrowing from this transcript.
-    /// `None` when the span reaches past the end of the session.
     #[must_use]
     pub fn fragment(&self, span: &Span) -> Option<&[Message]> {
         self.body.get(span.0.clone())
     }
 
-    /// Create a non-destructive copy containing only `span`.
-    ///
-    /// Metadata is preserved. A crop must contain at least one message and
-    /// cannot separate a tool call from its result when both exist in the
-    /// source transcript.
-    ///
     /// # Errors
     /// When the span is invalid or splits a complete tool call/result pair.
     pub fn crop(&self, span: &Span) -> std::result::Result<Self, CropError> {
         self.crop_to(std::slice::from_ref(span))
     }
 
-    /// Create a non-destructive copy containing only the messages in
-    /// `spans`, in their original order: the cut between one span and the
-    /// next is closed, so `[0..3, 8..10]` keeps five messages and drops
-    /// the five between them.
-    ///
-    /// Spans may be given in any order and may overlap; together they must
-    /// name at least one message. Metadata is preserved. As with
-    /// [`crop`](Self::crop), a tool call and its result are kept or
-    /// dropped together: the error names the span that holds one half and
-    /// the smallest expansion of it that holds both.
-    ///
     /// # Errors
     /// When a span is invalid, the spans keep nothing, or a tool call is
     /// separated from its result.
@@ -217,11 +163,6 @@ impl Transcript<Common> {
         Ok(Self::new(self.meta.clone(), body))
     }
 
-    /// The messages that must be kept or dropped together: each complete
-    /// tool call/result pair as `(call index, result index)`, in the order
-    /// the results arrive. A call the transcript never answers is not a
-    /// pair.
-    ///
     /// # Errors
     /// When a tool id is reused before its previous call resolves, or
     /// resolves more than once.
@@ -229,11 +170,6 @@ impl Transcript<Common> {
         tool_pairs(&self.body)
     }
 
-    /// Each `apply_patch` call (Codex's patch envelope) whose patch only
-    /// adds files and edits them by anchored hunks, as the Write and Edit
-    /// calls that make the same change, for a harness without that tool.
-    /// The call's result answers each of them. A patch that failed or has no
-    /// result stays whole: its one result cannot say which parts applied.
     pub fn split_patch_calls(&mut self) {
         let succeeded: std::collections::HashSet<(usize, usize)> = block_pairs(&self.body)
             .into_iter()
@@ -301,10 +237,6 @@ impl Transcript<Common> {
         }
     }
 
-    /// Each complete directory listing `OpenCode`'s read tool returned
-    /// (`Read directory P, entries 1-N`), as the `ls -1Ap P` call that
-    /// prints the same entries, for a harness whose read tool takes files
-    /// only. A paged or truncated listing stays a read.
     pub fn directory_reads_as_listings(&mut self) {
         use crate::common::{Block, Tool, ToolOutput};
         let pairs = block_pairs(&self.body);
@@ -364,9 +296,6 @@ impl Transcript<Common> {
         }
     }
 
-    /// Drop what only the source harness can vouch for, before a copy goes
-    /// to another one: its reasoning blocks (signed or encrypted for its own
-    /// models) and the models, usage and CLI version it recorded.
     pub fn shed_source_provenance(&mut self) {
         for message in &mut self.body {
             message
@@ -381,8 +310,6 @@ impl Transcript<Common> {
     }
 }
 
-/// Each tool result's call, as (message, block) positions: a reused id pairs
-/// a result with the latest call made under it.
 fn block_pairs(body: &[Message]) -> Vec<((usize, usize), (usize, usize))> {
     let mut open = HashMap::new();
     let mut pairs = Vec::new();
@@ -493,13 +420,6 @@ fn nearest_valid_span(pairs: &[(usize, usize)], span: &Span, len: usize) -> Span
     Span(start..end)
 }
 
-/// Maps a harness's native representation to and from [`Common`].
-///
-/// `to_common` may *canonicalize* representation but must not *discard*
-/// detail — anything a same-harness round trip needs is preserved in
-/// [`Common`]'s typed fields. The `to_common`→`from_common` guarantee is
-/// semantic equality, not byte equality; byte-exactness lives at the
-/// native ↔ disk boundary in [`Store`].
 pub trait Codec: Harness + Sized {
     /// # Errors
     /// When the native records are malformed beyond the raw-fallback layer.
@@ -518,12 +438,6 @@ impl Codec for Common {
     }
 }
 
-/// Convert a transcript from one harness to another through the [`Common`] hub.
-///
-/// ```ignore
-/// let codex_session = convert::<ClaudeCode, Codex>(&claude_session)?;
-/// ```
-///
 /// # Errors
 /// When `A` cannot parse its records or `B` cannot represent the transcript.
 pub fn convert<A, B>(transcript: &Transcript<A>) -> Result<Transcript<B>>
@@ -534,62 +448,36 @@ where
     B::from_common(&A::to_common(transcript)?)
 }
 
-/// Parsing and rendering a harness's native session *text*, free of any
-/// filesystem or database. [`Store`] layers location on top of it; the WASM
-/// bindings use it directly.
 pub trait TextCodec: Harness + Sized {
-    /// Parse native session text into a transcript. `meta.id` may be empty when
-    /// the text carries no internal id; a [`Store`] fills it from the filename.
-    ///
     /// # Errors
     /// When the text is not this harness's session format.
     fn from_text(text: &str) -> Result<Transcript<Self>>;
 
-    /// Render a transcript back to native session text.
-    ///
     /// # Errors
     /// When the records cannot be serialized.
     fn to_text(transcript: &Transcript<Self>) -> Result<String>;
 }
 
-/// Reading and writing native transcripts against a real backend (a session
-/// directory, a `SQLite` database, an `import` subprocess).
 pub trait Store {
-    /// The harness this store reads and writes.
     type H: Harness;
-    /// A locator for one transcript at rest: a file path, a database id, a slug.
     type Ref;
 
-    /// Cheap metadata scan — no full message parsing.
-    ///
     /// # Errors
     /// When the backend itself fails; a missing root is `Ok(vec![])`.
     fn discover(&self) -> Result<Vec<Discovered<Self::Ref>>>;
 
-    /// Load and parse one transcript into its faithful native representation.
-    ///
     /// # Errors
     /// When the reference doesn't exist or its content doesn't parse.
     fn load(&self, reference: &Self::Ref) -> Result<Transcript<Self::H>>;
 
-    /// Persist a native transcript so the harness can resume it.
-    ///
     /// # Errors
     /// When the backend rejects the write.
     fn save(&self, transcript: &Transcript<Self::H>) -> Result<Saved<Self::Ref>>;
 
-    /// Remove one transcript from the backend so the harness no longer lists
-    /// or resumes it. File-backed stores remove the session file or directory;
-    /// `OpenCode` archives the session in place.
-    ///
     /// # Errors
     /// When the reference doesn't exist or the backend rejects the removal.
     fn delete(&self, reference: &Self::Ref) -> Result<()>;
 
-    /// Per-reference change cursors, for callers that cache parsed transcripts.
-    /// Default: no fingerprints, forcing a re-parse. Backends with a cheap
-    /// change signal (file mtime, a `MAX(updated)` query) should override.
-    ///
     /// # Errors
     /// When the backend itself fails; per-reference failures are empty strings.
     fn fingerprints(&self, _refs: &[Self::Ref]) -> Result<HashMap<String, String>> {
@@ -597,24 +485,18 @@ pub trait Store {
     }
 }
 
-/// A transcript found by [`Store::discover`]: its metadata and how to load it.
 #[derive(Debug, Clone)]
 pub struct Discovered<R> {
     pub meta: Meta,
     pub reference: R,
 }
 
-/// The outcome of [`Store::save`]: the id the harness will resume by, and where
-/// it landed.
 #[derive(Debug, Clone)]
 pub struct Saved<R> {
     pub id: String,
     pub reference: R,
 }
 
-/// Runtime tag for the harnesses this crate implements — string-keyed
-/// dispatch, where the type-level [`Harness`] markers select a
-/// [`Body`](Harness::Body).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessId {
@@ -660,7 +542,6 @@ impl HarnessId {
         HarnessId::Cowork,
     ];
 
-    /// The stable lowercase name, matching the corresponding [`Harness::NAME`].
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -696,7 +577,6 @@ impl FromStr for HarnessId {
     type Err = crate::error::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        // Accept a few friendly aliases alongside the canonical names.
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude_code" | "claude-code" | "claudecode" => Ok(HarnessId::ClaudeCode),
             "claude_chat" | "claude-chat" | "claude_web" | "claude-web" => {
@@ -1089,7 +969,6 @@ mod tests {
         assert_eq!(cropped.body.len(), 2);
         assert_eq!(cropped.body[0], source.body[0]);
         assert_eq!(cropped.body[1], source.body[2]);
-        // Overlap is fine; the message is kept once.
         let overlapping = source.crop_to(&[Span(0..2), Span(1..3)]).unwrap();
         assert_eq!(overlapping.body, source.body);
         assert_eq!(source.body.len(), 3, "cropping must not mutate the source");
@@ -1128,7 +1007,6 @@ mod tests {
             is_error: false,
         });
         assert_eq!(source.tool_pairs().unwrap(), vec![(1, 2)]);
-        // Keeps the call (#2) in one span and drops the result (#3).
         let error = source.crop_to(&[Span(0..1), Span(1..2)]).unwrap_err();
         assert_eq!(
             error,

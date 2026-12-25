@@ -1,10 +1,3 @@
-//! `seam share`, `shared` and `take`: hand a chat and the exact state of its
-//! git worktree to a teammate through a `seam/<id>` branch on `origin`.
-//!
-//! The branch holds two commits on top of HEAD: a snapshot of the work tree
-//! (uncommitted and untracked files included, gitignored files not), then one
-//! that adds `.seam/chat.json`.
-
 use std::io::Write;
 use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -66,14 +59,12 @@ fn toplevel(dir: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{} is not inside a git work tree ({e})", dir.display()))
 }
 
-/// A scratch copy of the index, so sharing never touches the real one.
 struct TempIndex(PathBuf);
 
 impl TempIndex {
     fn new(top: &Path) -> Result<Self, String> {
         let real = top.join(git(top, &["rev-parse", "--git-path", "index"])?);
         let copy = Self(real.with_file_name(format!("seam-index-{}", uuid::Uuid::new_v4())));
-        // Git spots same-second edits by comparing file mtimes with the index's: keep it.
         std::fs::metadata(&real)
             .and_then(|meta| {
                 let mtime = meta.modified()?;
@@ -127,8 +118,6 @@ fn refuse_sparse(top: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse what the snapshot would silently leave out: files git was told not to
-/// look at and repositories inside this one.
 fn refuse_incomplete(listing: &str) -> Result<(), String> {
     for entry in listing.split('\0') {
         let Some((flags, path)) = entry.split_once('\t') else {
@@ -277,7 +266,6 @@ pub fn cmd_take(
     let (resume_id, cwd) = match imported {
         Ok(imported) => imported,
         Err(e) => {
-            // Undo this attempt's worktree and branch so a retry starts clean.
             let _ = git(&top, &["worktree", "remove", "--force", dir_arg]);
             let _ = git(&top, &["branch", "-D", &branch]);
             return Err(e);
@@ -287,8 +275,6 @@ pub fn cmd_take(
     launch_via(with, &resume_id, Some(&cwd), !no_resume, false, &[])
 }
 
-/// Write the shared chat into `with`'s store with its working directory in
-/// the new worktree; returns the id to resume and that directory.
 fn import_into(
     dir: &Path,
     branch: &str,
@@ -306,7 +292,6 @@ fn import_into(
     };
     let dir = resolve(dir)?;
     let cwd = dir.join(&rel);
-    // The share comes from someone else: neither `..` nor a symlink may lead out of the worktree.
     let mut parts = Path::new(&rel).components();
     let existing = cwd.ancestors().find(|a| a.exists()).unwrap_or(&dir);
     if rel.contains(char::is_control)
@@ -317,7 +302,6 @@ fn import_into(
             "refusing the shared working directory {rel:?}: not inside the repository"
         ));
     }
-    // Git stores no empty directories, so the session's own may be absent.
     std::fs::create_dir_all(&cwd).map_err(|e| format!("creating {}: {e}", cwd.display()))?;
     let cwd = strip_verbatim_prefix(&resolve(&cwd)?)
         .to_string_lossy()

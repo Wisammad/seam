@@ -1,21 +1,5 @@
-//! A message as an editable text file, and the way back.
-//!
-//! The crop editor hands one message to the user's editor as plain text.
-//! A message with one editable block is that block's text and nothing
-//! else. One with several is one `▸` section per block, labelled the way
-//! the viewer labels them. Text and thinking are edited as they are; a
-//! tool's input is edited as JSON; a tool result as its text (or JSON).
-//! Images and artifacts are not in the file and come back untouched.
-//!
-//! Sections are matched back to blocks in order, by their heading lines, so
-//! the number and order of headings must survive the edit. An emptied text
-//! or thinking section drops that block; a tool call or result is never
-//! dropped, so a call always keeps its result.
-
 use seam_lib::common::{Block, Message, Tool, ToolOutput};
 
-/// The message as the file the editor opens, or `None` when nothing in it
-/// can be edited.
 #[must_use]
 pub(crate) fn draft(message: &Message) -> Option<String> {
     let sections: Vec<(String, String)> = message
@@ -50,11 +34,6 @@ pub(crate) fn draft(message: &Message) -> Option<String> {
     Some(out)
 }
 
-/// The message with the edits in `text` applied.
-///
-/// # Errors
-/// When a heading is missing, a tool input or JSON result no longer
-/// parses, or a tool call or result was emptied.
 pub(crate) fn apply(message: &Message, text: &str) -> Result<Message, String> {
     let editable: Vec<(usize, String)> = message
         .content
@@ -85,7 +64,6 @@ pub(crate) fn apply(message: &Message, text: &str) -> Result<Message, String> {
     })
 }
 
-/// The heading a block is edited under, or `None` when it is not editable.
 fn heading(block: &Block) -> Option<String> {
     match block {
         Block::Text { .. } => Some("Text".to_string()),
@@ -112,8 +90,6 @@ fn pretty(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
-/// The text under each expected heading, in order. Anything before the
-/// first heading is ignored.
 fn split(text: &str, headings: &[(usize, String)]) -> Result<Vec<String>, String> {
     let mut sections = Vec::with_capacity(headings.len());
     let mut lines = text.lines().peekable();
@@ -151,7 +127,6 @@ fn split(text: &str, headings: &[(usize, String)]) -> Result<Vec<String>, String
         .collect())
 }
 
-/// `block` with `section` as its new body; `None` drops the block.
 fn rebuild(block: &Block, section: &str) -> Result<Option<Block>, String> {
     Ok(match block {
         Block::Text { text } => {
@@ -171,7 +146,6 @@ fn rebuild(block: &Block, section: &str) -> Result<Option<Block>, String> {
             } else if section == text.trim_end_matches('\n') {
                 Some(block.clone())
             } else {
-                // The provider's signature covers the original text only.
                 Some(Block::Thinking {
                     text: section.to_string(),
                     signature: None,
@@ -291,7 +265,6 @@ mod tests {
         let edited = apply(&message, "hello there\n").unwrap();
         assert_eq!(edited.content[0], text("hello there"));
         assert_eq!(edited.content[1], image());
-        // Text that looks like a heading is still just text.
         let edited = apply(&message, "▸ Text\nnot a heading\n").unwrap();
         assert_eq!(edited.content[0], text("▸ Text\nnot a heading"));
         assert_eq!(apply(&message, "hello\nworld\n").unwrap(), message);
@@ -355,7 +328,6 @@ mod tests {
                 tool: Tool::from_canonical("Bash", serde_json::json!({"command": "ls -la"})),
             }
         );
-        // The emptied trailing text block is gone.
         assert_eq!(edited.content.len(), 3);
         assert_eq!(edited.role, Role::Assistant);
     }
@@ -427,7 +399,6 @@ mod tests {
         );
         let error = apply(&message, "▸ Text\nhello\n▸ Tool · Bash\n\n").unwrap_err();
         assert!(error.contains("cannot be emptied"), "{error}");
-        // A content line that merely resembles a heading is not one.
         let edited = apply(&message, "▸ Text\n▸ Textual\n▸ Tool · Bash\n{}\n").unwrap();
         assert_eq!(edited.content[0], text("▸ Textual"));
     }

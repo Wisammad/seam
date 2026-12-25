@@ -1,10 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, missing_docs)]
 
-//! Deterministic search benchmarks: index build over 100 synthetic sessions
-//! (20,000 messages) and per-keystroke-shaped queries against it.
-//! Reproducible on any machine — for numbers against the real sessions on
-//! *this* machine, use `cargo run --release --example search_bench`.
-
 use std::hint::black_box;
 
 use chrono::DateTime;
@@ -16,8 +11,6 @@ use seam_lib::{Common, HarnessId, Transcript};
 const SESSIONS: usize = 100;
 const MESSAGES: usize = 200;
 
-/// Varied, non-repeating text so the matcher can't shortcut on identical
-/// lines; seeded by session and message index, no RNG.
 fn session(s: usize) -> Transcript<Common> {
     let ts = |secs: i64| DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
     let words = [

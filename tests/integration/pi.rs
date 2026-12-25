@@ -1,9 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Integration tests for the pi harness — on-disk Store fidelity, metadata
-//! discovery, the tool-normalization and bashExecution-expansion transforms,
-//! and the codec fixpoint through Common.
-
 use chrono::{DateTime, Utc};
 use seam_lib::common;
 use seam_lib::harness::pi;
@@ -14,9 +10,6 @@ fn ts(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-/// A realistic pi session: header, model/title bookkeeping, a user ask, an
-/// assistant turn that thinks and calls `edit`, a toolResult, a `!`-shell
-/// bashExecution, and a `custom_message`.
 fn sample_jsonl() -> String {
     let lines = [
         json!({"type": "session", "version": 3, "id": "abc", "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/repo"}),
@@ -61,8 +54,6 @@ fn store_round_trip_is_lossless_on_disk() {
     let saved = store.save(&loaded).unwrap();
     let reloaded = store.load(&saved.reference).unwrap();
 
-    // Every native record survives — header, model_change/session_info
-    // bookkeeping, messages, and the custom_message.
     assert_eq!(loaded.body, reloaded.body);
     assert!(saved.reference.to_string_lossy().contains("--repo--"));
 }
@@ -95,11 +86,8 @@ fn to_common_normalizes_tools_and_expands_bash() {
     let common = pi::Pi::to_common(&store.load(&src).unwrap()).unwrap();
     let msgs = &common.body;
 
-    // user, assistant(think/text/edit), toolResult, bash-use, bash-result,
-    // custom_message -> 6 messages.
     assert_eq!(msgs.len(), 6);
 
-    // pi `edit` with one hunk normalizes to a typed Edit with renamed keys.
     match &msgs[1].content[2] {
         common::Block::ToolUse {
             id,
@@ -123,14 +111,12 @@ fn to_common_normalizes_tools_and_expands_bash() {
     assert_eq!(usage.input_tokens, 10);
     assert_eq!(usage.cache_creation_input_tokens, Some(2));
 
-    // toolResult flattens to text on a User message.
     assert!(matches!(
         &msgs[2].content[0],
         common::Block::ToolResult { tool_use_id, content: common::ToolOutput::Text(t), is_error: false }
             if tool_use_id == "call-1" && t == "done"
     ));
 
-    // bashExecution expands into a Bash tool_use + its result.
     assert!(matches!(
         &msgs[3].content[0],
         common::Block::ToolUse { tool: common::Tool::Bash { command, .. }, .. } if command == "ls"
@@ -140,7 +126,6 @@ fn to_common_normalizes_tools_and_expands_bash() {
         common::Block::ToolResult { content: common::ToolOutput::Text(t), .. } if t == "f1\nf2\n"
     ));
 
-    // custom_message replays as a user turn.
     assert_eq!(msgs[5].role, common::Role::User);
     assert!(matches!(&msgs[5].content[0], common::Block::Text { text } if text == "remember this"));
 }
@@ -180,9 +165,6 @@ fn multi_edit_maps_to_multiedit() {
     }
 }
 
-/// A Common transcript shaped the way a pi round-trip can reproduce exactly:
-/// homogeneous user messages, assistant turns with `model/usage/stop_reason`,
-/// pi-representable thinking (no signature).
 fn sample_common() -> Transcript<Common> {
     let meta = common::Meta {
         id: "abc".into(),
@@ -348,7 +330,6 @@ fn custom_and_mcp_tool_names_preserve_exact_casing() {
     }
 }
 
-/// A session with no `parentSession` header field: no lineage.
 #[test]
 fn discover_without_parent_session_field_has_no_lineage() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,9 +343,6 @@ fn discover_without_parent_session_field_has_no_lineage() {
     assert!(found[0].meta.lineage.is_none());
 }
 
-/// `parentSession` names the parent's own `.jsonl` file by absolute path;
-/// discovery resolves it to the parent's header `id` and records a Fork —
-/// pi's `/fork` and `/clone` both set this field.
 #[test]
 fn discover_resolves_parent_session_path_to_a_fork() {
     let dir = tempfile::tempdir().unwrap();
@@ -405,17 +383,12 @@ fn discover_resolves_parent_session_path_to_a_fork() {
     assert_eq!(lineage.parent, "parent-id");
     assert_eq!(lineage.relation, common::Relation::Fork);
 
-    // `Session::read`'s path (`Pi::from_text`) resolves it identically, not
-    // only the discovery shallow scan.
     let loaded = pi::Pi::to_common(&store.load(&child_path).unwrap()).unwrap();
     let lineage = loaded.meta.lineage.as_ref().expect("fork lineage on load");
     assert_eq!(lineage.parent, "parent-id");
     assert_eq!(lineage.relation, common::Relation::Fork);
 }
 
-/// A parent header with no `id` (a malformed or emptied header) falls back
-/// to the parent file's own filename-derived id — the same fallback
-/// `PiStore::load` uses for any pi session.
 #[test]
 fn discover_resolves_parent_session_by_filename_when_header_id_is_empty() {
     let dir = tempfile::tempdir().unwrap();

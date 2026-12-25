@@ -1,14 +1,4 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-//! `seam query --tool-output` and the MCP `search_sessions` tool's
-//! `tool_output` argument, end to end through the built binary.
-//!
-//! Text that only ever appeared in what a tool printed (a build error, a
-//! file's contents) used to be unreachable from both: they searched
-//! `Origin::DEFAULT`, which leaves tool output out, with no way to ask for
-//! it, while `seam view` showed the text plainly.
-//!
-//! Every run points `HOME` and the Claude Code root at a temp dir and passes
-//! `--from claude-code`, so no real session store is ever read.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -19,8 +9,6 @@ use serde_json::{Value, json};
 const SESSION: &str = "11111111-2222-3333-4444-555555555555";
 const NEEDLE: &str = "ZEBRAQUUX_LINKER_FAULT";
 
-/// One Claude Code session whose only mention of [`NEEDLE`] is in a Bash
-/// tool's output.
 fn write_session(root: &Path) {
     let dir = root.join("claude").join("projects").join("-work-demo");
     std::fs::create_dir_all(&dir).unwrap();
@@ -62,7 +50,6 @@ fn write_session(root: &Path) {
     .unwrap();
 }
 
-/// The binary, sandboxed to `root`.
 fn seam(root: &Path) -> Command {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -96,7 +83,6 @@ fn query_searches_tool_output_only_when_asked() {
     let root = tempfile::tempdir().unwrap();
     write_session(root.path());
 
-    // The default scope is unchanged: tool output is not searched.
     assert_eq!(
         query(root.path(), &[]),
         format!("no matches for `{NEEDLE}`\n")
@@ -117,8 +103,6 @@ fn query_tool_output_reads_through_the_search_cache() {
     let cache = root.path().join("search.db");
     let cache = cache.to_str().unwrap();
 
-    // The first run fills the cache; the second thaws the session from it.
-    // Cached documents keep their tool output, so both find it.
     for _ in 0..2 {
         let found = query(root.path(), &["--tool-output", "--cache", cache]);
         assert!(found.contains("[tool_result]"), "{found}");
@@ -126,7 +110,6 @@ fn query_tool_output_reads_through_the_search_cache() {
     assert!(query(root.path(), &["--cache", cache]).starts_with("no matches"));
 }
 
-/// Call `search_sessions` over stdio and return its structured result.
 fn mcp_search(root: &Path, arguments: &Value) -> Value {
     let mut child = seam(root)
         .arg("mcp")

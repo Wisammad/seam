@@ -1,17 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Property-based codec invariants: for generated well-formed conversations,
-//! `to_common(from_common(c))` preserves every block's content, order, and
-//! call→result pairing, for every harness codec. The handcrafted fixtures in
-//! the per-harness modules pin exact shapes; these sweep the input space.
-//!
-//! The generator is deliberately constrained to what every harness models —
-//! text, thinking, Edit/Bash/Raw calls with text results — so a failure here
-//! is a lost or corrupted block, not a known representational gap. Widen it
-//! deliberately, not incidentally: `is_error` results, JSON tool output, and
-//! images are asymmetrically supported today and belong behind per-harness
-//! expectations if added.
-
 use chrono::{DateTime, Utc};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
@@ -29,8 +17,6 @@ fn ts(secs: u32) -> DateTime<Utc> {
         .unwrap()
 }
 
-/// One logical exchange step; `ToolCall` expands to an assistant call plus
-/// the user message carrying its result.
 #[derive(Debug, Clone)]
 enum Unit {
     UserText(String),
@@ -44,10 +30,6 @@ enum Unit {
     },
 }
 
-/// Message text: non-empty, may span two lines, and includes the envelope's
-/// own metacharacters (`<`, `>`, `&`) so escaping bugs surface. Edges stay
-/// on word characters: cursor's native format stores trimmed text, so
-/// leading/trailing whitespace is a known, deliberate normalization.
 fn arb_text() -> impl Strategy<Value = String> {
     let line = "[a-zA-Z0-9]([a-zA-Z0-9 ,.!?<>&'/_-]{0,37}[a-zA-Z0-9,.!?<>&'/_-])?";
     prop_oneof![
@@ -79,9 +61,6 @@ fn arb_tool() -> impl Strategy<Value = Tool> {
             description: None,
             run_in_background: false,
         }),
-        // Names no harness types, with arbitrary casing: snake_case, camelCase,
-        // PascalCase, and MCP namespaces (`mcp__...`), all of which round-trip
-        // losslessly across every codec.
         (
             prop_oneof![
                 "Custom_[A-Za-z0-9_]{1,10}",
@@ -107,8 +86,6 @@ fn arb_unit() -> impl Strategy<Value = Unit> {
     ]
 }
 
-/// A conversation that always opens with a user message, as every harness's
-/// real sessions do.
 fn arb_conversation() -> impl Strategy<Value = Vec<Unit>> {
     (arb_text(), proptest::collection::vec(arb_unit(), 0..6)).prop_map(|(opening, rest)| {
         let mut units = vec![Unit::UserText(opening)];
@@ -165,9 +142,6 @@ fn build(units: &[Unit]) -> Transcript<Common> {
             }
             Unit::ToolCall { tool, result } => {
                 calls += 1;
-                // OpenCode writes an edit's result as its own boilerplate
-                // (`Edited <path relative to cwd> (1 replacement)`), so an
-                // edit's result is that text for every codec.
                 let result = match tool {
                     Tool::Edit { file_path, .. } => {
                         format!(
@@ -201,13 +175,6 @@ fn build(units: &[Unit]) -> Transcript<Common> {
     Transcript::new(meta, body)
 }
 
-/// A flat, grouping-independent fingerprint: one line per block, role-tagged,
-/// with call ids replaced by their 1-based order of first use. Two
-/// transcripts compare equal exactly when the same blocks appear in the same
-/// order with the same call→result pairing, regardless of how a harness
-/// groups blocks into messages or mints ids. `blind_edit_results` hides an
-/// edit's result text, which Codex replaces with the `{}` `apply_patch` prints.
-/// `describe` renders every call but an Edit.
 pub(crate) fn signature(
     t: &Transcript<Common>,
     blind_edit_results: bool,
@@ -231,9 +198,6 @@ pub(crate) fn signature(
                 Block::Thinking { text, .. } => format!("thinking:{text}"),
                 Block::ToolUse { id, tool } => {
                     let desc = match tool {
-                        // `replace_all` stays out of the fingerprint: pi's
-                        // (and campfire's) edit format has no replace-all
-                        // concept, so it cannot survive that hop.
                         Tool::Edit {
                             file_path,
                             old_string,

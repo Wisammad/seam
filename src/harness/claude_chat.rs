@@ -1,28 +1,3 @@
-//! Claude Chat (`claude.ai`): live, pull-only conversations fetched from
-//! Claude's private web API.
-//!
-//! [`ClaudeChatStore`] is deliberately source-only. It discovers and loads
-//! conversations with GET requests, but [`Store::save`] and [`Store::delete`]
-//! always refuse. [`Codec::from_common`] refuses for the same reason: seam
-//! must never manufacture or push a Claude web conversation.
-//!
-//! The native [`Body`](Conversation) is one detail response. `chat_messages`
-//! stays as raw JSON values and all other server fields pass through `extra`,
-//! so schema additions survive the text boundary. The live store may add a
-//! `$txcript_images` and `$txcript_files` maps containing base64 copies of
-//! same-origin images and presented artifacts; the original server fields
-//! remain untouched.
-//!
-//! Claude Chat messages form a parent-linked tree. Conversion follows the
-//! active `current_leaf_message_uuid` path; a missing, cyclic, or broken graph
-//! falls back to server order. Side branches remain in the native body but are
-//! not representable in Common. Unknown content blocks likewise remain native.
-//!
-//! Known losses through Common: branches outside the active path, citations,
-//! feedback/UI state, attachments that Claude no longer serves, and unknown
-//! block kinds. Unknown tools retain unmodeled inputs through [`Tool::Raw`];
-//! hydrated generated files use first-class [`Block::Artifact`] values.
-
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -39,7 +14,6 @@ use crate::transcript::{Codec, Common, Harness, TextCodec, Transcript};
 
 const SYNTHETIC_ID_NAMESPACE: Uuid = Uuid::from_u128(0x42d0_364d_f40c_50af_a0fd_1bd2_d713_20bd);
 
-/// The Claude Chat harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaudeChat;
 
@@ -48,22 +22,16 @@ impl Harness for ClaudeChat {
     type Body = Conversation;
 }
 
-/// One live conversation detail response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     #[serde(default)]
     pub chat_messages: Vec<Value>,
-    /// Images hydrated by the live store, keyed by the file UUID or URL found
-    /// in a message. This field is seam-owned; server fields remain in
-    /// `extra` unchanged.
     #[serde(
         default,
         skip_serializing_if = "Map::is_empty",
         rename = "$txcript_images"
     )]
     pub hydrated_images: Map<String, Value>,
-    /// Presented artifacts hydrated by the live store, keyed by Claude's file
-    /// UUID. Values contain `name`, `media_type`, and base64 `data` fields.
     #[serde(
         default,
         skip_serializing_if = "Map::is_empty",
@@ -75,7 +43,6 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The conversation UUID recorded by Claude.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.extra.get("uuid").and_then(Value::as_str)
@@ -107,8 +74,6 @@ impl Codec for ClaudeChat {
 }
 
 impl TextCodec for ClaudeChat {
-    /// Parse one live conversation detail response. Claude's account export
-    /// array (`conversations.json`) is intentionally not accepted.
     fn from_text(text: &str) -> Result<Transcript<Self>> {
         let value: Value = serde_json::from_str(text)?;
         let object = value.as_object().ok_or_else(|| Error::Malformed {
@@ -157,8 +122,6 @@ fn meta_from_conversation(conversation: &Conversation) -> Meta {
         title: string("name").or_else(|| string("summary")),
         cli_version: None,
         model: conversation_model(conversation),
-        // Claude Chat's conversation payload carries no parent/fork/spawn
-        // signal in what seam reads.
         lineage: None,
     }
 }
@@ -176,8 +139,6 @@ fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
     value.parse().ok()
 }
 
-/// Follow the active leaf when the graph is sound; otherwise keep server
-/// order rather than dropping an arbitrary prefix or looping forever.
 fn active_path(conversation: &Conversation) -> Vec<&Value> {
     let Some(leaf) = conversation
         .extra
@@ -549,8 +510,6 @@ fn tool_result_block(
     }
 }
 
-/// Older chat artifacts and `create_file` tools carry the complete text in
-/// their inputs, even when no `local_resource/download` record was emitted.
 fn authored_file(
     conversation: &Conversation,
     message: &Value,
@@ -830,9 +789,6 @@ fn normalize_tool(name: &str, mut input: Value) -> (String, Value) {
             "Read" | "Write" | "Edit" => rename_key(object, "path", "file_path"),
             _ => {}
         }
-        // Claude Chat's live tools include UI-only descriptions that are not
-        // accepted by Claude Code's typed Read/Write tools. The complete
-        // source block remains in the native body.
         if matches!(canonical, "Read" | "Write") {
             object.remove("description");
         }
@@ -912,8 +868,6 @@ fn read_only_error() -> Error {
     }
 }
 
-// ── live remote store ──────────────────────────────────────────────────
-
 #[cfg(feature = "claude_chat")]
 mod remote {
     use std::collections::HashMap;
@@ -943,7 +897,6 @@ mod remote {
         "SEAM_CLAUDE_CHAT_CF_CLEARANCE",
     ];
 
-    /// A stable reference to one remote conversation.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct ClaudeChatRef {
         pub organization_uuid: String,
@@ -974,7 +927,6 @@ mod remote {
         client_platform: &'static str,
     }
 
-    /// Read-only client for Claude's live web conversation store.
     pub struct ClaudeChatStore {
         credentials: Credentials,
         active_organization_uuid: Option<String>,
@@ -1026,12 +978,7 @@ mod remote {
                         .map_err(|error| format!("could not start HTTP runtime: {error}"));
                     let client = match &runtime {
                         Ok(_) => wreq::Client::builder()
-                            // Claude Desktop currently embeds Chromium 148. Matching the
-                            // browser's TLS, HTTP/2, and header profile is required by the
-                            // edge in front of Claude's private read API.
                             .emulation(wreq_util::Profile::Chrome148)
-                            // Never let Claude Desktop's credential-bearing
-                            // cookie follow a response to another origin.
                             .redirect(wreq::redirect::Policy::none())
                             .timeout(Duration::from_secs(30))
                             .build()
@@ -1151,9 +1098,6 @@ mod remote {
     const COWORK_TIMELINE_PATH: &str =
         "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline";
 
-    // Connect streams start with heartbeats. Read only as far as the initial
-    // authoritative snapshot, then close the stream. Never follow updates or
-    // invoke PerformAction/ReportViewing. All server error details stay private.
     #[cfg(feature = "cowork_remote")]
     #[derive(Default)]
     struct TimelineSnapshot {
@@ -1294,8 +1238,6 @@ mod remote {
         let builder = client.get(&request.url);
         #[cfg(feature = "cowork_remote")]
         let builder = if let Some(body) = &request.timeline_body {
-            // This is a read RPC with POST framing, not a general POST client.
-            // Its route and existing-only request are constructed above.
             if !request.url.ends_with(COWORK_TIMELINE_PATH) {
                 return Err("invalid Cowork timeline read route".into());
             }
@@ -1404,14 +1346,6 @@ mod remote {
     }
 
     impl ClaudeChatStore {
-        /// Enumerate the selected account's Claude Chat conversations.
-        ///
-        /// Direct calls intentionally produce a compile-time warning because
-        /// this uses an undocumented private endpoint that Anthropic can
-        /// observe or restrict. Generic store consumers may call
-        /// [`Store::discover`] explicitly after making their own consent
-        /// boundary visible to users.
-        ///
         /// ```compile_fail
         /// #![deny(deprecated)]
         /// use seam_lib::harness::claude_chat::ClaudeChatStore;
@@ -1419,7 +1353,6 @@ mod remote {
         ///     let _ = store.discover();
         /// }
         /// ```
-        ///
         /// # Errors
         /// When authentication fails, Claude rejects the request, or its
         /// private response format changes.
@@ -1430,9 +1363,6 @@ mod remote {
             <Self as Store>::discover(self)
         }
 
-        /// Resolve the signed-in Claude Desktop store. Supplying credential
-        /// material through environment variables is refused.
-        ///
         /// # Errors
         /// Returns an error for disabled credential variables or when Desktop
         /// credentials cannot be read safely.
@@ -1452,11 +1382,6 @@ mod remote {
             Self::build(credentials, organization_uuid, CLAUDE_BASE_URL.to_string())
         }
 
-        /// Build a complete reference for one conversation without enumerating
-        /// the account's conversation list. An explicit organization wins;
-        /// otherwise the store's configured or Claude Desktop-active
-        /// organization is used.
-        ///
         /// # Errors
         /// Returns an error when either UUID is invalid or no organization is
         /// available from the caller, configuration, or Claude Desktop.
@@ -1517,9 +1442,6 @@ mod remote {
             if let Some(id) = organization_uuid.as_deref() {
                 validate_uuid("organization", id)?;
             }
-            // Desktop keeps its current organization UUID in this cookie. It
-            // is a safe fallback when account-wide bootstrap discovery is not
-            // available, but remains distinct from an explicit restriction.
             let active_organization_uuid = credentials
                 .last_active_org
                 .as_ref()
@@ -1589,8 +1511,6 @@ mod remote {
                 organization_uuid,
                 base_url,
             )?;
-            // Mock tests model the API contract directly and do not need the
-            // production app-shell metadata preflight.
             let _ = store.client_metadata.set(None);
             Ok(store)
         }
@@ -1754,8 +1674,6 @@ mod remote {
             self.get_json_with_headers(path, cookie, self.request_headers())
         }
 
-        // Share Desktop authentication and the bounded, redirect-free GET
-        // transport with Cowork. Only code-session routes are accepted here.
         #[cfg(feature = "cowork_remote")]
         pub(crate) fn get_code_json(&self, path: &str, organization: &str) -> Result<Value> {
             validate_uuid("organization", organization)?;
@@ -1772,7 +1690,6 @@ mod remote {
             self.get_json_with_headers(path, self.cookie_header(), headers)
         }
 
-        /// Download only a file explicitly carried by this Cowork session.
         #[cfg(feature = "cowork_remote")]
         pub(crate) fn cowork_file(
             &self,
@@ -1925,8 +1842,6 @@ mod remote {
             candidate: &FileCandidate,
             metadata: &SandboxFile,
         ) -> Option<Value> {
-            // Both identifiers are validated before they become path
-            // components. The origin itself is fixed in production.
             validate_uuid("organization", organization).ok()?;
             validate_uuid("conversation", conversation_uuid).ok()?;
             let url = format!(
@@ -1980,7 +1895,6 @@ mod remote {
             {
                 source_url.to_string()
             } else {
-                // Never forward a Claude credential to another host.
                 return None;
             };
             let response = self
@@ -2158,11 +2072,6 @@ mod remote {
                             .and_then(Value::as_str)
                             .map(String::from),
                     };
-                    // Wiggle addresses the current sandbox file by path, not
-                    // a historical resource UUID. If Claude presented the
-                    // same output path several times, only the final card can
-                    // be hydrated honestly; mapping today's bytes onto older
-                    // revisions would fabricate their contents.
                     let key = candidate
                         .path
                         .clone()
@@ -2454,9 +2363,6 @@ mod remote {
                 anonymous_id: cookies.remove("ajs_anonymous_id"),
                 device_id: cookies.remove("anthropic-device-id"),
                 activity_session_id: cookies.remove("activitySessionId"),
-                // Seam reuses Desktop's cookie but is still a web client;
-                // claiming Electron's privileged platform would be false and
-                // is rejected by Claude's bootstrap authorization.
                 client_platform: "web_claude_ai",
             })
         }
@@ -2516,8 +2422,6 @@ mod remote {
                 .map_err(|_| desktop_error("Claude Desktop cookie decryption failed"))?;
             let host_digest = Sha256::digest(host.as_bytes());
             let plaintext = if plaintext.starts_with(host_digest.as_slice()) {
-                // Chromium database version 24+ prefixes the plaintext with
-                // SHA-256(host_key); older databases do not.
                 &plaintext[host_digest.len()..]
             } else {
                 plaintext.as_slice()
@@ -3005,6 +2909,8 @@ mod remote {
             handle.join().unwrap();
 
             assert_eq!(native.body.hydrated_files.len(), 1);
+            let saved = serde_json::to_value(&native.body).unwrap();
+            assert!(saved.get("$txcript_files").is_some());
             assert_eq!(
                 native.body.hydrated_files[file]
                     .get("data")
@@ -3028,6 +2934,26 @@ mod remote {
                 "GET /api/organizations/{organization}/conversations/{conversation}/wiggle/download-file?path=%2Fmnt%2Fuser-data%2Foutputs%2FResume%20final.docx HTTP/1.1"
             )));
             assert!(requests.iter().all(|request| request.starts_with("GET ")));
+        }
+
+        #[test]
+        fn redirects_are_not_followed() {
+            let organization = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            let (base, requests, _handle) = mock_server(vec![
+                MockResponse::json_status(302, json!({}), "Location: /elsewhere\r\n"),
+                MockResponse::json(json!({})),
+            ]);
+            let store =
+                ClaudeChatStore::for_test("test-session-key", Some(organization.into()), base)
+                    .unwrap();
+            let reference = ClaudeChatRef {
+                organization_uuid: organization.into(),
+                conversation_uuid: "11111111-1111-4111-8111-111111111111".into(),
+                updated_at: None,
+            };
+
+            assert!(store.load(&reference).is_err());
+            assert_eq!(requests.lock().unwrap().len(), 1);
         }
 
         #[test]

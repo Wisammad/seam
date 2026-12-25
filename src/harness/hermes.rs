@@ -1,18 +1,3 @@
-//! Hermes Agent sessions: `~/.hermes/state.db` and `hermes sessions export`.
-//!
-//! Hermes stores session metadata and ordered message rows in `SQLite`. Its JSONL
-//! exporter emits one JSON object per session, with the message rows nested in
-//! a `messages` array; that object is this harness's portable text form. The
-//! codec reads active user, assistant, and tool rows, preserving reasoning,
-//! function calls, results, stop reasons, and metadata through [`Common`].
-//!
-//! Native JSON is retained as an opaque [`Value`], so unknown session columns,
-//! message columns, and bookkeeping roles survive text round trips. Hermes has
-//! no public import command, so the store is intentionally read-only; generated
-//! Hermes text can be exported or converted, but is not inserted into a live
-//! `state.db`. Multiple same-kind text/reasoning blocks are joined with newlines,
-//! and images have no native Hermes message-row slot.
-
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -29,7 +14,6 @@ use crate::common::{Block, ImageSource, Message, Meta, Role, StopReason, Tool, T
 use crate::error::{Error, Result};
 use crate::transcript::{Codec, Common, Discovered, Harness, Saved, Store, TextCodec, Transcript};
 
-/// The Hermes Agent harness marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hermes;
 
@@ -72,7 +56,6 @@ impl Codec for Hermes {
     }
 }
 
-/// Read-only access to Hermes Agent's canonical `state.db` session store.
 #[derive(Debug, Clone)]
 pub struct HermesStore {
     pub db_path: PathBuf,
@@ -85,7 +68,6 @@ impl HermesStore {
         }
     }
 
-    /// Resolve `$HERMES_HOME/state.db`, falling back to `~/.hermes/state.db`.
     #[must_use]
     pub fn default_root() -> Option<Self> {
         std::env::var_os("HERMES_HOME")
@@ -249,10 +231,6 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(feature = "hermes")]
 fn normalize_export_message(row: &mut Map<String, Value>) {
-    // `HermesState.get_messages` decodes sentinel-prefixed structured content
-    // and tool_calls, while leaving ordinary JSON-looking tool-result strings
-    // as text. Match that public export contract rather than exposing SQLite's
-    // storage representation.
     if let Some(value) = row.get_mut("content")
         && let Value::String(content) = value
         && let Some(encoded) = content.strip_prefix("\0json:")
@@ -314,7 +292,6 @@ fn meta_from_export(body: &Value) -> Meta {
         title: string("title"),
         cli_version: string("cli_version"),
         model: string("model"),
-        // Hermes's export carries no parent/fork/spawn signal.
         lineage: None,
     }
 }
@@ -364,8 +341,6 @@ fn message_from_row(row: &Value, meta: &Meta) -> Option<Message> {
         }
         Some("assistant") => assistant_message(row, meta, timestamp),
         Some("tool") => tool_result_message(row, timestamp),
-        // `session_meta`, system, and future bookkeeping rows remain in the
-        // native body but carry no conversational turn.
         _ => None,
     }
 }
@@ -857,8 +832,6 @@ fn denormalize_tool(tool: &Tool) -> (String, Value) {
             }
             ("terminal".to_string(), input)
         }
-        // Commands keep their canonical slash-prefixed name; no Hermes tool
-        // name may collide with it, so the round trip is the identity.
         Tool::MultiEdit { .. } | Tool::Raw { .. } | Tool::Command { .. } => tool.to_canonical(),
     }
 }

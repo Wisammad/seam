@@ -1,15 +1,8 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-//! Regression for the rollouts Codex compresses.
-
 use seam_lib::Store;
 use seam_lib::harness::codex;
 
-/// Issue #84. Codex began compressing a rollout it hadn't written to for a
-/// week, in place, to `rollout-….jsonl.zst` (seen with Codex 0.162.1).
-/// Discovery matched `.jsonl` alone, so on one machine 781 of 814 sessions
-/// stopped listing in one pass, with every file still on disk. A compressed
-/// rollout must list and load exactly as its plain form does.
 #[test]
 fn compressed_rollouts_list_and_load_like_plain_ones() {
     let rollout = [
@@ -19,7 +12,6 @@ fn compressed_rollouts_list_and_load_like_plain_ones() {
     ]
     .join("\n")
         + "\n";
-    // Upstream writes one zstd frame at level 3.
     let compressed = zstd::stream::encode_all(rollout.as_bytes(), 3).unwrap();
 
     let store_holding = |name: &str, bytes: &[u8]| {

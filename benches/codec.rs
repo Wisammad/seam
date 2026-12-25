@@ -1,11 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, missing_docs)]
 
-//! Deterministic codec benchmarks on a synthetic 200-message session:
-//! JSONL parse, the two Common conversions, and a full cross-harness
-//! convert. Reproducible on any machine — for profiling against the real
-//! sessions on *this* machine, use `cargo run --release --example
-//! search_bench` instead.
-
 use std::hint::black_box;
 
 use chrono::DateTime;
@@ -14,8 +8,6 @@ use seam_lib::common::{Block, Message, Meta, Role, Tool, ToolOutput};
 use seam_lib::harness::{claude_code, codex};
 use seam_lib::{Codec, Common, TextCodec, Transcript, convert};
 
-/// 50 exchanges of user ask → assistant thinking+text → Edit call → result:
-/// 200 messages, in the shape and size of a real working session.
 fn synthetic_session() -> Transcript<Common> {
     let ts = |secs: i64| DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
     let meta = Meta {
